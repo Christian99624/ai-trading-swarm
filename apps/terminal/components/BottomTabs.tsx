@@ -1,0 +1,176 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
+import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
+import { useStore } from "@/lib/store";
+import type { Position } from "@/lib/types";
+
+const TABS = ["Позиции", "Ордера", "История сделок", "Риск-лимиты"] as const;
+
+export function BottomTabs() {
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
+  const positions = useStore((s) => s.positions);
+  const orders = useStore((s) => s.orders);
+  const trades = useStore((s) => s.trades);
+  const openOrders = orders.filter((o) => o.type === "limit" && ["new", "partially_filled"].includes(o.status));
+  const count: Record<string, number> = { "Позиции": positions.length, "Ордера": openOrders.length };
+
+  return (
+    <div className="panel flex flex-col min-h-0 h-full">
+      <div className="flex border-b border-line text-[11px]">
+        {TABS.map((t) => (
+          <button key={t} className="tab" data-active={tab === t} onClick={() => setTab(t)}>
+            {t}{count[t] ? ` (${count[t]})` : ""}
+          </button>
+        ))}
+      </div>
+      <div className="overflow-auto flex-1 min-h-0">
+        {tab === "Позиции" && <PositionsTable rows={positions} />}
+        {tab === "Ордера" && <OrdersTable />}
+        {tab === "История сделок" && <TradesTable rows={trades} />}
+        {tab === "Риск-лимиты" && <LimitsForm />}
+      </div>
+    </div>
+  );
+}
+
+function Protect({ p }: { p: Position }) {
+  const [sl, setSl] = useState(p.stop_loss ?? "");
+  const [tp, setTp] = useState(p.take_profit ?? "");
+  const [err, setErr] = useState<string | null>(null);
+  const refresh = useStore((s) => s.refresh);
+  async function save() {
+    try {
+      await api.protect(p.id, { stop_loss: sl || undefined, take_profit: tp || undefined });
+      setErr(null);
+      await refresh();
+    } catch (e) { setErr((e as Error).message); }
+  }
+  return (
+    <span className="inline-flex gap-1 items-center">
+      <input className="input !w-24 !py-0.5" value={sl} onChange={(e) => setSl(e.target.value)} placeholder="SL" />
+      <input className="input !w-24 !py-0.5" value={tp} onChange={(e) => setTp(e.target.value)} placeholder="TP" />
+      <button className="btn bg-panel2 border border-line !py-0.5" onClick={save}>OK</button>
+      {err && <span className="text-down" title={err}>!</span>}
+    </span>
+  );
+}
+
+function PositionsTable({ rows }: { rows: Position[] }) {
+  const refresh = useStore((s) => s.refresh);
+  if (!rows.length) return <Empty text="открытых позиций нет" />;
+  return (
+    <table className="grid-table">
+      <thead><tr><th>Инструмент</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Mark</th><th>Unrealized</th>
+        <th>SL / TP</th><th>Источник</th><th>Открыта</th><th /></tr></thead>
+      <tbody>
+        {rows.map((p) => (
+          <tr key={p.id}>
+            <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
+            <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
+            <td className="tabular-nums">{p.qty}</td>
+            <td className="tabular-nums">{fmtPrice(p.avg_entry)}</td>
+            <td className="tabular-nums">{fmtPrice(p.mark)}</td>
+            <td className={`tabular-nums ${pnlClass(p.unrealized_pnl)}`}>{signed(p.unrealized_pnl)}</td>
+            <td><Protect p={p} /></td>
+            <td className="text-dim">{p.source}</td>
+            <td className="text-dim">{time(p.opened_at)}</td>
+            <td><button className="btn bg-panel2 border border-line !py-0.5"
+              onClick={async () => { await api.closePosition(p.venue, p.symbol); await refresh(); }}>Закрыть</button></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function OrdersTable() {
+  const orders = useStore((s) => s.orders);
+  const refresh = useStore((s) => s.refresh);
+  if (!orders.length) return <Empty text="ордеров пока нет" />;
+  return (
+    <table className="grid-table">
+      <thead><tr><th>Время</th><th>Инструмент</th><th>Сторона</th><th>Тип</th><th>Запрошено</th><th>Одобрено</th>
+        <th>Исполнено</th><th>Цена</th><th>Статус</th><th>Причина</th><th /></tr></thead>
+      <tbody>
+        {orders.map((o) => (
+          <tr key={o.id}>
+            <td className="text-dim">{time(o.created_at)}</td>
+            <td>{o.symbol} <span className="text-dim">{o.venue}</span></td>
+            <td className={o.side === "buy" ? "text-up" : "text-down"}>{o.side.toUpperCase()}</td>
+            <td>{o.type}</td>
+            <td className="tabular-nums">{o.requested_qty}</td>
+            <td className="tabular-nums">{o.qty}</td>
+            <td className="tabular-nums">{o.filled_qty}</td>
+            <td className="tabular-nums">{fmtPrice(o.avg_price ?? o.price)}</td>
+            <td className={o.status === "filled" ? "text-up" : o.status === "rejected" ? "text-down" : "text-warn"}>{o.status}</td>
+            <td className="text-dim max-w-72 truncate" title={o.reason ?? ""}>{o.reason}</td>
+            <td>{o.type === "limit" && ["new", "partially_filled"].includes(o.status) && (
+              <button className="btn bg-panel2 border border-line !py-0.5"
+                onClick={async () => { await api.cancelOrder(o.client_order_id); setTimeout(refresh, 300); }}>Отменить</button>)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function TradesTable({ rows }: { rows: Position[] }) {
+  if (!rows.length) return <Empty text="закрытых сделок пока нет" />;
+  return (
+    <table className="grid-table">
+      <thead><tr><th>Закрыта</th><th>Инструмент</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Выход</th>
+        <th>PnL</th><th>Комиссии</th><th>Net</th><th>Причина</th><th>Источник</th></tr></thead>
+      <tbody>
+        {rows.map((p) => (
+          <tr key={p.id}>
+            <td className="text-dim">{p.closed_at ? time(p.closed_at) : ""}</td>
+            <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
+            <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
+            <td className="tabular-nums">{p.qty}</td>
+            <td className="tabular-nums">{fmtPrice(p.avg_entry)}</td>
+            <td className="tabular-nums">{fmtPrice(p.exit_price)}</td>
+            <td className={`tabular-nums ${pnlClass(p.realized_pnl)}`}>{signed(p.realized_pnl)}</td>
+            <td className="tabular-nums text-dim">{num(p.fees, 4)}</td>
+            <td className={`tabular-nums ${pnlClass(p.net_pnl)}`}>{signed(p.net_pnl)}</td>
+            <td>{p.close_reason}</td>
+            <td className="text-dim">{p.source}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const LIMIT_LABELS: Record<string, string> = {
+  risk_per_trade: "Риск на сделку (доля)", daily_loss_limit: "Дневной лимит убытка", max_drawdown: "Макс. просадка",
+  max_open_positions: "Макс. открытых позиций", max_exposure: "Макс. экспозиция (x equity)",
+  max_leverage: "Макс. плечо на позицию", max_consecutive_losses: "Макс. убытков подряд",
+};
+
+function LimitsForm() {
+  const [limits, setLimits] = useState<Record<string, string> | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => { api.limits().then(setLimits).catch((e) => setMsg(e.message)); }, []);
+  if (!limits) return <Empty text={msg ?? "загрузка…"} />;
+  return (
+    <div className="p-2 grid grid-cols-4 gap-2 max-w-4xl">
+      {Object.keys(LIMIT_LABELS).map((k) => (
+        <label key={k}><span className="text-dim text-[10px]">{LIMIT_LABELS[k]}</span>
+          <input className="input" value={limits[k] ?? ""} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} /></label>
+      ))}
+      <div className="col-span-4 flex items-center gap-2">
+        <button className="btn bg-accent text-black" onClick={async () => {
+          try { setLimits(await api.putLimits(limits)); setMsg("сохранено, записано в аудит"); }
+          catch (e) { setMsg((e as Error).message); }
+        }}>Сохранить лимиты</button>
+        {msg && <span className="text-dim">{msg}</span>}
+      </div>
+    </div>
+  );
+}
+
+function Empty({ text }: { text: string }) {
+  return <div className="p-3 text-dim text-[11px]">{text}</div>;
+}

@@ -1,0 +1,59 @@
+# AI Trading Swarm — Stage 2 stack (paper trading only)
+x-backend: &backend
+  build: { context: ., dockerfile: infra/Dockerfile.backend }
+  env_file: [.env]
+  environment:
+    DATABASE_URL: postgresql+asyncpg://swarm:swarm@postgres:5432/swarm
+    REDIS_URL: redis://redis:6379/0
+    LIVE_TRADING_ENABLED: "false"
+  restart: unless-stopped
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg17
+    environment: { POSTGRES_USER: swarm, POSTGRES_PASSWORD: swarm, POSTGRES_DB: swarm }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U swarm"], interval: 3s, retries: 20 }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+
+  migrate:
+    build: { context: ., dockerfile: infra/Dockerfile.backend }
+    environment: { DATABASE_URL: "postgresql+asyncpg://swarm:swarm@postgres:5432/swarm" }
+    command: ["alembic", "upgrade", "head"]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  market-data:
+    <<: *backend
+    command: ["python", "-m", "services.market_data.main"]
+
+  risk:
+    <<: *backend
+    command: ["python", "-m", "services.risk.main"]
+
+  execution:
+    <<: *backend
+    command: ["python", "-m", "services.execution.main"]
+
+  gateway:
+    <<: *backend
+    command: ["uvicorn", "services.gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:8000:8000"]
+
+  terminal:
+    build: { context: ., dockerfile: infra/Dockerfile.terminal }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [gateway]
+
+volumes:
+  pgdata:
+  redisdata:

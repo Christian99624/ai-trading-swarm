@@ -3,7 +3,7 @@ name = "ai-trading-swarm"
 version = "0.1.0"
 description = "Multi-agent autonomous trading platform (paper trading by default)"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["swarm-core"]
 
 [tool.uv.workspace]
 members = ["packages/core"]
@@ -13,7 +13,6 @@ swarm-core = { workspace = true }
 
 [dependency-groups]
 dev = [
-  "swarm-core",
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
   "ruff>=0.8",

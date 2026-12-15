@@ -16,6 +16,9 @@ members = [
 name = "ai-trading-swarm"
 version = "0.1.0"
 source = { virtual = "." }
+dependencies = [
+    { name = "swarm-core" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -23,10 +26,10 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
-    { name = "swarm-core" },
 ]
 
 [package.metadata]
+requires-dist = [{ name = "swarm-core", editable = "packages/core" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -34,7 +37,6 @@ dev = [
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "ruff", specifier = ">=0.8" },
-    { name = "swarm-core", editable = "packages/core" },
 ]
 
 [[package]]

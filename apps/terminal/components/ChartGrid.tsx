@@ -1,0 +1,50 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useStore } from "@/lib/store";
+import { ChartPane, DEFAULT_PANES, type PaneConfig } from "./ChartPane";
+
+const LAYOUTS: Record<number, string> = {
+  1: "grid-cols-1 grid-rows-1",
+  2: "grid-cols-2 grid-rows-1",
+  4: "grid-cols-2 grid-rows-2",
+  6: "grid-cols-3 grid-rows-2",
+  8: "grid-cols-4 grid-rows-2",
+};
+const KEY = "swarm.panes.v1";
+
+export function ChartGrid() {
+  const [count, setCount] = useState(4);
+  const [panes, setPanes] = useState<PaneConfig[]>(DEFAULT_PANES);
+  const [active, setActive] = useState(0);
+  const select = useStore((s) => s.select);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
+      if (saved?.panes?.length === 8) { setPanes(saved.panes); setCount(saved.count ?? 4); }
+    } catch { /* ignore */ }
+  }, []);
+  useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ panes, count })); }, [panes, count]);
+
+  return (
+    <div className="flex flex-col min-h-0 h-full gap-1">
+      <div className="flex items-center gap-1 text-[10px] text-dim uppercase tracking-widest px-1">
+        <span>Графики</span>
+        {Object.keys(LAYOUTS).map((n) => (
+          <button key={n} onClick={() => setCount(Number(n))}
+            className={`px-1.5 py-0.5 rounded border ${Number(n) === count ? "border-accent text-accent" : "border-line"}`}>
+            {n}
+          </button>
+        ))}
+      </div>
+      <div className={`grid gap-1 flex-1 min-h-0 ${LAYOUTS[count]}`}>
+        {panes.slice(0, count).map((p, i) => (
+          <ChartPane key={i} cfg={p} active={i === active}
+            onActivate={() => { setActive(i); select({ venue: p.venue, symbol: p.symbol }); }}
+            onChange={(c) => setPanes((ps) => ps.map((x, j) => (j === i ? c : x)))} />
+        ))}
+      </div>
+    </div>
+  );
+}
