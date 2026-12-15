@@ -119,3 +119,29 @@ export interface RiskOverview {
   feeds: { venue: string; age_s: number | null }[];
   feed_stale_alert_s: number; feed_stale_kill_s: number; cooldown_minutes_left: number | null;
 }
+
+// ---- analytics (Stage 5) ------------------------------------------------------------
+
+export interface TradeStats {
+  trades: number; wins: number; losses: number; win_rate: number | null; net_pnl: number;
+  gross_profit: number; gross_loss: number; fees: number; profit_factor: number | null;
+  avg_win: number; avg_loss: number; payoff: number | null; expectancy: number | null;
+  avg_r: number | null; total_r: number | null; best: number | null; worst: number | null;
+  avg_duration_s: number | null; max_loss_streak: number;
+}
+export interface EquityStats {
+  start: number | null; end: number | null; return_pct: number | null; max_drawdown_pct: number;
+  current_drawdown_pct: number; sharpe: number | null; sortino: number | null; days: number;
+}
+export interface AnalyticsSummary {
+  days: number; source: string; summary: TradeStats; equity: EquityStats;
+  decisions: Record<string, number>; vetoes: Record<string, number>;
+}
+export interface EquityPoint { ts: number; equity: number; drawdown_pct: number }
+export interface GroupStat extends TradeStats { key: string }
+export interface HourStat extends TradeStats { hour: number }
+export interface AgentStat {
+  agent: string; runs: number; vetoes: number; errors: number; avg_latency_ms: number; llm_cost_usd: number;
+  votes_with: number; win_rate_with: number | null; pnl_with: number; avg_r_with: number | null;
+  votes_against: number; right_against: number;
+}

@@ -1,6 +1,6 @@
 # AI Trading Swarm
 
-Мультиагентная торговая платформа. Готовы **Этап 2** (терминал, живые данные Binance и Bybit, paper-трейдинг по реальному стакану, независимый Risk Engine) **Этап 3** (8 AI-агентов, Orchestrator, Decision Engine с полным трейсом, режимы Auto и Semi-Auto) и **Этап 4** (полный Risk Management и поведение при сбоях). Подробно: [docs/agents.md](docs/agents.md), [docs/risk.md](docs/risk.md).
+Мультиагентная торговая платформа. Готовы **Этап 2** (терминал, живые данные Binance и Bybit, paper-трейдинг по реальному стакану, независимый Risk Engine) **Этап 3** (8 AI-агентов, Orchestrator, Decision Engine с полным трейсом, режимы Auto и Semi-Auto) **Этап 4** (полный Risk Management и поведение при сбоях) и **Этап 5** (аналитика: equity, просадка, винрейт, profit factor, Sharpe, разрезы по стратегиям, агентам, инструментам и часам). Подробно: [docs/agents.md](docs/agents.md), [docs/risk.md](docs/risk.md), [docs/analytics.md](docs/analytics.md).
 
 > Реальной торговли нет. `LIVE_TRADING_ENABLED=false`, а исполнитель отказывается запускаться, если флаг включён. Live появится только в Этапе 6 и только после вашего явного разрешения.
 

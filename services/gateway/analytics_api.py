@@ -1,0 +1,162 @@
+"""REST for Stage 5 analytics: performance summary, equity curve and breakdowns."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Query
+from sqlalchemy import Integer, cast, desc, func, literal_column, select
+from swarm_core.analytics.metrics import Trade, agent_attribution, by_hour, equity_stats, group, summarize
+from swarm_core.db.models import BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow
+
+from services.gateway.deps import Session, api, default_account
+
+router = APIRouter(prefix=f"{api}/analytics")
+Source = Literal["all", "agents", "manual"]
+VOTERS = ("market_analyst", "entry", "scalper", "news")
+STATS_BUCKET_MIN = 5  # statistics use fine buckets so drawdowns are not smoothed away; the chart uses coarser ones
+
+
+def _since(days: int) -> datetime | None:
+    return datetime.now(UTC) - timedelta(days=days) if days > 0 else None
+
+
+async def load_trades(acc: UUID, days: int, source: Source, with_votes: bool = False) -> list[Trade]:
+    since = _since(days)
+    async with Session() as s:
+        q = (select(PositionRow, DecisionRow)
+             .outerjoin(DecisionRow, DecisionRow.id == PositionRow.decision_id)
+             .where(PositionRow.account_id == acc, PositionRow.closed_at.is_not(None)))
+        if since:
+            q = q.where(PositionRow.closed_at >= since)
+        if source == "agents":
+            q = q.where(PositionRow.decision_id.is_not(None))
+        elif source == "manual":
+            q = q.where(PositionRow.decision_id.is_(None))
+        rows = (await s.execute(q.order_by(PositionRow.closed_at))).all()
+        votes: dict[UUID, dict[str, str]] = {}
+        ids = [d.id for _, d in rows if d is not None]
+        if with_votes and ids:
+            steps = (await s.execute(select(DecisionStepRow.decision_id, DecisionStepRow.agent_code,
+                                            DecisionStepRow.stance)
+                                     .where(DecisionStepRow.decision_id.in_(ids),
+                                            DecisionStepRow.agent_code.in_(VOTERS)))).all()
+            for did, code, stance in steps:
+                votes.setdefault(did, {})[code] = stance
+    return [Trade(venue=p.venue, symbol=p.symbol, side=p.side, opened_at=p.opened_at, closed_at=p.closed_at,
+                  pnl=p.realized_pnl - p.fees, fees=p.fees,
+                  r=float(d.r_multiple) if d is not None and d.r_multiple is not None else None,
+                  strategy=d.strategy_code if d is not None else None,
+                  source="agents" if p.decision_id else "manual", close_reason=p.close_reason,
+                  votes=votes.get(d.id, {}) if d is not None else {})
+            for p, d in rows]
+
+
+async def _equity_points(acc: UUID, days: int, bucket_minutes: int) -> tuple[list[tuple[datetime, Decimal]],
+                                                                               Decimal | None]:
+    since = _since(days)
+    bucket = func.time_bucket(literal_column(f"INTERVAL '{int(bucket_minutes)} minutes'"), BalanceSnapshotRow.ts)
+    async with Session() as s:
+        q = (select(bucket.label("b"), func.last(BalanceSnapshotRow.equity, BalanceSnapshotRow.ts))
+             .where(BalanceSnapshotRow.account_id == acc).group_by("b").order_by("b"))
+        start = None
+        if since:
+            q = q.where(BalanceSnapshotRow.ts >= since)
+            start = await s.scalar(select(BalanceSnapshotRow.equity)
+                                   .where(BalanceSnapshotRow.account_id == acc, BalanceSnapshotRow.ts < since)
+                                   .order_by(desc(BalanceSnapshotRow.ts)).limit(1))
+        pts = [(b, Decimal(eq)) for b, eq in (await s.execute(q)).all()]
+    return pts, start
+
+
+def _bucket_for(days: int) -> int:
+    return 5 if 0 < days <= 1 else 60 if 0 < days <= 14 else 240
+
+
+@router.get("/summary")
+async def summary(days: int = Query(30, ge=0, le=3650), source: Source = "all") -> dict[str, Any]:
+    """Headline metrics, equity statistics and the decision funnel for the period (days=0: all time)."""
+    acc = await default_account()
+    trades = await load_trades(acc, days, source)
+    pts, start = await _equity_points(acc, days, STATS_BUCKET_MIN)
+    since = _since(days)
+    async with Session() as s:
+        dq = select(DecisionRow.status, func.count()).group_by(DecisionRow.status)
+        vq = (select(DecisionStepRow.agent_code, func.count()).where(DecisionStepRow.stance == "block")
+              .group_by(DecisionStepRow.agent_code))
+        if since:
+            dq = dq.where(DecisionRow.ts >= since)
+            vq = vq.where(DecisionStepRow.created_at >= since)
+        funnel = {k: v for k, v in (await s.execute(dq)).all()}
+        vetoes = {k: v for k, v in (await s.execute(vq)).all()}
+    return {"days": days, "source": source, "summary": summarize(trades),
+            "equity": equity_stats(pts, start), "decisions": funnel, "vetoes": vetoes}
+
+
+@router.get("/equity")
+async def equity(days: int = Query(30, ge=0, le=3650)) -> dict[str, Any]:
+    acc = await default_account()
+    bucket = _bucket_for(days)
+    pts, _ = await _equity_points(acc, days, bucket)
+    peak = None
+    out = []
+    for ts, eq in pts:
+        peak = eq if peak is None else max(peak, eq)
+        out.append({"ts": int(ts.timestamp()), "equity": float(eq),
+                    "drawdown_pct": float((peak - eq) / peak) if peak else 0.0})
+    return {"bucket_minutes": bucket, "points": out}
+
+
+@router.get("/by-strategy")
+async def by_strategy(days: int = Query(30, ge=0, le=3650), source: Source = "all") -> list[dict[str, Any]]:
+    return group(await load_trades(await default_account(), days, source),
+                 lambda t: t.strategy or ("manual" if t.source == "manual" else None))
+
+
+@router.get("/by-instrument")
+async def by_instrument(days: int = Query(30, ge=0, le=3650), source: Source = "all") -> list[dict[str, Any]]:
+    return group(await load_trades(await default_account(), days, source), lambda t: f"{t.venue}:{t.symbol}")
+
+
+@router.get("/by-side")
+async def by_side(days: int = Query(30, ge=0, le=3650), source: Source = "all") -> list[dict[str, Any]]:
+    return group(await load_trades(await default_account(), days, source), lambda t: t.side)
+
+
+@router.get("/by-exit")
+async def by_exit(days: int = Query(30, ge=0, le=3650), source: Source = "all") -> list[dict[str, Any]]:
+    return group(await load_trades(await default_account(), days, source), lambda t: t.close_reason)
+
+
+@router.get("/by-hour")
+async def hours(days: int = Query(30, ge=0, le=3650), source: Source = "all") -> list[dict[str, Any]]:
+    return by_hour(await load_trades(await default_account(), days, source))
+
+
+@router.get("/by-agent")
+async def by_agent(days: int = Query(30, ge=0, le=3650)) -> list[dict[str, Any]]:
+    """Per agent: how its votes on executed trades worked out, plus vetoes, latency and LLM cost."""
+    acc = await default_account()
+    attr = {r["agent"]: r for r in agent_attribution(await load_trades(acc, days, "agents", with_votes=True))}
+    since = _since(days)
+    async with Session() as s:
+        q = (select(DecisionStepRow.agent_code, func.count(),
+                    func.sum(cast(DecisionStepRow.stance == "block", Integer)),
+                    func.avg(DecisionStepRow.latency_ms), func.sum(DecisionStepRow.llm_cost_usd),
+                    func.sum(cast(DecisionStepRow.error.is_not(None), Integer)))
+             .group_by(DecisionStepRow.agent_code))
+        if since:
+            q = q.where(DecisionStepRow.created_at >= since)
+        rows = (await s.execute(q)).all()
+    out = []
+    for code, runs, blocks, lat, cost, errors in rows:
+        a = attr.get(code, {})
+        out.append({"agent": code, "runs": runs, "vetoes": int(blocks or 0), "errors": int(errors or 0),
+                    "avg_latency_ms": float(lat or 0), "llm_cost_usd": float(cost or 0),
+                    "votes_with": a.get("votes_with", 0), "win_rate_with": a.get("win_rate_with"),
+                    "pnl_with": a.get("pnl_with", 0.0), "avg_r_with": a.get("avg_r_with"),
+                    "votes_against": a.get("votes_against", 0), "right_against": a.get("right_against", 0)})
+    return sorted(out, key=lambda r: r["runs"], reverse=True)

@@ -258,7 +258,8 @@ class ExecutionService:
             open_row.realized_pnl += res.realized_pnl
             if res.closed_qty > 0 and (pos.qty == 0 or (pos.qty > 0) != (before > 0)):
                 open_row.closed_at, open_row.exit_price = f.ts, f.price
-                open_row.close_reason = close_reason or ("manual" if order else "system")
+                open_row.close_reason = close_reason or (
+                    ("agent_exit" if order.source == "agent:exit" else "manual") if order else "system")
                 net = open_row.realized_pnl - open_row.fees
                 self.consecutive_losses = self.consecutive_losses + 1 if net < 0 else 0
                 if net < 0:

@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch,
-  NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -45,6 +45,15 @@ export const api = {
   riskStatus: () => req<{ kill_switch: KillSwitch; events: { ts: string; kind: string; details: unknown }[] }>(
     "/risk/status"),
   riskOverview: () => req<RiskOverview>("/risk/overview"),
+
+  analyticsSummary: (days: number, source: string) =>
+    req<AnalyticsSummary>(`/analytics/summary?days=${days}&source=${source}`),
+  analyticsEquity: (days: number) =>
+    req<{ bucket_minutes: number; points: EquityPoint[] }>(`/analytics/equity?days=${days}`),
+  analyticsGroup: (kind: "by-strategy" | "by-instrument" | "by-exit" | "by-side", days: number, source: string) =>
+    req<GroupStat[]>(`/analytics/${kind}?days=${days}&source=${source}`),
+  analyticsHours: (days: number, source: string) => req<HourStat[]>(`/analytics/by-hour?days=${days}&source=${source}`),
+  analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   limits: () => req<Record<string, string>>("/risk/limits"),
   putLimits: (l: Record<string, string>) => req<Record<string, string>>("/risk/limits", {
     method: "PUT", body: JSON.stringify(l) }),
