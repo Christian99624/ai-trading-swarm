@@ -1,6 +1,6 @@
 import { WS_URL } from "./api";
 
-type Handler = (channel: string, data: any) => void;
+type Handler = (channel: string, data: any, kind?: string) => void;
 
 /** One shared, auto-reconnecting socket; components subscribe to channel prefixes. */
 class Hub {
@@ -27,7 +27,7 @@ class Hub {
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       for (const h of this.handlers.values()) {
-        if (h.prefixes.some((p) => msg.channel === p || msg.channel.startsWith(p + "."))) h.fn(msg.channel, msg.data);
+        if (h.prefixes.some((p) => msg.channel === p || msg.channel.startsWith(p + "."))) h.fn(msg.channel, msg.data, msg.kind);
       }
     };
     ws.onclose = () => {

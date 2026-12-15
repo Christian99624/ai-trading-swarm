@@ -20,7 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
 import { useStore } from "@/lib/store";
-import { TIMEFRAMES, type Timeframe, type Venue } from "@/lib/types";
+import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/types";
 import { hub } from "@/lib/ws";
 
 const UP = "#22c55e";
@@ -124,11 +124,29 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     add(position.take_profit, UP, "TP");
   }, [position?.id, position?.avg_entry, position?.stop_loss, position?.take_profit, position?.qty]);
 
-  // entry/exit markers from trade history (agent attribution arrives in Stage 3)
+  // agent entry/exit markers (from the decision log) and manual trades
+  const markersVersion = useStore((s) => s.markersVersion);
+  const [agentMarks, setAgentMarks] = useState<AgentMarker[]>([]);
+  useEffect(() => {
+    api.markers(cfg.venue, cfg.symbol).then(setAgentMarks).catch(() => setAgentMarks([]));
+  }, [cfg.venue, cfg.symbol, markersVersion]);
   useEffect(() => {
     if (!markersRef.current) return;
-    const mine = [...trades, ...positions].filter((p) => p.venue === cfg.venue && p.symbol === cfg.symbol);
+    const mine = [...trades, ...positions].filter((p) => p.venue === cfg.venue && p.symbol === cfg.symbol
+      && !p.source.startsWith("agent:"));
     const m: SeriesMarker<Time>[] = [];
+    for (const a of agentMarks) {
+      const t = Math.floor(new Date(a.ts).getTime() / 1000) as UTCTimestamp;
+      const long = a.side === "long";
+      if (a.kind === "entry") {
+        m.push({ time: t, position: long ? "belowBar" : "aboveBar", color: long ? UP : DOWN,
+          shape: long ? "arrowUp" : "arrowDown", text: `AI ${a.strategy ?? ""}`.trim() });
+      } else {
+        const r = Number(a.r_multiple ?? 0);
+        m.push({ time: t, position: long ? "aboveBar" : "belowBar", color: r >= 0 ? UP : DOWN, shape: "circle",
+          text: `${(a.reason ?? "exit").replace("_", " ")} ${r >= 0 ? "+" : ""}${r.toFixed(2)}R` });
+      }
+    }
     for (const p of mine) {
       const label = p.source.startsWith("agent:") ? p.source.slice(6) : "manual";
       m.push({ time: Math.floor(new Date(p.opened_at).getTime() / 1000) as UTCTimestamp,
@@ -141,7 +159,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     }
     m.sort((a, b) => (a.time as number) - (b.time as number));
     markersRef.current.setMarkers(m);
-  }, [trades, positions, cfg.venue, cfg.symbol]);
+  }, [trades, positions, agentMarks, cfg.venue, cfg.symbol]);
 
   const change = last ? ((last.close - last.open) / last.open) * 100 : null;
 
