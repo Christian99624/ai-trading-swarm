@@ -1,0 +1,510 @@
+"""Agents service: the AI Orchestrator.
+
+On every closed candle of ``AGENT_TIMEFRAME`` for each configured symbol it builds a context from
+real market data (Postgres + Redis), runs the agent pipeline, applies the Decision Engine consensus
+and records the full trace (decision, one step per agent, agent messages). A positive decision becomes
+a trade proposal that is either sent to the Risk Engine at once (approval "auto") or waits for the
+user (approval "manual", Semi-Auto). Orders always go through the independent Risk Engine.
+
+The Exit Agent manages positions the agents opened: breakeven, trailing stop, regime and time exits.
+
+Run: python -m services.agents.main
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import structlog
+from sqlalchemy import desc, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
+from swarm_core.agents.engine import consensus, run_pipeline
+from swarm_core.agents.llm import LLMClient
+from swarm_core.agents.registry import ORCHESTRATOR, build_agents
+from swarm_core.bus import streams as S
+from swarm_core.bus.streams import Bus
+from swarm_core.config.settings import get_settings
+from swarm_core.db.models import (
+    AgentMessageRow,
+    AgentRow,
+    AuditLogRow,
+    CandleRow,
+    DecisionRow,
+    DecisionStepRow,
+    FlowBarRow,
+    LiquidationRow,
+    PositionRow,
+    RiskLimitsRow,
+    StrategyRow,
+    TradeProposalRow,
+)
+from swarm_core.db.session import make_engine, make_sessionmaker
+from swarm_core.domain.models import Instrument, OrderBook, OrderRequest, OrderType, Side
+from swarm_core.indicators.ta import Bar
+from swarm_core.log import setup_logging
+from swarm_core.news.feeds import fetch_all
+
+log = structlog.get_logger("agents")
+GROUP = "agents"
+CONTEXT_BARS = 300
+STRATEGIES = {
+    "trend_pullback": "Откат по тренду к EMA21",
+    "range_reversion": "Отбой от границы диапазона",
+    "breakout": "Пробой уровня с объёмом",
+}
+NO_LLM = {"scalper", "risk_manager"}  # by design: these never call the LLM
+
+
+def _f(x: Decimal | None) -> float:
+    return float(x) if x is not None else 0.0
+
+
+class AgentsService:
+    def __init__(self) -> None:
+        self.cfg = get_settings()
+        self.bus = Bus(self.cfg.redis_url)
+        self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
+        self.llm = LLMClient(self.bus.r, self.cfg.anthropic_api_key, self.cfg.llm_model,
+                             self.cfg.llm_daily_budget_usd, self.cfg.llm_effort)
+        self.agents = build_agents(self.llm)
+        self.news: list[NewsItem] = []
+        self.venue = self.cfg.agent_venue if self.cfg.agent_venue in self.cfg.venues else self.cfg.venues[0]
+        self.lock = asyncio.Lock()  # one decision or exit action at a time keeps portfolio views consistent
+
+    # ---- setup ------------------------------------------------------------------------
+
+    async def bootstrap(self) -> None:
+        async with self.Session() as s:
+            for code, a in self.agents.items():
+                await s.execute(insert(AgentRow).values(
+                    code=code, name=a.name, role=a.role, llm_enabled=a.uses_llm and code not in NO_LLM,
+                    model_name=self.cfg.llm_model).on_conflict_do_nothing())
+            await s.execute(insert(AgentRow).values(code=ORCHESTRATOR["code"], name=ORCHESTRATOR["name"],
+                                                    role=ORCHESTRATOR["role"]).on_conflict_do_nothing())
+            for code, name in STRATEGIES.items():
+                await s.execute(insert(StrategyRow).values(code=code, name=name).on_conflict_do_nothing())
+            await s.commit()
+        r = self.bus.r
+        await r.set(S.AGENTS_ENABLED, "1" if self.cfg.agents_enabled else "0", nx=True)
+        await r.set(S.AGENTS_APPROVAL, self.cfg.agents_approval, nx=True)
+        log.info("agents_ready", venue=self.venue, timeframe=self.cfg.agent_timeframe,
+                 llm=self.llm.configured, model=self.cfg.llm_model)
+
+    async def enabled(self) -> bool:
+        return (await self.bus.r.get(S.AGENTS_ENABLED)) == b"1"
+
+    async def approval(self) -> str:
+        v = await self.bus.r.get(S.AGENTS_APPROVAL)
+        return v.decode() if v else "manual"
+
+    async def enabled_agents(self) -> dict[str, Any]:
+        async with self.Session() as s:
+            off = set((await s.scalars(select(AgentRow.code).where(AgentRow.is_enabled.is_(False)))).all())
+        off.discard("risk_manager")  # the risk veto cannot be switched off
+        return {c: a for c, a in self.agents.items() if c not in off}
+
+    # ---- context ----------------------------------------------------------------------
+
+    async def bars(self, s, symbol: str, tf: str, n: int = CONTEXT_BARS) -> list[Bar]:
+        rows = (await s.scalars(select(CandleRow).where(
+            CandleRow.venue == self.venue, CandleRow.symbol == symbol, CandleRow.timeframe == tf)
+            .order_by(desc(CandleRow.ts)).limit(n))).all()
+        return [Bar(ts=int(r.ts.timestamp()), open=float(r.open), high=float(r.high), low=float(r.low),
+                    close=float(r.close), volume=float(r.volume),
+                    buy_volume=float(r.buy_volume) if r.buy_volume is not None else None) for r in reversed(rows)]
+
+    async def portfolio(self) -> dict[str, Any] | None:
+        acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
+        return await self.bus.get_json(S.portfolio_key(acc.decode())) if acc else None
+
+    async def risk_per_trade(self, account_id: str | None) -> Decimal:
+        if account_id:
+            async with self.Session() as s:
+                row = await s.get(RiskLimitsRow, uuid.UUID(account_id))
+            if row is not None:
+                return row.risk_per_trade
+        return self.cfg.risk_per_trade
+
+    async def strategy_stats(self, s) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for st in (await s.scalars(select(StrategyRow))).all():
+            out[st.code] = {"enabled": st.is_enabled, "disabled_reason": st.disabled_reason, "trades": 0,
+                            "avg_r": 0.0, "winrate": 0.0}
+        q = (select(DecisionRow.strategy_code, func.count(), func.avg(DecisionRow.r_multiple))
+             .where(DecisionRow.r_multiple.is_not(None)).group_by(DecisionRow.strategy_code))
+        for code, n, avg_r in (await s.execute(q)).all():
+            if code in out:
+                out[code]["trades"] = n
+                out[code]["avg_r"] = float(avg_r or 0)
+        wins = (select(DecisionRow.strategy_code, func.count()).where(DecisionRow.r_multiple > 0)
+                .group_by(DecisionRow.strategy_code))
+        for code, w in (await s.execute(wins)).all():
+            if code in out and out[code]["trades"]:
+                out[code]["winrate"] = w / out[code]["trades"]
+        return out
+
+    async def context(self, symbol: str, now: datetime) -> AgentContext | None:
+        raw = await self.bus.get_json(f"md:instrument:{self.venue}:{symbol}")
+        if raw is None:
+            return None
+        inst = Instrument.model_validate(raw)
+        tf = self.cfg.agent_timeframe
+        pf = await self.portfolio()
+        positions = [{"key": k, **v} for k, v in (pf or {}).get("positions", {}).items()]
+        async with self.Session() as s:
+            bars = {t: await self.bars(s, symbol, t) for t in dict.fromkeys((tf, "15m", "1h"))}
+            flow = (await s.scalars(select(FlowBarRow).where(
+                FlowBarRow.venue == self.venue, FlowBarRow.symbol == symbol)
+                .order_by(desc(FlowBarRow.ts)).limit(10))).all()
+            liq_rows = (await s.execute(select(LiquidationRow.side, func.sum(LiquidationRow.price * LiquidationRow.qty))
+                                        .where(LiquidationRow.venue == self.venue, LiquidationRow.symbol == symbol,
+                                               LiquidationRow.ts >= now - timedelta(minutes=15))
+                                        .group_by(LiquidationRow.side))).all()
+            peers: dict[str, list[float]] = {}
+            for p in positions:
+                psym = p["key"].split(":", 1)[1]
+                if psym != symbol and psym not in peers:
+                    peers[psym] = [b.close for b in await self.bars(s, psym, "1h", 101)]
+            stats = await self.strategy_stats(s)
+        book_raw = await self.bus.get_json(S.book_key(self.venue, symbol))
+        book = OrderBook.model_validate(book_raw) if book_raw else None
+        return AgentContext(
+            venue=self.venue, symbol=symbol, timeframe=tf, now=now, instrument=inst, bars=bars,
+            book=book, book_age_s=(now - book.ts).total_seconds() if book else None,
+            derivatives=await self.bus.get_json(S.mark_key(self.venue, symbol)),
+            flow=[{"delta": f.delta, "buy_volume": f.buy_volume, "sell_volume": f.sell_volume, "cvd": f.cvd}
+                  for f in reversed(flow)],
+            liquidations={side: Decimal(v or 0) for side, v in liq_rows},
+            equity=Decimal(pf["equity"]) if pf else Decimal(0), positions=positions, peer_closes=peers,
+            news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
+            strategy_stats=stats,
+        )
+
+    # ---- decisions --------------------------------------------------------------------
+
+    async def decide(self, symbol: str, trigger: dict[str, Any]) -> None:
+        if not await self.enabled():
+            return
+        now = datetime.now(UTC)
+        async with self.lock:
+            ctx = await self.context(symbol, now)
+            if ctx is None:
+                log.warning("no_instrument", venue=self.venue, symbol=symbol)
+                return
+            if await self.bus.r.exists(S.managed_key(self.venue, symbol)):
+                return  # the Exit Agent owns this symbol until its position closes
+            ops = await run_pipeline(await self.enabled_agents(), ctx)
+            d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold)
+            decision_id = uuid.uuid4()
+            proposal: TradeProposalRow | None = None
+            async with self.Session() as s:
+                row = DecisionRow(id=decision_id, ts=now, venue=self.venue, symbol=symbol,
+                                  timeframe=ctx.timeframe, trigger_type="candle_close", trigger_payload=trigger,
+                                  status=d.status, final_side=d.side.value if d.side else None,
+                                  final_confidence=Decimal(str(round(d.confidence, 4))), summary=d.summary,
+                                  strategy_code=d.strategy)
+                s.add(row)
+                await s.flush()
+                self._add_steps(s, decision_id, ops, d.votes)
+                if d.status == "proposed" and d.levels and d.side:
+                    proposal = TradeProposalRow(
+                        decision_id=decision_id, venue=self.venue, symbol=symbol,
+                        side="buy" if d.side is Stance.LONG else "sell", entry=d.levels.entry,
+                        stop_loss=d.levels.stop_loss, take_profit=d.levels.take_profit, qty=d.qty,
+                        rr=d.levels.rr.quantize(Decimal("0.0001")), strategy_code=d.strategy or "",
+                        status="awaiting_user", expires_at=now + timedelta(seconds=self.cfg.proposal_ttl_s),
+                        client_order_id=f"ats-{uuid.uuid4().hex[:24]}")
+                    s.add(proposal)
+                    row.client_order_id = proposal.client_order_id
+                strat = next((o for o in ops if o.agent == "strategy" and o.data.get("disable")), None)
+                if strat:
+                    await s.execute(update(StrategyRow).where(StrategyRow.code == strat.data["strategy"])
+                                    .values(is_enabled=False, disabled_reason=strat.rationale))
+                    s.add(AuditLogRow(actor="agent:strategy", action="strategy_disable",
+                                      target=strat.data["strategy"], before={}, after={"reason": strat.rationale}))
+                await s.commit()
+            await self.bus.publish(S.AGENT_ACTIONS, self._decision_event(row, ops, d.votes, proposal),
+                                   kind="decision", maxlen=20_000)
+            log.info("decision", symbol=symbol, status=d.status, summary=d.summary)
+            if proposal is not None:
+                if await self.approval() == "auto":
+                    await self.submit(proposal.id, actor="agent:orchestrator")
+                else:
+                    await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(proposal), kind="proposal")
+
+    def _add_steps(self, s, decision_id: uuid.UUID, ops: list[AgentOpinion], votes: dict[str, float]) -> None:
+        for i, o in enumerate(ops):
+            s.add(DecisionStepRow(
+                decision_id=decision_id, agent_code=o.agent, step_order=i, stance=o.stance.value,
+                confidence=Decimal(str(o.confidence)), rationale=o.rationale,
+                output={"data": o.data, "levels": o.levels.model_dump(mode="json") if o.levels else None,
+                        "strategy": o.strategy, "vote": votes.get(o.agent)},
+                latency_ms=o.latency_ms, llm_model=o.llm.model if o.llm else None,
+                llm_input_tokens=o.llm.input_tokens if o.llm else 0,
+                llm_output_tokens=o.llm.output_tokens if o.llm else 0,
+                llm_cost_usd=o.llm.cost_usd if o.llm else Decimal(0), error=o.error))
+            s.add(AgentMessageRow(decision_id=decision_id, from_agent=o.agent, to_agent="orchestrator",
+                                  kind="opinion", content={"stance": o.stance.value, "confidence": o.confidence,
+                                                           "rationale": o.rationale}))
+
+    @staticmethod
+    def _proposal_dict(p: TradeProposalRow) -> dict[str, Any]:
+        return {"id": str(p.id), "decision_id": str(p.decision_id), "venue": p.venue, "symbol": p.symbol,
+                "side": p.side, "entry": str(p.entry), "stop_loss": str(p.stop_loss),
+                "take_profit": str(p.take_profit), "qty": str(p.qty), "rr": str(p.rr),
+                "strategy": p.strategy_code, "status": p.status, "expires_at": p.expires_at.isoformat(),
+                "client_order_id": p.client_order_id}
+
+    def _decision_event(self, row: DecisionRow, ops: list[AgentOpinion], votes: dict[str, float],
+                        p: TradeProposalRow | None) -> dict[str, Any]:
+        return {"id": str(row.id), "ts": row.ts.isoformat(), "venue": row.venue, "symbol": row.symbol,
+                "timeframe": row.timeframe, "status": row.status, "side": row.final_side,
+                "confidence": float(row.final_confidence or 0), "summary": row.summary, "strategy": row.strategy_code,
+                "steps": [{"agent": o.agent, "stance": o.stance.value, "confidence": o.confidence,
+                           "rationale": o.rationale, "vote": votes.get(o.agent), "latency_ms": o.latency_ms,
+                           "error": o.error} for o in ops],
+                "proposal": self._proposal_dict(p) if p else None}
+
+    async def submit(self, proposal_id: uuid.UUID, actor: str) -> None:
+        async with self.Session() as s:
+            p = await s.get(TradeProposalRow, proposal_id)
+            if p is None or p.status != "awaiting_user":
+                return
+            if p.expires_at < datetime.now(UTC):
+                p.status = "expired"
+                await s.execute(update(DecisionRow).where(DecisionRow.id == p.decision_id).values(status="expired"))
+                await s.commit()
+                await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
+                return
+            acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
+            if acc is None:
+                log.error("no_account")
+                return
+            order = OrderRequest(client_order_id=p.client_order_id, account_id=uuid.UUID(acc.decode()),
+                                 venue=p.venue, symbol=p.symbol, side=Side(p.side), type=OrderType.MARKET,
+                                 qty=p.qty, stop_loss=p.stop_loss, take_profit=p.take_profit,
+                                 source="agent:orchestrator", decision_id=p.decision_id)
+            p.status = "submitted"
+            await s.execute(update(DecisionRow).where(DecisionRow.id == p.decision_id).values(status="submitted"))
+            s.add(AuditLogRow(actor=actor, action="proposal_submit", target=str(p.id), before={},
+                              after={"client_order_id": p.client_order_id}))
+            s.add(AgentMessageRow(decision_id=p.decision_id, from_agent="orchestrator", to_agent="risk_engine",
+                                  kind="order_request", content=order.model_dump(mode="json")))
+            await s.commit()
+            # remember what we sent; the position becomes "managed" once the fill event arrives
+            await self.bus.set_json(f"agents:pending:{p.client_order_id}", {
+                "decision_id": str(p.decision_id), "venue": p.venue, "symbol": p.symbol, "side": p.side,
+                "initial_stop": str(p.stop_loss), "take_profit": str(p.take_profit), "strategy": p.strategy_code,
+            }, ex=3600)
+            await self.bus.publish(S.ORDER_REQUESTS, order, kind="order")
+            await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
+
+    async def reject(self, proposal_id: uuid.UUID, actor: str, reason: str) -> None:
+        async with self.Session() as s:
+            p = await s.get(TradeProposalRow, proposal_id)
+            if p is None or p.status != "awaiting_user":
+                return
+            p.status = "rejected"
+            await s.execute(update(DecisionRow).where(DecisionRow.id == p.decision_id).values(status="rejected"))
+            s.add(AuditLogRow(actor=actor, action="proposal_reject", target=str(p.id), before={},
+                              after={"reason": reason}))
+            await s.commit()
+        await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
+
+    async def on_order_event(self, ev: dict[str, Any]) -> None:
+        coid = ev.get("client_order_id", "")
+        meta = await self.bus.get_json(f"agents:pending:{coid}")
+        if meta is None:
+            return
+        status = ev.get("status")
+        if status in ("filled", "partially_filled") and ev.get("avg_price"):
+            managed = meta | {"entry": ev["avg_price"], "stop_loss": meta["initial_stop"],
+                              "opened_at": datetime.now(UTC).isoformat(), "client_order_id": coid}
+            await self.bus.set_json(S.managed_key(meta["venue"], meta["symbol"]), managed)
+            await self._set_decision(meta["decision_id"], "executed")
+            await self.bus.r.delete(f"agents:pending:{coid}")
+            await self.bus.publish(S.AGENT_ACTIONS, {"decision_id": meta["decision_id"], "symbol": meta["symbol"],
+                                                     "venue": meta["venue"], "side": meta["side"],
+                                                     "price": ev["avg_price"], "agent": "entry",
+                                                     "ts": datetime.now(UTC).isoformat()}, kind="entry")
+        elif status == "rejected":
+            await self._set_decision(meta["decision_id"], "rejected", f"Risk Engine: {ev.get('reason')}")
+            await self.bus.r.delete(f"agents:pending:{coid}")
+
+    async def _set_decision(self, decision_id: str, status: str, note: str | None = None) -> None:
+        async with self.Session() as s:
+            row = await s.get(DecisionRow, uuid.UUID(decision_id))
+            if row is None:
+                return
+            row.status = status
+            if note:
+                row.summary = f"{row.summary} | {note}"
+            await s.commit()
+        await self.bus.publish(S.AGENT_ACTIONS, {"id": decision_id, "status": status, "note": note},
+                               kind="decision_status")
+
+    # ---- exit management ------------------------------------------------------------
+
+    async def manage_positions(self) -> None:
+        pf = await self.portfolio()
+        open_keys = set((pf or {}).get("positions", {}))
+        async for raw in self.bus.r.scan_iter(match="agents:managed:*"):
+            key = raw.decode()
+            m = await self.bus.get_json(key)
+            if m is None:
+                continue
+            pos_key = f"{m['venue']}:{m['symbol']}"
+            if pos_key not in open_keys:
+                await self.finalize(key, m)
+            else:
+                await self.exit_step(key, m)
+
+    async def exit_step(self, key: str, m: dict[str, Any]) -> None:
+        now = datetime.now(UTC)
+        async with self.lock:
+            ctx = await self.context(m["symbol"], now)
+            if ctx is None:
+                return
+            async with self.Session() as s:
+                prow = await s.scalar(select(PositionRow).where(
+                    PositionRow.venue == m["venue"], PositionRow.symbol == m["symbol"],
+                    PositionRow.closed_at.is_(None)))
+            if prow is None:
+                return
+            ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None}
+            o = await self.agents["exit"].run(ctx)
+            action = o.data.get("action")
+            if action == "move_stop":
+                new = Decimal(o.data["stop_loss"])
+                async with self.Session() as s:
+                    row = await s.get(PositionRow, prow.id)
+                    before = str(row.stop_loss)
+                    row.stop_loss = new
+                    s.add(AuditLogRow(actor="agent:exit", action="position_protect", target=str(row.id),
+                                      before={"stop_loss": before}, after={"stop_loss": str(new)}))
+                    s.add(AgentMessageRow(decision_id=uuid.UUID(m["decision_id"]), from_agent="exit",
+                                          to_agent="execution", kind="move_stop",
+                                          content={"stop_loss": str(new), "rationale": o.rationale}))
+                    await s.commit()
+                await self.bus.set_json(key, m | {"stop_loss": str(new)})
+            elif action == "close":
+                acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
+                if acc is None:
+                    return
+                order = OrderRequest(account_id=uuid.UUID(acc.decode()), venue=m["venue"], symbol=m["symbol"],
+                                     side=Side.SELL if prow.side == "buy" else Side.BUY, type=OrderType.MARKET,
+                                     qty=prow.qty, reduce_only=True, source="agent:exit",
+                                     decision_id=uuid.UUID(m["decision_id"]))
+                async with self.Session() as s:
+                    s.add(AgentMessageRow(decision_id=uuid.UUID(m["decision_id"]), from_agent="exit",
+                                          to_agent="risk_engine", kind="close",
+                                          content={"reason": o.data.get("reason"), "rationale": o.rationale}))
+                    await s.commit()
+                await self.bus.publish(S.ORDER_REQUESTS, order, kind="order")
+            if action in ("move_stop", "close"):
+                await self.bus.publish(S.AGENT_ACTIONS, {
+                    "decision_id": m["decision_id"], "venue": m["venue"], "symbol": m["symbol"], "agent": "exit",
+                    "action": action, "rationale": o.rationale, "data": o.data, "ts": now.isoformat()}, kind="exit")
+
+    async def finalize(self, key: str, m: dict[str, Any]) -> None:
+        """The managed position closed (stop, target, exit or manual): book the result for the stats."""
+        opened = datetime.fromisoformat(m["opened_at"])
+        async with self.Session() as s:
+            prow = await s.scalar(select(PositionRow).where(
+                PositionRow.venue == m["venue"], PositionRow.symbol == m["symbol"],
+                PositionRow.closed_at.is_not(None), PositionRow.opened_at >= opened - timedelta(seconds=5))
+                .order_by(desc(PositionRow.closed_at)).limit(1))
+            if prow is None:
+                if datetime.now(UTC) - opened > timedelta(minutes=5):
+                    await self.bus.r.delete(key)  # never filled into a position; stop tracking
+                return
+            net = prow.realized_pnl - prow.fees
+            risk = abs(Decimal(m["entry"]) - Decimal(m["initial_stop"])) * prow.qty
+            r_mult = (net / risk).quantize(Decimal("0.0001")) if risk else Decimal(0)
+            await s.execute(update(DecisionRow).where(DecisionRow.id == uuid.UUID(m["decision_id"])).values(
+                closed_at=prow.closed_at, realized_pnl=net, r_multiple=r_mult, status="closed"))
+            await s.commit()
+        await self.bus.r.delete(key)
+        await self.bus.publish(S.AGENT_ACTIONS, {
+            "decision_id": m["decision_id"], "venue": m["venue"], "symbol": m["symbol"], "agent": "exit",
+            "action": "closed", "net_pnl": str(net), "r_multiple": str(r_mult), "reason": prow.close_reason,
+            "price": str(prow.exit_price) if prow.exit_price is not None else None,
+            "ts": datetime.now(UTC).isoformat()}, kind="exit")
+        log.info("managed_closed", symbol=m["symbol"], net=str(net), r=str(r_mult))
+
+    async def expire_proposals(self) -> None:
+        now = datetime.now(UTC)
+        async with self.Session() as s:
+            rows = (await s.scalars(select(TradeProposalRow).where(
+                TradeProposalRow.status == "awaiting_user", TradeProposalRow.expires_at < now))).all()
+            for p in rows:
+                p.status = "expired"
+                await s.execute(update(DecisionRow).where(DecisionRow.id == p.decision_id).values(status="expired"))
+            await s.commit()
+        for p in rows:
+            await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
+
+    # ---- loops ------------------------------------------------------------------------
+
+    async def consume(self) -> None:
+        streams = [S.MD_CANDLES, S.ORDER_EVENTS, S.AGENT_COMMANDS]
+        async for stream, msg_id, kind, data in self.bus.consume(streams, GROUP, "agents-1"):
+            try:
+                if stream == S.MD_CANDLES:
+                    if (data.get("closed") and data.get("timeframe") == self.cfg.agent_timeframe
+                            and data.get("venue") == self.venue and data.get("symbol") in self.cfg.symbols):
+                        trig = {"ts": data["ts"], "close": data["close"]}
+                        await self.decide(data["symbol"], trig)
+                        await self.manage_positions()
+                elif stream == S.ORDER_EVENTS:
+                    await self.on_order_event(data)
+                elif stream == S.AGENT_COMMANDS:
+                    actor = data.get("actor", "user")
+                    if kind == "confirm":
+                        await self.submit(uuid.UUID(data["proposal_id"]), actor)
+                    elif kind == "reject":
+                        await self.reject(uuid.UUID(data["proposal_id"]), actor, data.get("reason", ""))
+            except Exception as e:
+                log.error("agents_handling_failed", stream=stream, error=f"{type(e).__name__}: {e}")
+            finally:
+                await self.bus.ack(stream, GROUP, msg_id)
+
+    async def housekeeping(self) -> None:
+        while True:
+            await asyncio.sleep(15)
+            try:
+                await self.expire_proposals()
+                await self.manage_positions()
+            except Exception as e:
+                log.error("housekeeping_failed", error=str(e))
+
+    async def news_loop(self) -> None:
+        async with httpx.AsyncClient() as client:
+            while True:
+                items, failed = await fetch_all(client)
+                if items:
+                    self.news = items[:200]
+                await self.bus.set_json(S.NEWS_LATEST, {
+                    "ts": datetime.now(UTC).isoformat(), "failed": failed,
+                    "items": [{"ts": n.ts.isoformat(), "source": n.source, "title": n.title, "url": n.url}
+                              for n in self.news[:50]]})
+                await asyncio.sleep(self.cfg.news_poll_s)
+
+    async def run(self) -> None:
+        await self.bootstrap()
+        await asyncio.gather(self.consume(), self.housekeeping(), self.news_loop())
+
+
+def main() -> None:
+    setup_logging("agents")
+    asyncio.run(AgentsService().run())
+
+
+if __name__ == "__main__":
+    main()

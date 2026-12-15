@@ -16,6 +16,8 @@ dependencies = [
   "uvicorn[standard]>=0.32",
   "orjson>=3.10",
   "structlog>=24.4",
+  "anthropic>=2.21.0",
+  "defusedxml>=0.7.1",
 ]
 
 [build-system]

@@ -24,11 +24,15 @@ ORDER_EVENTS = "orders.events"
 PORTFOLIO = "portfolio.updates"
 RISK_EVENTS = "risk.events"
 AGENT_ACTIONS = "agents.actions"
+AGENT_COMMANDS = "agents.commands"  # confirm/reject proposals, settings changes
 
 # keys
 KILL_SWITCH = "risk:kill_switch"
 TRADING_MODE = "system:mode"
 DEFAULT_ACCOUNT = "system:default_account"
+AGENTS_ENABLED = "agents:enabled"
+AGENTS_APPROVAL = "agents:approval"
+NEWS_LATEST = "news:latest"
 
 
 def book_key(venue: str, symbol: str) -> str:
@@ -37,6 +41,10 @@ def book_key(venue: str, symbol: str) -> str:
 
 def mark_key(venue: str, symbol: str) -> str:
     return f"md:mark:{venue}:{symbol}"
+
+
+def managed_key(venue: str, symbol: str) -> str:
+    return f"agents:managed:{venue}:{symbol}"
 
 
 def heartbeat_key(venue: str) -> str:

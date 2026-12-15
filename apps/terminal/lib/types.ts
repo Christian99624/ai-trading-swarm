@@ -53,3 +53,62 @@ export interface Instrument {
 
 export const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
+
+// ---- agents (Stage 3) ----
+export type Stance = "long" | "short" | "neutral" | "block" | "info";
+
+export interface AgentInfo {
+  code: string; name: string; role: string; enabled: boolean; llm_enabled: boolean; model: string | null;
+  llm_spend_today: string;
+  last: { ts: string; stance: Stance; confidence: number; rationale: string; latency_ms: number; error: string | null } | null;
+}
+
+export interface AgentSettings {
+  enabled: boolean; approval: "auto" | "manual"; venue: Venue; timeframe: string; symbols: string[];
+  consensus_threshold: number; proposal_ttl_s: number;
+  llm: { configured: boolean; model: string; daily_budget_usd: string; spent_today_usd: string };
+}
+
+export interface StepChip { agent: string; stance: Stance; confidence: number }
+
+export interface DecisionSummary {
+  id: string; ts: string; venue: Venue; symbol: string; timeframe: string; status: string; side: string | null;
+  confidence: number | null; summary: string; strategy: string | null; client_order_id: string | null;
+  closed_at: string | null; realized_pnl: string | null; r_multiple: string | null; steps: StepChip[];
+}
+
+export interface Proposal {
+  id: string; decision_id: string; venue: Venue; symbol: string; side: Side; entry: string; stop_loss: string;
+  take_profit: string; qty: string; rr: string; strategy: string; status: string; expires_at: string;
+  client_order_id: string;
+}
+
+export interface DecisionStep {
+  agent: string; order: number; stance: Stance; confidence: number; rationale: string;
+  output: { data?: Record<string, any>; levels?: { entry: string; stop_loss: string; take_profit: string } | null;
+    strategy?: string | null; vote?: number | null };
+  latency_ms: number; llm_model: string | null; llm_input_tokens: number; llm_output_tokens: number;
+  llm_cost_usd: string | null; error: string | null;
+}
+
+export interface DecisionDetail extends Omit<DecisionSummary, "steps"> {
+  trigger: Record<string, unknown>;
+  steps: DecisionStep[];
+  messages: { ts: string; from: string; to: string; kind: string; content: Record<string, unknown> }[];
+  proposal: Proposal | null;
+  order: { status: string; avg_price: string | null; filled_qty: string | null; reason: string | null } | null;
+}
+
+export interface StrategyInfo {
+  code: string; name: string; enabled: boolean; disabled_reason: string | null; trades: number;
+  winrate: number | null; avg_r: number | null; net_pnl: string | null;
+}
+
+export interface NewsFeed {
+  ts: string | null; failed: string[]; items: { ts: string; source: string; title: string; url: string }[];
+}
+
+export interface AgentMarker {
+  ts: string; kind: "entry" | "exit"; side: string | null; price: string | null; strategy?: string | null;
+  r_multiple?: string | null; reason?: string | null; decision_id: string;
+}

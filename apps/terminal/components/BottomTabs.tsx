@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { Position } from "@/lib/types";
 
-const TABS = ["Позиции", "Ордера", "История сделок", "Риск-лимиты"] as const;
+const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск-лимиты"] as const;
 
 export function BottomTabs() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
@@ -29,6 +30,9 @@ export function BottomTabs() {
         {tab === "Позиции" && <PositionsTable rows={positions} />}
         {tab === "Ордера" && <OrdersTable />}
         {tab === "История сделок" && <TradesTable rows={trades} />}
+        {tab === "Решения AI" && <DecisionLog />}
+        {tab === "Стратегии" && <StrategiesTable />}
+        {tab === "Новости" && <NewsTable />}
         {tab === "Риск-лимиты" && <LimitsForm />}
       </div>
     </div>

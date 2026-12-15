@@ -1,5 +1,6 @@
 import type {
-  Book, Candle, Instrument, KillSwitch, Order, OrderEvent, Portfolio, Position, Side, Venue, VenueStatus,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch,
+  NewsFeed, Order, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -49,4 +50,28 @@ export const api = {
   kill: (flatten: boolean) => req<KillSwitch>("/risk/kill-switch", {
     method: "POST", body: JSON.stringify({ reason: "manual from terminal", flatten }) }),
   resume: () => req<KillSwitch>("/risk/resume", { method: "POST" }),
+
+  agents: () => req<AgentInfo[]>("/agents"),
+  patchAgent: (code: string, body: { enabled?: boolean; llm_enabled?: boolean }) =>
+    req<unknown>(`/agents/${code}`, { method: "PATCH", body: JSON.stringify(body) }),
+  agentSettings: () => req<AgentSettings>("/agents/settings"),
+  putAgentSettings: (body: { enabled?: boolean; approval?: "auto" | "manual" }) =>
+    req<AgentSettings>("/agents/settings", { method: "PUT", body: JSON.stringify(body) }),
+  decisions: (q: { symbol?: string; trades_only?: boolean; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.symbol) p.set("symbol", q.symbol);
+    if (q.trades_only) p.set("trades_only", "true");
+    p.set("limit", String(q.limit ?? 200));
+    return req<DecisionSummary[]>(`/decisions?${p}`);
+  },
+  decision: (id: string) => req<DecisionDetail>(`/decisions/${id}`),
+  proposals: () => req<Proposal[]>("/proposals"),
+  confirmProposal: (id: string) => req<unknown>(`/proposals/${id}/confirm`, { method: "POST" }),
+  rejectProposal: (id: string) => req<unknown>(`/proposals/${id}/reject`, {
+    method: "POST", body: JSON.stringify({ reason: "rejected in terminal" }) }),
+  strategies: () => req<StrategyInfo[]>("/strategies"),
+  patchStrategy: (code: string, enabled: boolean) =>
+    req<unknown>(`/strategies/${code}`, { method: "PATCH", body: JSON.stringify({ enabled }) }),
+  news: () => req<NewsFeed>("/news"),
+  markers: (venue: Venue, symbol: string) => req<AgentMarker[]>(`/agents/markers?venue=${venue}&symbol=${symbol}`),
 };
