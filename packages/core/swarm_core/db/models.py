@@ -1,4 +1,4 @@
-"""SQLAlchemy models. Stage 2 tables; agent/decision tables arrive with Stage 3."""
+"""SQLAlchemy models."""
 
 from __future__ import annotations
 
@@ -255,6 +255,110 @@ class AuditLogRow(Base):
     target: Mapped[str] = mapped_column(String(128))
     before: Mapped[dict | None] = mapped_column(JSONT, nullable=True)
     after: Mapped[dict | None] = mapped_column(JSONT, nullable=True)
+
+
+# --- agents & decisions (Stage 3) ----------------------------------------------------
+
+
+class AgentRow(Base):
+    __tablename__ = "agents"
+    code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))
+    role: Mapped[str] = mapped_column(Text)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    llm_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    model_provider: Mapped[str] = mapped_column(String(32), default="anthropic")
+    model_name: Mapped[str] = mapped_column(String(64), default="")
+    prompt_version: Mapped[int] = mapped_column(Integer, default=1)
+    settings: Mapped[dict] = mapped_column(JSONT, default=dict)
+    llm_budget_usd_day: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("1"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentPromptRow(Base):
+    __tablename__ = "agent_prompts"
+    agent_code: Mapped[str] = mapped_column(ForeignKey("agents.code"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+
+
+class StrategyRow(Base):
+    __tablename__ = "strategies"
+    code: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    params: Mapped[dict] = mapped_column(JSONT, default=dict)
+    weight: Mapped[Decimal] = mapped_column(Numeric(8, 4), default=Decimal(1))
+    disabled_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DecisionRow(Base):
+    __tablename__ = "decisions"
+    id: Mapped[uuid.UUID] = _id()
+    ts: Mapped[datetime] = _created()
+    venue: Mapped[str] = mapped_column(String(32))
+    symbol: Mapped[str] = mapped_column(String(64))
+    timeframe: Mapped[str] = mapped_column(String(8))
+    trigger_type: Mapped[str] = mapped_column(String(32))
+    trigger_payload: Mapped[dict] = mapped_column(JSONT, default=dict)
+    status: Mapped[str] = mapped_column(String(24), index=True)
+    # open | no_trade | proposed | awaiting_user | submitted | rejected | expired | executed
+    final_side: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    final_confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    client_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    __table_args__ = (Index("ix_decisions_symbol_ts", "venue", "symbol", "ts"),)
+
+
+class DecisionStepRow(Base):
+    __tablename__ = "decision_steps"
+    id: Mapped[uuid.UUID] = _id()
+    decision_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("decisions.id"), index=True)
+    agent_code: Mapped[str] = mapped_column(String(32))
+    step_order: Mapped[int] = mapped_column(Integer)
+    stance: Mapped[str] = mapped_column(String(16))  # long | short | neutral | block | info
+    confidence: Mapped[Decimal] = mapped_column(Numeric(6, 4))
+    rationale: Mapped[str] = mapped_column(Text)
+    output: Mapped[dict] = mapped_column(JSONT, default=dict)
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    llm_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    llm_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    llm_output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    llm_cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=Decimal(0))
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = _created()
+
+
+class TradeProposalRow(Base):
+    __tablename__ = "trade_proposals"
+    id: Mapped[uuid.UUID] = _id()
+    decision_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("decisions.id"), index=True)
+    venue: Mapped[str] = mapped_column(String(32))
+    symbol: Mapped[str] = mapped_column(String(64))
+    side: Mapped[str] = mapped_column(String(8))
+    entry: Mapped[Decimal] = mapped_column(PRICE)
+    stop_loss: Mapped[Decimal] = mapped_column(PRICE)
+    take_profit: Mapped[Decimal] = mapped_column(PRICE)
+    qty: Mapped[Decimal] = mapped_column(PRICE)
+    rr: Mapped[Decimal] = mapped_column(Numeric(10, 4))
+    strategy_code: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))  # awaiting_user | submitted | rejected | expired
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    client_order_id: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = _created()
+
+
+class AgentMessageRow(Base):
+    __tablename__ = "agent_messages"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = _created()
+    decision_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    from_agent: Mapped[str] = mapped_column(String(32), index=True)
+    to_agent: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    content: Mapped[dict] = mapped_column(JSONT)
 
 
 HYPERTABLES = {
