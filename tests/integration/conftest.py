@@ -23,6 +23,7 @@ from swarm_core.config.settings import get_settings  # noqa: E402
 get_settings.cache_clear()
 
 ASK, BID = D("100010"), D("99990")
+RUNNING: dict = {}  # services started by the stack fixture, for tests that poke at them
 
 
 async def _reachable() -> bool:
@@ -59,6 +60,7 @@ async def stack():
     from services.risk.main import RiskService
 
     exe, risk = ExecutionService(), RiskService()
+    RUNNING.update(exe=exe, risk=risk)
     tasks = [asyncio.create_task(exe.run()), asyncio.create_task(risk.run())]
     for _ in range(50):
         if await bus.r.get(S.DEFAULT_ACCOUNT):

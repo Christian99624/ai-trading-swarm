@@ -111,12 +111,22 @@ async def test_auto_mode_submits_and_risk_can_reject(agents_svc):
     svc, bus, client = agents_svc
     await client.put("/api/v1/agents/settings", json={"approval": "auto"})
     svc.agents = stubs()
-    await client.post("/api/v1/risk/kill-switch", json={"reason": "test"})
+    await bus.r.delete(S.heartbeat_key("binance"))  # exchange connection lost
     await svc.decide("BTCUSDT", {})
     d = (await client.get("/api/v1/decisions")).json()[0]
     got = await wait_for(lambda: _status(client, d["id"], "rejected"))
-    assert got and "kill" in got["summary"].lower()
+    assert got and "broker connection" in got["summary"]
+
+
+async def test_kill_switch_stops_new_decisions(agents_svc):
+    svc, bus, client = agents_svc
+    svc.agents = stubs()
+    await client.post("/api/v1/risk/kill-switch", json={"reason": "test"})
+    await svc.decide("BTCUSDT", {})
+    assert (await client.get("/api/v1/decisions")).json() == []
     await client.post("/api/v1/risk/resume")
+    await svc.decide("BTCUSDT", {})
+    assert len((await client.get("/api/v1/decisions")).json()) == 1
 
 
 async def _status(client, decision_id: str, status: str):

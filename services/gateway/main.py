@@ -34,6 +34,8 @@ from swarm_core.db.models import (
 )
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
 from swarm_core.log import setup_logging
+from swarm_core.risk.engine import limits_from
+from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
 from services.gateway import agents_api
@@ -319,6 +321,11 @@ class LimitsIn(BaseModel):
     max_exposure: Decimal = Field(gt=0, le=20)
     max_leverage: Decimal = Field(gt=0, le=20)
     max_consecutive_losses: int = Field(ge=1, le=50)
+    weekly_loss_limit: Decimal = Field(gt=0, le=Decimal("0.5"))
+    max_net_exposure: Decimal = Field(gt=0, le=20)
+    loss_cooldown_minutes: int = Field(ge=0, le=10_080)
+    max_orders_per_minute: int = Field(ge=1, le=600)
+    max_spread_bps: Decimal = Field(gt=0, le=1000)
 
 
 def _limits_from_cfg() -> dict[str, Any]:
@@ -352,6 +359,37 @@ async def put_limits(body: LimitsIn) -> dict[str, Any]:
                           after={k: str(v) for k, v in body.model_dump().items()}))
         await s.commit()
     return await get_limits()
+
+
+@app.get(f"{api}/risk/overview")
+async def risk_overview() -> dict[str, Any]:
+    """How close every account limit is to firing, plus feed health and loss-streak cooldown."""
+    acc = await default_account()
+    pf = await bus.get_json(S.portfolio_key(str(acc)))
+    if pf is None:
+        raise HTTPException(503, "no portfolio yet")
+    async with Session() as s:
+        row = await s.get(RiskLimitsRow, acc)
+    lim = limits_from(row if row is not None else cfg)
+    now = time.time()
+    feeds = []
+    for v in cfg.venues:
+        hb = await bus.r.get(S.heartbeat_key(v))
+        feeds.append({"venue": v, "age_s": round(now - float(hb), 1) if hb else None})
+    cooldown_left = None
+    if int(pf.get("consecutive_losses") or 0) >= lim.max_consecutive_losses and pf.get("last_loss_at"):
+        age = now - datetime.fromisoformat(pf["last_loss_at"]).timestamp()
+        cooldown_left = max(0, round(lim.loss_cooldown_minutes - age / 60))
+    rate = await bus.r.zcount(f"risk:orders:{acc}", now - 60, "+inf")
+    return {
+        "kill_switch": await get_kill_switch(bus),
+        "gauges": [{"name": g.name, "value": _d(g.value.quantize(Decimal("0.0001"))), "limit": _d(g.limit),
+                    "utilisation": round(g.utilisation, 4), "kills": g.breach_kills} for g in gauges(pf, lim)]
+                  + [{"name": "order_rate", "value": str(rate), "limit": str(lim.max_orders_per_minute),
+                      "utilisation": round(rate / lim.max_orders_per_minute, 4), "kills": False}],
+        "feeds": feeds, "feed_stale_alert_s": cfg.feed_stale_alert_s, "feed_stale_kill_s": cfg.feed_stale_kill_s,
+        "cooldown_minutes_left": cooldown_left,
+    }
 
 
 @app.get(f"{api}/risk/status")

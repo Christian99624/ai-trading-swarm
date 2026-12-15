@@ -64,7 +64,7 @@ class ExecutionService:
     def __init__(self) -> None:
         self.cfg = get_settings()
         if self.cfg.live_trading_enabled:
-            raise SystemExit("Live trading is not available in Stage 2. Set LIVE_TRADING_ENABLED=false.")
+            raise SystemExit("Live trading is not available before Stage 6. Set LIVE_TRADING_ENABLED=false.")
         self.bus = Bus(self.cfg.redis_url)
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.secret = self.cfg.risk_token_secret.encode()
@@ -73,10 +73,13 @@ class ExecutionService:
         self.resting: dict[str, list[tuple[RestingOrder, OrderRow]]] = {}  # key -> orders
         self.instruments: dict[str, Instrument] = {}
         self.marks: dict[str, Decimal] = {}
-        self.day = date.today()
+        self.day = datetime.now(UTC).date()
         self.day_start_equity = Decimal(0)
         self.equity_peak = Decimal(0)
         self.consecutive_losses = 0
+        self.week = ""  # ISO year-week, UTC
+        self.week_start_equity = Decimal(0)
+        self.last_loss_at: datetime | None = None
         self.lock = asyncio.Lock()
 
     # ---- bootstrap ------------------------------------------------------------------
@@ -95,7 +98,7 @@ class ExecutionService:
         if state:
             self._restore(state.value)
         else:
-            self.day_start_equity = self.equity_peak = self.ledger.balance
+            self.day_start_equity = self.equity_peak = self.week_start_equity = self.ledger.balance
         await self._restore_resting()
         await self.publish_portfolio()
         log.info("bootstrap", account=str(self.account_id), balance=str(self.ledger.balance))
@@ -112,6 +115,9 @@ class ExecutionService:
         self.day_start_equity = Decimal(v["day_start_equity"])
         self.equity_peak = Decimal(v["equity_peak"])
         self.consecutive_losses = int(v["consecutive_losses"])
+        self.week = v.get("week", "")
+        self.week_start_equity = Decimal(v.get("week_start_equity", v["day_start_equity"]))
+        self.last_loss_at = datetime.fromisoformat(v["last_loss_at"]) if v.get("last_loss_at") else None
 
     async def _restore_resting(self) -> None:
         async with self.Session() as s:
@@ -133,6 +139,8 @@ class ExecutionService:
                           for k, p in self.ledger.positions.items()},
             "day": self.day.isoformat(), "day_start_equity": str(self.day_start_equity),
             "equity_peak": str(self.equity_peak), "consecutive_losses": self.consecutive_losses,
+            "week": self.week, "week_start_equity": str(self.week_start_equity),
+            "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
         }
         await s.execute(insert(SystemState).values(key=f"ledger:{self.account_id}", value=value)
                         .on_conflict_do_update(index_elements=["key"], set_={"value": value,
@@ -253,6 +261,8 @@ class ExecutionService:
                 open_row.close_reason = close_reason or ("manual" if order else "system")
                 net = open_row.realized_pnl - open_row.fees
                 self.consecutive_losses = self.consecutive_losses + 1 if net < 0 else 0
+                if net < 0:
+                    self.last_loss_at = f.ts
                 open_row = None
             else:
                 open_row.qty, open_row.avg_entry = abs(pos.qty), pos.avg_entry
@@ -378,18 +388,25 @@ class ExecutionService:
     async def publish_portfolio(self) -> dict[str, Any]:
         assert self.ledger
         equity = self.ledger.equity(self.marks)
-        today = datetime.now(UTC).date()
+        now = datetime.now(UTC)
+        today = now.date()
         if today != self.day:
             self.day, self.day_start_equity = today, equity
+        iso = now.isocalendar()
+        week = f"{iso.year}-W{iso.week:02d}"
+        if week != self.week:
+            self.week, self.week_start_equity = week, equity
         self.equity_peak = max(self.equity_peak, equity)
         positions = {}
         upnl = Decimal(0)
+        net_exposure = Decimal(0)
         for k, p in self.ledger.positions.items():
             if p.qty == 0:
                 continue
             mark = self.marks.get(k)
             u = p.unrealized(mark) if mark else Decimal(0)
             upnl += u
+            net_exposure += p.qty * (mark or p.avg_entry)
             positions[k] = {"qty": str(p.qty), "avg_entry": str(p.avg_entry),
                             "mark": str(mark) if mark else None, "unrealized_pnl": str(u),
                             "realized_pnl": str(p.realized_pnl)}
@@ -402,6 +419,8 @@ class ExecutionService:
             "open_positions": self.ledger.open_position_count(), "positions": positions,
             "day_start_equity": str(self.day_start_equity), "equity_peak": str(self.equity_peak),
             "consecutive_losses": self.consecutive_losses,
+            "week_start_equity": str(self.week_start_equity), "net_exposure": str(net_exposure),
+            "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
         }
         await self.bus.set_json(S.portfolio_key(str(self.account_id)), state)
         await self.bus.r.set(S.DEFAULT_ACCOUNT, str(self.account_id))
