@@ -19,8 +19,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from swarm_core.bus import streams as S
-from swarm_core.bus.streams import Bus
-from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
     AuditLogRow,
     BalanceSnapshotRow,
@@ -34,15 +32,14 @@ from swarm_core.db.models import (
     RiskEventRow,
     RiskLimitsRow,
 )
-from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
 from swarm_core.log import setup_logging
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
+from services.gateway import agents_api
+from services.gateway.deps import Session, _d, api, bus, cfg, default_account
+
 log = structlog.get_logger("gateway")
-cfg = get_settings()
-bus = Bus(cfg.redis_url)
-Session = make_sessionmaker(make_engine(cfg.database_url))
 
 
 @asynccontextmanager
@@ -54,14 +51,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Trading Swarm Gateway", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods=["*"], allow_headers=["*"])
-api = "/api/v1"
-
-
-async def default_account() -> UUID:
-    raw = await bus.r.get(S.DEFAULT_ACCOUNT)
-    if not raw:
-        raise HTTPException(503, "execution service has not published an account yet")
-    return UUID(raw.decode())
+app.include_router(agents_api.router)
 
 
 # ---- system --------------------------------------------------------------------------
@@ -176,13 +166,6 @@ async def place_order(body: OrderIn) -> dict[str, Any]:
 async def cancel_order(client_order_id: str) -> dict[str, Any]:
     await bus.publish("orders.control", {"client_order_id": client_order_id, "actor": "user"}, kind="cancel")
     return {"client_order_id": client_order_id, "status": "cancel_requested"}
-
-
-def _d(v: Decimal | None) -> str | None:
-    """Decimal -> plain string without trailing zeros or exponent."""
-    if v is None:
-        return None
-    return format(v.normalize(), "f")
 
 
 def _order_dict(r: OrderRow) -> dict[str, Any]:
@@ -434,7 +417,7 @@ async def ws(socket: WebSocket) -> None:
 
     async def writer() -> None:
         last_trade_push: dict[str, float] = {}
-        async for stream, _, data in bus.tail(list(STREAM_CHANNELS)):
+        async for stream, kind, data in bus.tail(list(STREAM_CHANNELS)):
             ch = _channel(stream, data)
             if not any(ch == s or ch.startswith(s + ".") for s in subs):
                 continue
@@ -443,7 +426,7 @@ async def ws(socket: WebSocket) -> None:
                 if now - last_trade_push.get(ch, 0) < 0.1:
                     continue
                 last_trade_push[ch] = now
-            await socket.send_text(S.dumps({"channel": ch, "data": data}).decode())
+            await socket.send_text(S.dumps({"channel": ch, "kind": kind, "data": data}).decode())
 
     tasks = [asyncio.create_task(reader()), asyncio.create_task(writer())]
     try:

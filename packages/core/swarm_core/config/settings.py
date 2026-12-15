@@ -41,6 +41,21 @@ class Settings(BaseSettings):
     live_trading_enabled: bool = False
     risk_token_secret: str = "change-me-in-.env"
 
+    # agents (Stage 3)
+    agents_enabled: bool = True
+    agent_venue: str = "binance"  # venue the agents trade on (paper)
+    agent_timeframe: str = "5m"  # decisions run on each closed candle of this timeframe
+    agents_approval: str = "auto"  # auto: paper orders go straight to Risk | manual: Semi-Auto, user confirms
+    consensus_threshold: float = 0.45
+    proposal_ttl_s: int = 120
+    news_poll_s: int = 120
+
+    # LLM (Claude). Without a key or with budget 0 the agents run on their deterministic cores.
+    anthropic_api_key: str | None = None
+    llm_model: str = "claude-opus-5-5"
+    llm_effort: str = "low"
+    llm_daily_budget_usd: Decimal = Decimal("2")
+
     # gateway
     gateway_host: str = "0.0.0.0"
     gateway_port: int = 8000
