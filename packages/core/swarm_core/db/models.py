@@ -79,6 +79,11 @@ class RiskLimitsRow(Base):
     max_exposure: Mapped[Decimal] = mapped_column(Numeric(8, 4))
     max_leverage: Mapped[Decimal] = mapped_column(Numeric(8, 4))
     max_consecutive_losses: Mapped[int] = mapped_column(Integer)
+    loss_cooldown_minutes: Mapped[int] = mapped_column(Integer, server_default="120")
+    weekly_loss_limit: Mapped[Decimal] = mapped_column(Numeric(8, 6), server_default="0.06")
+    max_net_exposure: Mapped[Decimal] = mapped_column(Numeric(8, 4), server_default="2")
+    max_orders_per_minute: Mapped[int] = mapped_column(Integer, server_default="10")
+    max_spread_bps: Mapped[Decimal] = mapped_column(Numeric(8, 2), server_default="25")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_by: Mapped[str] = mapped_column(String(64), default="system")
 

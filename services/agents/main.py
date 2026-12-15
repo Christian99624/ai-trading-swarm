@@ -49,6 +49,7 @@ from swarm_core.domain.models import Instrument, OrderBook, OrderRequest, OrderT
 from swarm_core.indicators.ta import Bar
 from swarm_core.log import setup_logging
 from swarm_core.news.feeds import fetch_all
+from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("agents")
 GROUP = "agents"
@@ -191,6 +192,8 @@ class AgentsService:
     async def decide(self, symbol: str, trigger: dict[str, Any]) -> None:
         if not await self.enabled():
             return
+        if (await get_kill_switch(self.bus))["on"]:
+            return  # kill switch stops new decisions; the Exit Agent keeps managing open positions
         now = datetime.now(UTC)
         async with self.lock:
             ctx = await self.context(symbol, now)

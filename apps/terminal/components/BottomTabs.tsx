@@ -5,9 +5,9 @@ import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
 import { useStore } from "@/lib/store";
-import type { Position } from "@/lib/types";
+import type { Position, RiskOverview } from "@/lib/types";
 
-const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск-лимиты"] as const;
+const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск"] as const;
 
 export function BottomTabs() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
@@ -33,7 +33,7 @@ export function BottomTabs() {
         {tab === "Решения AI" && <DecisionLog />}
         {tab === "Стратегии" && <StrategiesTable />}
         {tab === "Новости" && <NewsTable />}
-        {tab === "Риск-лимиты" && <LimitsForm />}
+        {tab === "Риск" && <LimitsForm />}
       </div>
     </div>
   );
@@ -151,7 +151,68 @@ const LIMIT_LABELS: Record<string, string> = {
   risk_per_trade: "Риск на сделку (доля)", daily_loss_limit: "Дневной лимит убытка", max_drawdown: "Макс. просадка",
   max_open_positions: "Макс. открытых позиций", max_exposure: "Макс. экспозиция (x equity)",
   max_leverage: "Макс. плечо на позицию", max_consecutive_losses: "Макс. убытков подряд",
+  weekly_loss_limit: "Недельный лимит убытка", max_net_exposure: "Макс. нетто-экспозиция (x equity)",
+  loss_cooldown_minutes: "Пауза после серии убытков, мин", max_orders_per_minute: "Макс. ордеров в минуту",
+  max_spread_bps: "Макс. спред для рыночного входа, bps",
 };
+
+const GAUGE_LABELS: Record<string, string> = {
+  daily_loss: "Дневной убыток", weekly_loss: "Недельный убыток", drawdown: "Просадка от пика",
+  gross_exposure: "Валовая экспозиция", net_exposure: "Нетто-экспозиция", open_positions: "Открытые позиции",
+  consecutive_losses: "Убытков подряд", order_rate: "Ордеров за минуту",
+};
+const PCT = new Set(["daily_loss", "weekly_loss", "drawdown"]);
+
+function RiskGauges() {
+  const [o, setO] = useState<RiskOverview | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const load = () => api.riskOverview().then((x) => { setO(x); setErr(null); }).catch((e) => setErr(e.message));
+    void load();
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, []);
+  if (!o) return <Empty text={err ?? "загрузка…"} />;
+  const fmt = (n: string, name: string) => PCT.has(name) ? `${(Number(n) * 100).toFixed(2)}%`
+    : ["gross_exposure", "net_exposure"].includes(name) ? `${Number(n).toFixed(2)}x` : n;
+  return (
+    <div className="p-2 grid grid-cols-[1fr_260px] gap-4 max-w-5xl">
+      <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+        {o.gauges.map((g) => {
+          const u = Math.min(1, g.utilisation);
+          const color = u >= 1 ? "bg-down" : u >= 0.7 ? "bg-warn" : "bg-up";
+          return (
+            <div key={g.name} className="text-[11px]">
+              <div className="flex justify-between">
+                <span className="text-dim">{GAUGE_LABELS[g.name] ?? g.name}{g.kills && <span title="при достижении включается Kill Switch"> ⏻</span>}</span>
+                <span className="tabular-nums">{fmt(g.value, g.name)} / {fmt(g.limit, g.name)}</span>
+              </div>
+              <div className="h-1.5 bg-panel2 rounded"><div className={`h-1.5 rounded ${color}`} style={{ width: `${u * 100}%` }} /></div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="text-[11px] space-y-1">
+        <div className="text-dim text-[10px] uppercase tracking-wider">Данные бирж</div>
+        {o.feeds.map((f) => {
+          const bad = f.age_s === null || f.age_s > o.feed_stale_alert_s;
+          return (
+            <div key={f.venue} className="flex justify-between">
+              <span className={bad ? "text-down" : "text-up"}>● {f.venue}</span>
+              <span className="tabular-nums text-dim">{f.age_s === null ? "нет данных" : `${f.age_s.toFixed(0)}с назад`}</span>
+            </div>
+          );
+        })}
+        <div className="text-dim text-[10px] pt-1">
+          Без данных {o.feed_stale_alert_s}с при открытой позиции: тревога; {o.feed_stale_kill_s}с: Kill Switch.
+        </div>
+        {o.cooldown_minutes_left !== null && (
+          <div className="text-warn">Пауза после серии убытков: ещё {o.cooldown_minutes_left} мин</div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function LimitsForm() {
   const [limits, setLimits] = useState<Record<string, string> | null>(null);
@@ -159,7 +220,9 @@ function LimitsForm() {
   useEffect(() => { api.limits().then(setLimits).catch((e) => setMsg(e.message)); }, []);
   if (!limits) return <Empty text={msg ?? "загрузка…"} />;
   return (
-    <div className="p-2 grid grid-cols-4 gap-2 max-w-4xl">
+    <div>
+    <RiskGauges />
+    <div className="p-2 grid grid-cols-4 gap-2 max-w-4xl border-t border-line">
       {Object.keys(LIMIT_LABELS).map((k) => (
         <label key={k}><span className="text-dim text-[10px]">{LIMIT_LABELS[k]}</span>
           <input className="input" value={limits[k] ?? ""} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} /></label>
@@ -171,6 +234,7 @@ function LimitsForm() {
         }}>Сохранить лимиты</button>
         {msg && <span className="text-dim">{msg}</span>}
       </div>
+    </div>
     </div>
   );
 }

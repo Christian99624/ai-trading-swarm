@@ -32,10 +32,26 @@ class RiskLimits:
     max_exposure: Decimal = Decimal("3")  # gross notional / equity
     max_leverage: Decimal = Decimal("5")  # per position notional / equity
     max_consecutive_losses: int = 4
+    loss_cooldown_minutes: int = 120  # pause after max_consecutive_losses, then trading resumes
+    weekly_loss_limit: Decimal = Decimal("0.06")  # fraction of start-of-week equity
+    max_net_exposure: Decimal = Decimal("2")  # |net long - net short| notional / equity
+    max_orders_per_minute: int = 10  # new-risk orders per account
+    max_spread_bps: Decimal = Decimal("25")  # no new market orders into a broken book
     max_price_deviation_bps: Decimal = Decimal("100")  # limit price vs mid
     require_stop_loss: bool = True
     max_book_age_s: float = 5.0
     max_broker_heartbeat_age_s: float = 10.0
+
+
+# limits the user can edit (terminal, PUT /risk/limits); the rest are engine constants
+EDITABLE_LIMITS = ("risk_per_trade", "daily_loss_limit", "weekly_loss_limit", "max_drawdown", "max_open_positions",
+                   "max_exposure", "max_net_exposure", "max_leverage", "max_consecutive_losses",
+                   "loss_cooldown_minutes", "max_orders_per_minute", "max_spread_bps")
+
+
+def limits_from(src: object) -> RiskLimits:
+    """Build limits from any object with the editable fields (settings or a DB row)."""
+    return RiskLimits(**{k: getattr(src, k) for k in EDITABLE_LIMITS})
 
 
 @dataclass(frozen=True)
@@ -52,6 +68,11 @@ class RiskContext:
     broker_heartbeat_age_s: float | None
     kill_switch: bool
     trading_enabled: bool = True
+    week_start_equity: Decimal | None = None
+    net_exposure: Decimal = Decimal(0)  # signed notional across positions
+    last_loss_age_s: float | None = None
+    orders_last_minute: int = 0
+    spread_bps: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -142,12 +163,20 @@ def evaluate(
             "max_drawdown", dd < limits.max_drawdown, f"dd {dd:.4f} vs {limits.max_drawdown}"
         ):
             return reject("maximum drawdown reached")
-        if not check(
-            "consecutive_losses",
-            ctx.consecutive_losses < limits.max_consecutive_losses,
-            f"{ctx.consecutive_losses} in a row",
-        ):
-            return reject("too many consecutive losses")
+        if ctx.week_start_equity:
+            weekly = (ctx.week_start_equity - ctx.equity) / ctx.week_start_equity
+            if not check("weekly_loss_limit", weekly < limits.weekly_loss_limit,
+                         f"week {weekly:.4f} vs limit {limits.weekly_loss_limit}"):
+                return reject("weekly loss limit reached")
+        cooling = (ctx.consecutive_losses >= limits.max_consecutive_losses and
+                   (ctx.last_loss_age_s is None or ctx.last_loss_age_s < limits.loss_cooldown_minutes * 60))
+        left = "" if ctx.last_loss_age_s is None else \
+            f", {max(0, limits.loss_cooldown_minutes - ctx.last_loss_age_s / 60):.0f} min left"
+        if not check("consecutive_losses", not cooling, f"{ctx.consecutive_losses} in a row{left if cooling else ''}"):
+            return reject(f"loss streak cooldown ({ctx.consecutive_losses} losses in a row{left})")
+        if not check("order_rate", ctx.orders_last_minute < limits.max_orders_per_minute,
+                     f"{ctx.orders_last_minute} orders in the last minute"):
+            return reject("order rate limit")
         opens_new = ctx.existing_position_qty == 0
         if not check(
             "max_open_positions",
@@ -169,6 +198,9 @@ def evaluate(
                 return reject("stop loss on the wrong side of entry")
 
     # 4. price sanity -----------------------------------------------------------------
+    if order.price is None and not reducing and ctx.spread_bps is not None:
+        if not check("spread", ctx.spread_bps <= limits.max_spread_bps, f"spread {ctx.spread_bps:.1f} bps"):
+            return reject("spread too wide for a market order")
     if order.price is not None:
         dev = abs(order.price - ctx.mid_price) / ctx.mid_price * Decimal(10_000)
         if not check(
@@ -209,6 +241,15 @@ def evaluate(
     check("max_exposure", ok, f"room {exp_room:.2f}")
     if not ok:
         qty, verdict = min(qty, _floor_lot(max(exp_room, Decimal(0)) / entry, instrument)), Verdict.REDUCE
+
+    sign = Decimal(1) if order.side is Side.BUY else Decimal(-1)
+    net_after = ctx.net_exposure + sign * qty * entry
+    net_cap = ctx.equity * limits.max_net_exposure
+    ok = abs(net_after) <= net_cap or abs(net_after) < abs(ctx.net_exposure)
+    check("max_net_exposure", ok, f"net after {net_after:.2f} cap {net_cap:.2f}")
+    if not ok:
+        room = net_cap - sign * ctx.net_exposure
+        qty, verdict = min(qty, _floor_lot(max(room, Decimal(0)) / entry, instrument)), Verdict.REDUCE
 
     if qty < instrument.min_qty:
         rules.append(RuleResult("final_qty", False, f"{qty} after limits"))

@@ -112,3 +112,10 @@ export interface AgentMarker {
   ts: string; kind: "entry" | "exit"; side: string | null; price: string | null; strategy?: string | null;
   r_multiple?: string | null; reason?: string | null; decision_id: string;
 }
+
+export interface RiskOverview {
+  kill_switch: KillSwitch;
+  gauges: { name: string; value: string; limit: string; utilisation: number; kills: boolean }[];
+  feeds: { venue: string; age_s: number | null }[];
+  feed_stale_alert_s: number; feed_stale_kill_s: number; cooldown_minutes_left: number | null;
+}

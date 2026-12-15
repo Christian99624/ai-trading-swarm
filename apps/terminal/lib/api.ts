@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch,
-  NewsFeed, Order, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -44,6 +44,7 @@ export const api = {
     req<Position>(`/positions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   riskStatus: () => req<{ kill_switch: KillSwitch; events: { ts: string; kind: string; details: unknown }[] }>(
     "/risk/status"),
+  riskOverview: () => req<RiskOverview>("/risk/overview"),
   limits: () => req<Record<string, string>>("/risk/limits"),
   putLimits: (l: Record<string, string>) => req<Record<string, string>>("/risk/limits", {
     method: "PUT", body: JSON.stringify(l) }),

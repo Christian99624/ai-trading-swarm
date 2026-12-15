@@ -26,7 +26,8 @@ from swarm_core.db.models import OrderRow, RiskCheckRow, RiskEventRow, RiskLimit
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import Instrument, OrderRequest
 from swarm_core.log import setup_logging
-from swarm_core.risk.engine import RiskContext, RiskLimits, evaluate, issue_token
+from swarm_core.risk.engine import RiskContext, RiskLimits, evaluate, issue_token, limits_from
+from swarm_core.risk.monitor import kill_reason, stale_venues
 from swarm_core.risk.state import get_kill_switch, restore_kill_switch, set_kill_switch
 
 log = structlog.get_logger("risk")
@@ -43,20 +44,7 @@ class RiskService:
     async def limits(self, account_id: UUID) -> RiskLimits:
         async with self.Session() as s:
             row = await s.get(RiskLimitsRow, account_id)
-        c = self.cfg
-        if row is None:
-            return RiskLimits(
-                risk_per_trade=c.risk_per_trade, daily_loss_limit=c.daily_loss_limit,
-                max_drawdown=c.max_drawdown, max_open_positions=c.max_open_positions,
-                max_exposure=c.max_exposure, max_leverage=c.max_leverage,
-                max_consecutive_losses=c.max_consecutive_losses,
-            )
-        return RiskLimits(
-            risk_per_trade=row.risk_per_trade, daily_loss_limit=row.daily_loss_limit,
-            max_drawdown=row.max_drawdown, max_open_positions=row.max_open_positions,
-            max_exposure=row.max_exposure, max_leverage=row.max_leverage,
-            max_consecutive_losses=row.max_consecutive_losses,
-        )
+        return limits_from(row if row is not None else self.cfg)
 
     async def context(self, order: OrderRequest) -> RiskContext:
         venue, sym = order.venue.value, order.symbol
@@ -72,12 +60,23 @@ class RiskService:
         if pf is None:
             raise RuntimeError("portfolio state unavailable (execution service not running?)")
         pos_qty = Decimal(pf["positions"].get(f"{venue}:{sym}", {}).get("qty", "0"))
+        spread_bps = None
+        if mid:
+            spread_bps = (Decimal(book["asks"][0]["price"]) - Decimal(book["bids"][0]["price"])) / mid * 10_000
+        last_loss = pf.get("last_loss_at")
+        rate_key = f"risk:orders:{order.account_id}"
+        await self.bus.r.zremrangebyscore(rate_key, 0, now - 60)
+        recent = await self.bus.r.zcard(rate_key)
         return RiskContext(
             equity=Decimal(pf["equity"]), day_start_equity=Decimal(pf["day_start_equity"]),
             equity_peak=Decimal(pf["equity_peak"]), open_positions=int(pf["open_positions"]),
             gross_exposure=Decimal(pf["gross_exposure"]), existing_position_qty=pos_qty,
             consecutive_losses=int(pf["consecutive_losses"]), mid_price=mid, book_age_s=book_age,
             broker_heartbeat_age_s=(now - float(hb)) if hb else None, kill_switch=ks["on"],
+            week_start_equity=Decimal(pf["week_start_equity"]) if pf.get("week_start_equity") else None,
+            net_exposure=Decimal(pf.get("net_exposure") or 0),
+            last_loss_age_s=(now - datetime.fromisoformat(last_loss).timestamp()) if last_loss else None,
+            orders_last_minute=recent, spread_bps=spread_bps,
         )
 
     async def handle(self, data: dict) -> None:
@@ -101,6 +100,10 @@ class RiskService:
         if not decision.approved:
             await self._reject(order, decision.reason, rules)
             return
+        if not order.reduce_only and decision.reason != "reduces existing position":
+            now = time.time()
+            await self.bus.r.zadd(f"risk:orders:{order.account_id}", {order.client_order_id: now})
+            await self.bus.r.expire(f"risk:orders:{order.account_id}", 120)
         token = issue_token(self.secret, order.client_order_id, order.side, decision.approved_qty)
         await self.bus.publish(S.ORDER_APPROVED, {
             "order": order.model_dump(mode="json"), "approved_qty": str(decision.approved_qty),
@@ -138,9 +141,23 @@ class RiskService:
             try:
                 await self.handle(data)
             except Exception as e:
-                log.error("handle_failed", error=str(e), data=str(data)[:300])
+                # fail closed: the order is rejected, never silently dropped or approved
+                log.error("handle_failed", error=f"{type(e).__name__}: {e}", data=str(data)[:300])
+                await self._fail_closed(data, f"risk engine error: {type(e).__name__}")
             finally:
                 await self.bus.ack(stream, GROUP, msg_id)
+
+    async def _fail_closed(self, data: dict, reason: str) -> None:
+        """Best-effort rejection when evaluation itself failed (e.g. database down). Redis only."""
+        try:
+            await self.bus.publish(S.ORDER_EVENTS, {
+                "client_order_id": data.get("client_order_id"), "status": "rejected", "reason": reason,
+                "rules": [], "symbol": data.get("symbol"), "venue": data.get("venue"), "side": data.get("side"),
+                "source": data.get("source")}, kind="order")
+            await self.bus.publish(S.RISK_EVENTS, {"kind": "engine_error", "reason": reason,
+                                                   "client_order_id": data.get("client_order_id")}, kind="risk")
+        except Exception as e:
+            log.error("fail_closed_publish_failed", error=str(e))
 
     async def monitor(self) -> None:
         """Auto-block trading when account-level limits are breached."""
@@ -155,20 +172,42 @@ class RiskService:
                     pf = await self.bus.get_json(key.decode())
                     if not pf:
                         continue
-                    lim = await self.limits(UUID(pf["account_id"]))
-                    eq = Decimal(pf["equity"])
-                    daily = (Decimal(pf["day_start_equity"]) - eq) / Decimal(pf["day_start_equity"])
-                    dd = (Decimal(pf["equity_peak"]) - eq) / Decimal(pf["equity_peak"])
-                    reason = None
-                    if daily >= lim.daily_loss_limit:
-                        reason = f"auto: daily loss {daily:.2%} reached limit {lim.daily_loss_limit:.2%}"
-                    elif dd >= lim.max_drawdown:
-                        reason = f"auto: drawdown {dd:.2%} reached limit {lim.max_drawdown:.2%}"
+                    reason = kill_reason(pf, await self.limits(UUID(pf["account_id"])))
+                    if reason is None:
+                        reason = await self.check_feeds(pf)
                     if reason:
                         await set_kill_switch(self.bus, self.Session, True, reason, actor="risk-engine")
                         log.warning("auto_kill_switch", reason=reason)
             except Exception as e:
                 log.error("monitor_failed", error=str(e))
+
+    async def check_feeds(self, pf: dict) -> str | None:
+        """Alert when a venue with open positions goes quiet; kill switch if it stays quiet."""
+        now = time.time()
+        ages: dict[str, float | None] = {}
+        for v in self.cfg.venues:
+            hb = await self.bus.r.get(S.heartbeat_key(v))
+            ages[v] = (now - float(hb)) if hb else None
+        stale = stale_venues(pf.get("positions", {}), ages, self.cfg.feed_stale_alert_s)
+        for v in stale:
+            if await self.bus.r.set(f"risk:feed_alert:{v}", "1", ex=600, nx=True):
+                age = ages.get(v)
+                detail = f"{v}: no market data for {age:.0f}s with open positions" if age else f"{v}: no market data"
+                async with self.Session() as s:
+                    s.add(RiskEventRow(kind="feed_stale", details={"venue": v, "age_s": age}))
+                    await s.commit()
+                await self.bus.publish(S.RISK_EVENTS, {"kind": "feed_stale", "reason": detail, "venue": v},
+                                       kind="risk")
+                log.warning("feed_stale", venue=v, age=age)
+        for v in self.cfg.venues:
+            if v not in stale:
+                await self.bus.r.delete(f"risk:feed_alert:{v}")
+        kill_after = self.cfg.feed_stale_kill_s
+        if kill_after:
+            dead = [v for v in stale if (ages.get(v) or 0) > kill_after]
+            if dead:
+                return f"auto: no market data from {', '.join(dead)} for over {kill_after}s with open positions"
+        return None
 
     async def run(self) -> None:
         await restore_kill_switch(self.bus, self.Session)

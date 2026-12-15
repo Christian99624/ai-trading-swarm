@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     max_exposure: Decimal = Decimal("3")
     max_leverage: Decimal = Decimal("5")
     max_consecutive_losses: int = 4
+    loss_cooldown_minutes: int = 120
+    weekly_loss_limit: Decimal = Decimal("0.06")
+    max_net_exposure: Decimal = Decimal("2")
+    max_orders_per_minute: int = 10
+    max_spread_bps: Decimal = Decimal("25")
+    feed_stale_alert_s: int = 30  # risk event when a venue with open positions goes quiet
+    feed_stale_kill_s: int = 300  # kill switch when it stays quiet this long (0 = never)
 
     # safety: real-money execution is impossible unless this is explicitly true
     live_trading_enabled: bool = False
