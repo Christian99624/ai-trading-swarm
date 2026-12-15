@@ -1,0 +1,200 @@
+"""Market Data Engine: venue connectors -> normalization -> TimescaleDB + Redis bus.
+
+Run: python -m services.market_data.main
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import UTC, datetime, timedelta
+
+import structlog
+from sqlalchemy.dialects.postgresql import insert
+from swarm_core.adapters.base import MarketDataAdapter
+from swarm_core.adapters.binance.client import BinanceFutures
+from swarm_core.adapters.bybit.client import BybitLinear
+from swarm_core.bus import streams as S
+from swarm_core.bus.streams import Bus
+from swarm_core.config.settings import get_settings
+from swarm_core.db.models import (
+    CandleRow,
+    DerivativesMetricRow,
+    FlowBarRow,
+    InstrumentRow,
+    LiquidationRow,
+)
+from swarm_core.db.session import make_engine, make_sessionmaker
+from swarm_core.domain.models import (
+    Candle,
+    DerivativesSnapshot,
+    Liquidation,
+    OrderBook,
+    Trade,
+)
+from swarm_core.indicators.flow import FlowAggregator, FlowBar
+from swarm_core.log import setup_logging
+
+log = structlog.get_logger("market_data")
+
+ADAPTERS: dict[str, type[MarketDataAdapter]] = {"binance": BinanceFutures, "bybit": BybitLinear}
+
+
+def candle_values(c: Candle) -> dict:
+    return dict(venue=c.venue.value, symbol=c.symbol, timeframe=c.timeframe, ts=c.ts, open=c.open,
+                high=c.high, low=c.low, close=c.close, volume=c.volume, buy_volume=c.buy_volume,
+                trades=c.trades)
+
+
+class MarketDataService:
+    def __init__(self) -> None:
+        self.cfg = get_settings()
+        self.bus = Bus(self.cfg.redis_url)
+        self.engine = make_engine(self.cfg.database_url)
+        self.Session = make_sessionmaker(self.engine)
+        self.flows: dict[str, FlowAggregator] = {}
+        self._last_pub: dict[str, float] = {}
+        self._last_deriv_save: dict[str, float] = {}
+
+    def _throttle(self, key: str, every_s: float, store: dict[str, float] | None = None) -> bool:
+        store = self._last_pub if store is None else store
+        now = time.monotonic()
+        if now - store.get(key, 0) >= every_s:
+            store[key] = now
+            return True
+        return False
+
+    async def upsert_candles(self, candles: list[Candle]) -> None:
+        if not candles:
+            return
+        async with self.Session() as s:
+            for i in range(0, len(candles), 2000):
+                chunk = [candle_values(c) for c in candles[i : i + 2000]]
+                stmt = insert(CandleRow).values(chunk)
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["venue", "symbol", "timeframe", "ts"],
+                    set_={k: stmt.excluded[k] for k in
+                          ("open", "high", "low", "close", "volume", "buy_volume", "trades")},
+                )
+                await s.execute(stmt)
+            await s.commit()
+
+    async def bootstrap(self, name: str, adapter: MarketDataAdapter) -> None:
+        insts = await adapter.instruments(self.cfg.symbols)
+        async with self.Session() as s:
+            for i in insts:
+                stmt = insert(InstrumentRow).values(
+                    venue=i.venue.value, symbol=i.symbol, asset_class=i.asset_class.value,
+                    tick_size=i.tick_size, lot_size=i.lot_size, min_qty=i.min_qty,
+                    fee_maker=i.fee_maker, fee_taker=i.fee_taker,
+                ).on_conflict_do_update(
+                    index_elements=["venue", "symbol"],
+                    set_=dict(tick_size=i.tick_size, lot_size=i.lot_size, min_qty=i.min_qty,
+                              fee_maker=i.fee_maker, fee_taker=i.fee_taker, updated_at=datetime.now(UTC)),
+                )
+                await s.execute(stmt)
+            await s.commit()
+        for i in insts:
+            await self.bus.set_json(f"md:instrument:{i.venue.value}:{i.symbol}", i)
+        log.info("instruments_loaded", venue=name, count=len(insts))
+
+        start = datetime.now(UTC) - timedelta(days=self.cfg.backfill_days)
+        for sym in [i.symbol for i in insts]:
+            for tf in self.cfg.timeframes:
+                try:
+                    candles = await adapter.candles(sym, tf, start)
+                    await self.upsert_candles(candles)
+                    log.info("backfill", venue=name, symbol=sym, tf=tf, n=len(candles))
+                except Exception as e:  # keep going: one bad symbol must not stop the feed
+                    log.error("backfill_failed", venue=name, symbol=sym, tf=tf, error=str(e))
+
+    async def on_event(self, ev) -> None:
+        if isinstance(ev, OrderBook):
+            await self.bus.set_json(S.book_key(ev.venue.value, ev.symbol), ev, ex=60)
+            if self._throttle(f"book:{ev.venue}:{ev.symbol}", self.cfg.book_snapshot_interval_s):
+                await self.bus.publish(S.MD_BOOK, ev, kind="book", maxlen=5000)
+        elif isinstance(ev, Trade):
+            await self.bus.publish(S.MD_TRADES, ev, kind="trade", maxlen=200_000)
+            key = f"{ev.venue.value}:{ev.symbol}"
+            agg = self.flows.setdefault(key, FlowAggregator(ev.venue.value, ev.symbol))
+            finished = agg.add(ev)
+            if finished:
+                await self.save_flow(finished)
+            if agg.current and self._throttle(f"flow:{key}", 1.0):
+                await self.bus.publish(S.MD_FLOW, self._flow_dict(agg.current, closed=False), kind="flow")
+        elif isinstance(ev, Candle):
+            if ev.closed:
+                await self.upsert_candles([ev])
+            await self.bus.publish(S.MD_CANDLES, ev, kind="candle", maxlen=20_000)
+        elif isinstance(ev, DerivativesSnapshot):
+            key = f"{ev.venue.value}:{ev.symbol}"
+            if ev.mark_price is not None:
+                await self.bus.set_json(S.mark_key(ev.venue.value, ev.symbol), ev, ex=120)
+            if self._throttle(key, 60, self._last_deriv_save):
+                async with self.Session() as s:
+                    await s.execute(insert(DerivativesMetricRow).values(
+                        venue=ev.venue.value, symbol=ev.symbol, ts=ev.ts, open_interest=ev.open_interest,
+                        funding_rate=ev.funding_rate, mark_price=ev.mark_price, index_price=ev.index_price,
+                    ).on_conflict_do_nothing())
+                    await s.commit()
+            if self._throttle(f"deriv:{key}", 1.0):
+                await self.bus.publish(S.MD_DERIVS, ev, kind="derivatives", maxlen=5000)
+        elif isinstance(ev, Liquidation):
+            async with self.Session() as s:
+                s.add(LiquidationRow(ts=ev.ts, venue=ev.venue.value, symbol=ev.symbol,
+                                     side=ev.side.value, price=ev.price, qty=ev.qty))
+                await s.commit()
+            await self.bus.publish(S.MD_LIQ, ev, kind="liquidation", maxlen=10_000)
+
+    @staticmethod
+    def _flow_dict(b: FlowBar, closed: bool) -> dict:
+        return dict(venue=b.venue, symbol=b.symbol, ts=b.ts.isoformat(), buy_volume=b.buy_volume,
+                    sell_volume=b.sell_volume, delta=b.delta, cvd=b.cvd, closed=closed)
+
+    async def save_flow(self, b: FlowBar) -> None:
+        async with self.Session() as s:
+            await s.execute(insert(FlowBarRow).values(
+                venue=b.venue, symbol=b.symbol, ts=b.ts, buy_volume=b.buy_volume,
+                sell_volume=b.sell_volume, delta=b.delta, cvd=b.cvd).on_conflict_do_nothing())
+            await s.commit()
+        await self.bus.publish(S.MD_FLOW, self._flow_dict(b, closed=True), kind="flow")
+
+    async def run_venue(self, name: str) -> None:
+        """Keep one venue alive; a failing venue never takes the others down."""
+        delay = 5
+        while True:
+            try:
+                await self._run_venue_once(name)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.error("venue_down", venue=name, error=str(e)[:300], retry_in_s=delay)
+                await self.bus.r.delete(S.heartbeat_key(name))
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 300)
+
+    async def _run_venue_once(self, name: str) -> None:
+        adapter = ADAPTERS[name]()
+        await self.bootstrap(name, adapter)
+        last_hb = 0.0
+        async for ev in adapter.stream(self.cfg.symbols, self.cfg.timeframes):
+            try:
+                await self.on_event(ev)
+            except Exception as e:
+                log.error("event_failed", venue=name, kind=type(ev).__name__, error=str(e))
+            now = time.time()
+            if now - last_hb >= 1:
+                last_hb = now
+                await self.bus.r.set(S.heartbeat_key(name), str(now), ex=30)
+
+    async def run(self) -> None:
+        await asyncio.gather(*(self.run_venue(v) for v in self.cfg.venues))
+
+
+def main() -> None:
+    setup_logging("market_data")
+    asyncio.run(MarketDataService().run())
+
+
+if __name__ == "__main__":
+    main()

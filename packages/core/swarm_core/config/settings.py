@@ -1,0 +1,52 @@
+"""Configuration from environment variables (see .env.example)."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str = "postgresql+asyncpg://swarm:swarm@localhost:5432/swarm"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # market data
+    venues: list[str] = Field(default=["binance", "bybit"])
+    symbols: list[str] = Field(
+        default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"]
+    )
+    timeframes: list[str] = Field(default=["1m", "5m", "15m", "1h", "4h"])
+    backfill_days: int = 7
+    book_snapshot_interval_s: float = 1.0
+
+    # paper account
+    paper_starting_balance: Decimal = Decimal("10000")
+    paper_latency_ms: int = 150
+
+    # risk (defaults agreed for Stage 2)
+    risk_per_trade: Decimal = Decimal("0.01")
+    daily_loss_limit: Decimal = Decimal("0.03")
+    max_drawdown: Decimal = Decimal("0.10")
+    max_open_positions: int = 5
+    max_exposure: Decimal = Decimal("3")
+    max_leverage: Decimal = Decimal("5")
+    max_consecutive_losses: int = 4
+
+    # safety: real-money execution is impossible unless this is explicitly true
+    live_trading_enabled: bool = False
+    risk_token_secret: str = "change-me-in-.env"
+
+    # gateway
+    gateway_host: str = "0.0.0.0"
+    gateway_port: int = 8000
+    cors_origins: list[str] = Field(default=["http://localhost:3000"])
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

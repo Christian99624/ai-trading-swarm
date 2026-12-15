@@ -1,0 +1,37 @@
+[project]
+name = "ai-trading-swarm"
+version = "0.1.0"
+description = "Multi-agent autonomous trading platform (paper trading by default)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["packages/core"]
+
+[tool.uv.sources]
+swarm-core = { workspace = true }
+
+[dependency-groups]
+dev = [
+  "swarm-core",
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.8",
+  "mypy>=1.13",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["packages/core/tests", "tests"]
+pythonpath = ["."]
+markers = ["integration: needs running Postgres and Redis"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["packages/core/swarm_core/db/migrations"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]

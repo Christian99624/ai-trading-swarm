@@ -1,0 +1,455 @@
+"""API Gateway: REST /api/v1 and WebSocket /ws for the trading terminal.
+
+Run: uvicorn services.gateway.main:app --port 8000
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+import structlog
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from swarm_core.bus import streams as S
+from swarm_core.bus.streams import Bus
+from swarm_core.config.settings import get_settings
+from swarm_core.db.models import (
+    AuditLogRow,
+    BalanceSnapshotRow,
+    CandleRow,
+    FillRow,
+    FlowBarRow,
+    InstrumentRow,
+    OrderRow,
+    PositionRow,
+    RiskCheckRow,
+    RiskEventRow,
+    RiskLimitsRow,
+)
+from swarm_core.db.session import make_engine, make_sessionmaker
+from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
+from swarm_core.log import setup_logging
+from swarm_core.risk.state import get_kill_switch, set_kill_switch
+
+log = structlog.get_logger("gateway")
+cfg = get_settings()
+bus = Bus(cfg.redis_url)
+Session = make_sessionmaker(make_engine(cfg.database_url))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    setup_logging("gateway")
+    yield
+    await bus.close()
+
+
+app = FastAPI(title="AI Trading Swarm Gateway", version="0.2.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods=["*"], allow_headers=["*"])
+api = "/api/v1"
+
+
+async def default_account() -> UUID:
+    raw = await bus.r.get(S.DEFAULT_ACCOUNT)
+    if not raw:
+        raise HTTPException(503, "execution service has not published an account yet")
+    return UUID(raw.decode())
+
+
+# ---- system --------------------------------------------------------------------------
+
+
+@app.get(f"{api}/system/health")
+async def health() -> dict[str, Any]:
+    await bus.r.ping()
+    return {"ok": True, "ts": datetime.now(UTC).isoformat()}
+
+
+@app.get(f"{api}/system/mode")
+async def mode() -> dict[str, Any]:
+    return {"mode": "paper", "live_trading_enabled": cfg.live_trading_enabled}
+
+
+@app.get(f"{api}/venues")
+async def venues() -> list[dict[str, Any]]:
+    out = []
+    now = time.time()
+    for v in cfg.venues:
+        hb = await bus.r.get(S.heartbeat_key(v))
+        age = now - float(hb) if hb else None
+        out.append({"venue": v, "connected": age is not None and age < 10,
+                    "heartbeat_age_s": round(age, 2) if age is not None else None})
+    return out
+
+
+# ---- market --------------------------------------------------------------------------
+
+
+@app.get(f"{api}/market/instruments")
+async def instruments() -> list[dict[str, Any]]:
+    async with Session() as s:
+        rows = (await s.scalars(select(InstrumentRow).order_by(InstrumentRow.venue, InstrumentRow.symbol))).all()
+    return [{"venue": r.venue, "symbol": r.symbol, "tick_size": _d(r.tick_size), "lot_size": _d(r.lot_size),
+             "min_qty": _d(r.min_qty), "fee_maker": _d(r.fee_maker), "fee_taker": _d(r.fee_taker)} for r in rows]
+
+
+@app.get(f"{api}/market/candles")
+async def candles(venue: Venue, symbol: str, tf: str = "1m", limit: int = Query(500, le=5000)) -> list[dict]:
+    if tf not in TIMEFRAMES:
+        raise HTTPException(400, "unsupported timeframe")
+    async with Session() as s:
+        rows = (await s.scalars(select(CandleRow).where(
+            CandleRow.venue == venue.value, CandleRow.symbol == symbol, CandleRow.timeframe == tf)
+            .order_by(desc(CandleRow.ts)).limit(limit))).all()
+    return [{"time": int(r.ts.timestamp()), "open": float(r.open), "high": float(r.high), "low": float(r.low),
+             "close": float(r.close), "volume": float(r.volume),
+             "buy_volume": float(r.buy_volume) if r.buy_volume is not None else None} for r in reversed(rows)]
+
+
+@app.get(f"{api}/market/orderbook/{{venue}}/{{symbol}}")
+async def orderbook(venue: Venue, symbol: str) -> dict[str, Any]:
+    book = await bus.get_json(S.book_key(venue.value, symbol))
+    if book is None:
+        raise HTTPException(404, "no live book")
+    return book
+
+
+@app.get(f"{api}/market/flow")
+async def flow(venue: Venue, symbol: str, minutes: int = Query(240, le=10080)) -> list[dict]:
+    since = datetime.now(UTC) - timedelta(minutes=minutes)
+    async with Session() as s:
+        rows = (await s.scalars(select(FlowBarRow).where(
+            FlowBarRow.venue == venue.value, FlowBarRow.symbol == symbol, FlowBarRow.ts >= since)
+            .order_by(FlowBarRow.ts))).all()
+    return [{"time": int(r.ts.timestamp()), "delta": float(r.delta), "cvd": float(r.cvd)} for r in rows]
+
+
+# ---- trading -------------------------------------------------------------------------
+
+
+class OrderIn(BaseModel):
+    venue: Venue
+    symbol: str
+    side: Side
+    type: OrderType = OrderType.MARKET
+    qty: Decimal = Field(gt=0)
+    price: Decimal | None = None
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    reduce_only: bool = False
+
+
+async def _submit(order: OrderRequest, wait_s: float = 3.0) -> dict[str, Any]:
+    """Publish to the Risk Engine and wait briefly for the outcome event."""
+    last = await bus.r.xrevrange(S.ORDER_EVENTS, count=1)
+    since = last[0][0].decode() if last else "0"
+    await bus.publish(S.ORDER_REQUESTS, order, kind="order")
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        resp = await bus.r.xread({S.ORDER_EVENTS: since}, count=100, block=250)
+        for _, entries in resp or []:
+            for msg_id, fields in entries:
+                since = msg_id.decode()
+                ev = S.loads(fields[b"data"])
+                if ev.get("client_order_id") == order.client_order_id:
+                    return ev
+    return {"client_order_id": order.client_order_id, "status": "pending"}
+
+
+@app.post(f"{api}/orders")
+async def place_order(body: OrderIn) -> dict[str, Any]:
+    if body.type is OrderType.LIMIT and body.price is None:
+        raise HTTPException(400, "limit order requires price")
+    order = OrderRequest(account_id=await default_account(), **body.model_dump(), source="manual")
+    return await _submit(order)
+
+
+@app.delete(f"{api}/orders/{{client_order_id}}")
+async def cancel_order(client_order_id: str) -> dict[str, Any]:
+    await bus.publish("orders.control", {"client_order_id": client_order_id, "actor": "user"}, kind="cancel")
+    return {"client_order_id": client_order_id, "status": "cancel_requested"}
+
+
+def _d(v: Decimal | None) -> str | None:
+    """Decimal -> plain string without trailing zeros or exponent."""
+    if v is None:
+        return None
+    return format(v.normalize(), "f")
+
+
+def _order_dict(r: OrderRow) -> dict[str, Any]:
+    return {"id": str(r.id), "client_order_id": r.client_order_id, "venue": r.venue, "symbol": r.symbol,
+            "side": r.side, "type": r.type, "qty": _d(r.qty), "requested_qty": _d(r.requested_qty),
+            "price": _d(r.price), "status": r.status, "filled_qty": _d(r.filled_qty),
+            "avg_price": _d(r.avg_price), "stop_loss": _d(r.stop_loss),
+            "take_profit": _d(r.take_profit), "source": r.source,
+            "reason": r.reject_reason, "created_at": r.created_at.isoformat()}
+
+
+@app.get(f"{api}/orders")
+async def orders(status: str | None = None, limit: int = Query(200, le=1000)) -> list[dict[str, Any]]:
+    async with Session() as s:
+        q = select(OrderRow).order_by(desc(OrderRow.created_at)).limit(limit)
+        if status == "open":
+            q = q.where(OrderRow.status.in_(["new", "partially_filled"]), OrderRow.type == "limit")
+        elif status:
+            q = q.where(OrderRow.status == status)
+        rows = (await s.scalars(q)).all()
+    return [_order_dict(r) for r in rows]
+
+
+@app.get(f"{api}/orders/{{client_order_id}}/risk")
+async def order_risk(client_order_id: str) -> list[dict[str, Any]]:
+    async with Session() as s:
+        rows = (await s.scalars(select(RiskCheckRow).where(RiskCheckRow.client_order_id == client_order_id)
+                                .order_by(RiskCheckRow.created_at))).all()
+    return [{"verdict": r.verdict, "approved_qty": _d(r.approved_qty), "reason": r.reason, "rules": r.rules,
+             "created_at": r.created_at.isoformat()} for r in rows]
+
+
+def _pos_dict(r: PositionRow) -> dict[str, Any]:
+    return {"id": str(r.id), "venue": r.venue, "symbol": r.symbol, "side": r.side, "qty": _d(r.qty),
+            "avg_entry": _d(r.avg_entry), "stop_loss": _d(r.stop_loss),
+            "take_profit": _d(r.take_profit), "realized_pnl": _d(r.realized_pnl),
+            "fees": _d(r.fees), "opened_at": r.opened_at.isoformat(),
+            "closed_at": r.closed_at.isoformat() if r.closed_at else None,
+            "exit_price": _d(r.exit_price), "close_reason": r.close_reason,
+            "source": r.source}
+
+
+@app.get(f"{api}/positions")
+async def positions() -> list[dict[str, Any]]:
+    acc = await default_account()
+    pf = await bus.get_json(S.portfolio_key(str(acc))) or {"positions": {}}
+    async with Session() as s:
+        rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
+                                                           PositionRow.closed_at.is_(None)))).all()
+    out = []
+    for r in rows:
+        d = _pos_dict(r)
+        live = pf["positions"].get(f"{r.venue}:{r.symbol}", {})
+        d["mark"], d["unrealized_pnl"] = live.get("mark"), live.get("unrealized_pnl")
+        out.append(d)
+    return out
+
+
+@app.post(f"{api}/positions/{{venue}}/{{symbol}}/close")
+async def close_position(venue: Venue, symbol: str) -> dict[str, Any]:
+    acc = await default_account()
+    pf = await bus.get_json(S.portfolio_key(str(acc))) or {"positions": {}}
+    pos = pf["positions"].get(f"{venue.value}:{symbol}")
+    if not pos or Decimal(pos["qty"]) == 0:
+        raise HTTPException(404, "no open position")
+    qty = Decimal(pos["qty"])
+    order = OrderRequest(account_id=acc, venue=venue, symbol=symbol, side=Side.SELL if qty > 0 else Side.BUY,
+                         qty=abs(qty), reduce_only=True, source="manual:close")
+    return await _submit(order)
+
+
+class ProtectIn(BaseModel):
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+
+
+@app.patch(f"{api}/positions/{{position_id}}")
+async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
+    async with Session() as s:
+        row = await s.get(PositionRow, position_id)
+        if row is None or row.closed_at is not None:
+            raise HTTPException(404, "no open position")
+        mark_raw = await bus.get_json(S.mark_key(row.venue, row.symbol))
+        mark = Decimal(mark_raw["mark_price"]) if mark_raw and mark_raw.get("mark_price") else None
+        long = row.side == "buy"
+        if body.stop_loss is not None and mark is not None:
+            if (long and body.stop_loss >= mark) or (not long and body.stop_loss <= mark):
+                raise HTTPException(400, "stop loss must be on the losing side of the current mark")
+        before = {"stop_loss": str(row.stop_loss), "take_profit": str(row.take_profit)}
+        if body.stop_loss is not None:
+            row.stop_loss = body.stop_loss
+        if body.take_profit is not None:
+            row.take_profit = body.take_profit
+        s.add(AuditLogRow(actor="user", action="position_protect", target=str(row.id), before=before,
+                          after={"stop_loss": str(row.stop_loss), "take_profit": str(row.take_profit)}))
+        await s.commit()
+        return _pos_dict(row)
+
+
+@app.get(f"{api}/trades")
+async def closed_trades(limit: int = Query(200, le=2000)) -> list[dict[str, Any]]:
+    acc = await default_account()
+    async with Session() as s:
+        rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
+                                                           PositionRow.closed_at.is_not(None))
+                                .order_by(desc(PositionRow.closed_at)).limit(limit))).all()
+    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees)} for r in rows]
+
+
+@app.get(f"{api}/fills")
+async def fills(limit: int = Query(200, le=2000)) -> list[dict[str, Any]]:
+    async with Session() as s:
+        rows = (await s.execute(select(FillRow, OrderRow).join(OrderRow, FillRow.order_id == OrderRow.id)
+                                .order_by(desc(FillRow.ts)).limit(limit))).all()
+    return [{"ts": f.ts.isoformat(), "symbol": o.symbol, "venue": o.venue, "side": o.side, "price": _d(f.price),
+             "qty": _d(f.qty), "fee": _d(f.fee), "liquidity": f.liquidity, "slippage_bps": _d(f.slippage_bps),
+             "realized_pnl": _d(f.realized_pnl), "client_order_id": o.client_order_id} for f, o in rows]
+
+
+# ---- portfolio -----------------------------------------------------------------------
+
+
+@app.get(f"{api}/portfolio/summary")
+async def portfolio_summary() -> dict[str, Any]:
+    pf = await bus.get_json(S.portfolio_key(str(await default_account())))
+    if pf is None:
+        raise HTTPException(503, "portfolio state unavailable")
+    return pf
+
+
+@app.get(f"{api}/portfolio/equity")
+async def equity_curve(hours: int = Query(24 * 7, le=24 * 365)) -> list[dict[str, Any]]:
+    acc = await default_account()
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    async with Session() as s:
+        q = (select(BalanceSnapshotRow)
+             .where(BalanceSnapshotRow.account_id == acc, BalanceSnapshotRow.ts >= since)
+             .order_by(BalanceSnapshotRow.ts))
+        rows = (await s.scalars(q)).all()
+    return [{"time": int(r.ts.timestamp()), "equity": float(r.equity), "balance": float(r.balance)} for r in rows]
+
+
+# ---- risk ----------------------------------------------------------------------------
+
+
+class LimitsIn(BaseModel):
+    risk_per_trade: Decimal = Field(gt=0, le=Decimal("0.05"))
+    daily_loss_limit: Decimal = Field(gt=0, le=Decimal("0.2"))
+    max_drawdown: Decimal = Field(gt=0, le=Decimal("0.5"))
+    max_open_positions: int = Field(ge=1, le=50)
+    max_exposure: Decimal = Field(gt=0, le=20)
+    max_leverage: Decimal = Field(gt=0, le=20)
+    max_consecutive_losses: int = Field(ge=1, le=50)
+
+
+def _limits_from_cfg() -> dict[str, Any]:
+    return {k: getattr(cfg, k) for k in LimitsIn.model_fields}
+
+
+@app.get(f"{api}/risk/limits")
+async def get_limits() -> dict[str, Any]:
+    acc = await default_account()
+    async with Session() as s:
+        row = await s.get(RiskLimitsRow, acc)
+    if row is None:
+        return {k: str(v) for k, v in _limits_from_cfg().items()}
+    return {k: str(getattr(row, k)) for k in LimitsIn.model_fields}
+
+
+@app.put(f"{api}/risk/limits")
+async def put_limits(body: LimitsIn) -> dict[str, Any]:
+    acc = await default_account()
+    before = await get_limits()
+    async with Session() as s:
+        row = await s.get(RiskLimitsRow, acc)
+        if row is None:
+            row = RiskLimitsRow(account_id=acc, **body.model_dump())
+            s.add(row)
+        else:
+            for k, v in body.model_dump().items():
+                setattr(row, k, v)
+        row.updated_by, row.updated_at = "user", datetime.now(UTC)
+        s.add(AuditLogRow(actor="user", action="risk_limits_update", target=str(acc), before=before,
+                          after={k: str(v) for k, v in body.model_dump().items()}))
+        await s.commit()
+    return await get_limits()
+
+
+@app.get(f"{api}/risk/status")
+async def risk_status() -> dict[str, Any]:
+    async with Session() as s:
+        events = (await s.scalars(select(RiskEventRow).order_by(desc(RiskEventRow.ts)).limit(50))).all()
+    return {"kill_switch": await get_kill_switch(bus),
+            "events": [{"ts": e.ts.isoformat(), "kind": e.kind, "details": e.details} for e in events]}
+
+
+class KillIn(BaseModel):
+    reason: str = "manual"
+    flatten: bool = False
+
+
+@app.post(f"{api}/risk/kill-switch")
+async def kill(body: KillIn) -> dict[str, Any]:
+    state = await set_kill_switch(bus, Session, True, body.reason, actor="user")
+    await bus.publish("orders.control", {"reason": "kill switch"}, kind="cancel_all")
+    if body.flatten:
+        await bus.publish("orders.control", {"reason": "kill switch flatten"}, kind="flatten")
+    return state
+
+
+@app.post(f"{api}/risk/resume")
+async def resume() -> dict[str, Any]:
+    return await set_kill_switch(bus, Session, False, "resumed by user", actor="user")
+
+
+# ---- websocket -----------------------------------------------------------------------
+
+STREAM_CHANNELS = {
+    S.MD_CANDLES: "market.candles", S.MD_BOOK: "market.book", S.MD_FLOW: "market.flow",
+    S.MD_TRADES: "market.trades", S.MD_DERIVS: "market.derivatives", S.MD_LIQ: "market.liquidations",
+    S.ORDER_EVENTS: "orders", S.PORTFOLIO: "portfolio", S.RISK_EVENTS: "risk", S.AGENT_ACTIONS: "agents.actions",
+}
+
+
+def _channel(stream: str, data: dict[str, Any]) -> str:
+    base = STREAM_CHANNELS[stream]
+    if base.startswith("market."):
+        key = f"{data.get('venue')}:{data.get('symbol')}"
+        if base == "market.candles":
+            return f"{base}.{key}.{data.get('timeframe')}"
+        return f"{base}.{key}"
+    return base
+
+
+@app.websocket("/ws")
+async def ws(socket: WebSocket) -> None:
+    """Client sends {"op":"subscribe","channels":[...]}; prefixes match (e.g. "market.book")."""
+    await socket.accept()
+    subs: set[str] = set()
+
+    async def reader() -> None:
+        while True:
+            msg = await socket.receive_json()
+            chans = set(msg.get("channels", []))
+            if msg.get("op") == "subscribe":
+                subs.update(chans)
+            elif msg.get("op") == "unsubscribe":
+                subs.difference_update(chans)
+
+    async def writer() -> None:
+        last_trade_push: dict[str, float] = {}
+        async for stream, _, data in bus.tail(list(STREAM_CHANNELS)):
+            ch = _channel(stream, data)
+            if not any(ch == s or ch.startswith(s + ".") for s in subs):
+                continue
+            if stream == S.MD_TRADES:  # thin the tape for the browser: 10/s per symbol
+                now = time.monotonic()
+                if now - last_trade_push.get(ch, 0) < 0.1:
+                    continue
+                last_trade_push[ch] = now
+            await socket.send_text(S.dumps({"channel": ch, "data": data}).decode())
+
+    tasks = [asyncio.create_task(reader()), asyncio.create_task(writer())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        for t in tasks:
+            t.cancel()

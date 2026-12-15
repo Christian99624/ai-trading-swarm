@@ -1,0 +1,127 @@
+"""Event bus on Redis Streams, plus small helpers for latest-value keys."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from decimal import Decimal
+from typing import Any
+
+import orjson
+import redis.asyncio as redis
+from pydantic import BaseModel
+from redis.exceptions import ResponseError
+
+# stream names
+MD_CANDLES = "md.candles"
+MD_TRADES = "md.trades"
+MD_BOOK = "md.book"  # throttled for UI
+MD_DERIVS = "md.derivatives"
+MD_LIQ = "md.liquidations"
+MD_FLOW = "md.flow"
+ORDER_REQUESTS = "orders.requests"
+ORDER_APPROVED = "orders.approved"
+ORDER_EVENTS = "orders.events"
+PORTFOLIO = "portfolio.updates"
+RISK_EVENTS = "risk.events"
+AGENT_ACTIONS = "agents.actions"
+
+# keys
+KILL_SWITCH = "risk:kill_switch"
+TRADING_MODE = "system:mode"
+DEFAULT_ACCOUNT = "system:default_account"
+
+
+def book_key(venue: str, symbol: str) -> str:
+    return f"md:book:{venue}:{symbol}"
+
+
+def mark_key(venue: str, symbol: str) -> str:
+    return f"md:mark:{venue}:{symbol}"
+
+
+def heartbeat_key(venue: str) -> str:
+    return f"md:heartbeat:{venue}"
+
+
+def portfolio_key(account_id: str) -> str:
+    return f"portfolio:{account_id}"
+
+
+def _default(o: Any) -> Any:
+    if isinstance(o, Decimal):
+        return str(o)
+    raise TypeError(type(o))
+
+
+def dumps(obj: BaseModel | dict[str, Any]) -> bytes:
+    if isinstance(obj, BaseModel):
+        obj = obj.model_dump(mode="json")
+    return orjson.dumps(obj, default=_default)
+
+
+def loads(raw: bytes | str) -> dict[str, Any]:
+    return orjson.loads(raw)
+
+
+class Bus:
+    def __init__(self, url: str) -> None:
+        self.r: redis.Redis = redis.from_url(url)
+
+    async def publish(self, stream: str, payload: BaseModel | dict[str, Any], kind: str = "",
+                      maxlen: int = 50_000) -> str:
+        fields = {"kind": kind, "data": dumps(payload)}
+        return (await self.r.xadd(stream, fields, maxlen=maxlen, approximate=True)).decode()
+
+    async def ensure_group(self, stream: str, group: str) -> None:
+        try:
+            await self.r.xgroup_create(stream, group, id="$", mkstream=True)
+        except ResponseError as e:
+            if "BUSYGROUP" not in str(e):
+                raise
+
+    async def consume(
+        self, streams: list[str], group: str, consumer: str, block_ms: int = 1000
+    ) -> AsyncIterator[tuple[str, str, str, dict[str, Any]]]:
+        """Yield (stream, id, kind, data). Caller must ``ack`` after handling."""
+        for s in streams:
+            await self.ensure_group(s, group)
+        # first re-deliver anything pending for this consumer (crash recovery), then new
+        for start in ("0", ">"):
+            while True:
+                resp = await self.r.xreadgroup(group, consumer, {s: start for s in streams},
+                                               count=100, block=None if start == "0" else block_ms)
+                got = False
+                for stream, entries in resp or []:
+                    for msg_id, fields in entries:
+                        if not fields:
+                            continue
+                        got = True
+                        yield (stream.decode(), msg_id.decode(), fields.get(b"kind", b"").decode(),
+                               loads(fields[b"data"]))
+                if start == "0" and not got:
+                    break
+
+    async def ack(self, stream: str, group: str, msg_id: str) -> None:
+        await self.r.xack(stream, group, msg_id)
+
+    async def tail(self, streams: list[str], block_ms: int = 1000
+                   ) -> AsyncIterator[tuple[str, str, dict[str, Any]]]:
+        """Fan-out reader (no group): only events newer than the call."""
+        last = {s: "$" for s in streams}
+        while True:
+            resp = await self.r.xread(last, count=500, block=block_ms)
+            for stream, entries in resp or []:
+                name = stream.decode()
+                for msg_id, fields in entries:
+                    last[name] = msg_id.decode()
+                    yield name, fields.get(b"kind", b"").decode(), loads(fields[b"data"])
+
+    async def set_json(self, key: str, value: BaseModel | dict[str, Any], ex: int | None = None) -> None:
+        await self.r.set(key, dumps(value), ex=ex)
+
+    async def get_json(self, key: str) -> dict[str, Any] | None:
+        raw = await self.r.get(key)
+        return loads(raw) if raw else None
+
+    async def close(self) -> None:
+        await self.r.aclose()
