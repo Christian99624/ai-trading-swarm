@@ -238,3 +238,62 @@ async def test_llm_disabled_without_key():
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+# ---- new strategies ----------------------------------------------------------------
+
+def _day_bars(closes, start=86400 * 20000, spread=0.3, vol=10.0):
+    return [Bar(ts=b.ts + start, open=b.open, high=b.high, low=b.low, close=b.close, volume=b.volume)
+            for b in bars_from(closes, spread=spread, vol=vol)]
+
+
+async def test_entry_liquidation_fade_long(btc, now):
+    closes = [100 - i * 0.1 for i in range(70)]  # sell-off into a cascade
+    bars = bars_from(closes, spread=0.3)
+    low = min(b.low for b in bars)
+    bars.append(Bar(ts=70 * 300, open=93.0, high=93.4, low=low - 1.0, close=93.3, volume=40))  # absorption wick
+    c = ctx_for(btc, now, bars, liquidations={"sell": D("3000000")})
+    c.states["1h"] = state(Regime.TREND_DOWN, [Level(99.0, "resistance", 3)])
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.LONG and o.strategy == "liquidation_fade"
+    assert o.levels.stop_loss < D(str(low - 1.0))
+    c.opinions["entry"] = o
+    rm = await RiskManagerAgent().run(c)  # the cascade check does not veto the fade itself
+    assert next(x for x in rm.data["checks"] if x["rule"] == "liquidation_cascade")["passed"]
+
+
+async def test_entry_funding_reversal_short(btc, now):
+    closes = [100.0] * 60 + [100 + i * 1.0 for i in range(1, 11)]  # sharp rally, stretched from EMA21
+    bars = bars_from(closes, spread=0.3)
+    bars.append(Bar(ts=71 * 300, open=110.2, high=111.0, low=108.0, close=108.2, volume=10))  # bearish reversal
+    c = ctx_for(btc, now, bars, derivatives={"funding_rate": "0.0008"})
+    c.states["1h"] = state(Regime.RANGE, [Level(100.0, "support", 3)])
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.SHORT and o.strategy == "funding_reversal"
+    assert o.levels.stop_loss > D("111")
+    c.derivatives = {"funding_rate": "0.0001"}
+    assert (await EntryAgent().run(c)).strategy != "funding_reversal"
+
+
+async def test_entry_session_breakout_london(btc, now):
+    # 5m bars from 00:00 UTC; London opens 07:00 = bar 84, opening range is bars 84..89
+    closes = [100 + 0.2 * math.sin(i / 2) for i in range(95)]
+    bars = _day_bars(closes, spread=0.2)
+    day = bars[0].ts
+    bars.append(Bar(ts=day + 95 * 300, open=100.1, high=101.6, low=100.0, close=101.5, volume=30))
+    c = ctx_for(btc, now, bars)
+    c.states["1h"] = state(Regime.RANGE, [Level(110.0, "resistance", 3)])
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.LONG and o.strategy == "session_breakout"
+    assert "Лондон" in o.rationale
+
+
+async def test_entry_vwap_reversion_long(btc, now):
+    closes = [100 + 1.5 * math.sin(i / 2) for i in range(70)]
+    bars = _day_bars(closes, spread=0.2)
+    bars.append(Bar(ts=bars[-1].ts + 300, open=97.8, high=98.2, low=97.5, close=98.0, volume=10))  # wick below band
+    c = ctx_for(btc, now, bars)
+    c.states["1h"] = state(Regime.RANGE)
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.LONG and o.strategy == "vwap_reversion"
+    assert o.levels.take_profit > o.levels.entry

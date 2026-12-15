@@ -48,7 +48,8 @@ class RiskManagerAgent(BaseAgent):
         ok &= check("funding", adverse <= MAX_ADVERSE_FUNDING, f"фандинг {funding * 100:.4f}%")
         liq_against = ctx.liquidations.get("sell" if long else "buy", Decimal(0))
         # a long liquidation (side=sell on most venues) cascade argues against buying into it, and vice versa
-        ok &= check("liquidation_cascade", liq_against < CASCADE_NOTIONAL,
+        # the liquidation fade trades exactly that cascade, so the check does not apply to it
+        ok &= check("liquidation_cascade", entry.strategy == "liquidation_fade" or liq_against < CASCADE_NOTIONAL,
                     f"ликвидации против направления за 15м: {liq_against:,.0f} USD")
         qty = position_size_for_risk(ctx.equity, ctx.risk_per_trade, lv.entry, lv.stop_loss, ctx.instrument)
         ok &= check("size", qty >= ctx.instrument.min_qty,

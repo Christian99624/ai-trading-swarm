@@ -58,6 +58,10 @@ STRATEGIES = {
     "trend_pullback": "Откат по тренду к EMA21",
     "range_reversion": "Отбой от границы диапазона",
     "breakout": "Пробой уровня с объёмом",
+    "liquidation_fade": "Отскок после каскада ликвидаций",
+    "funding_reversal": "Разворот при экстремальном фандинге",
+    "session_breakout": "Пробой диапазона открытия сессии",
+    "vwap_reversion": "Возврат к дневному VWAP",
 }
 NO_LLM = {"scalper", "risk_manager"}  # by design: these never call the LLM
 
