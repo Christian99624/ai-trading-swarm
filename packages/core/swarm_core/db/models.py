@@ -309,6 +309,11 @@ class DecisionRow(Base):
     final_confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     client_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    strategy_code: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # filled when the agent-opened position closes
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    realized_pnl: Mapped[Decimal | None] = mapped_column(PRICE, nullable=True)
+    r_multiple: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
     __table_args__ = (Index("ix_decisions_symbol_ts", "venue", "symbol", "ts"),)
 
 
