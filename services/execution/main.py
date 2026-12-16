@@ -141,10 +141,13 @@ class ExecutionService:
             "equity_peak": str(self.equity_peak), "consecutive_losses": self.consecutive_losses,
             "week": self.week, "week_start_equity": str(self.week_start_equity),
             "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
-        }
+        } | self._extra_state()
         await s.execute(insert(SystemState).values(key=f"ledger:{self.account_id}", value=value)
                         .on_conflict_do_update(index_elements=["key"], set_={"value": value,
                                                "updated_at": datetime.now(UTC)}))
+
+    def _extra_state(self) -> dict[str, Any]:
+        return {}
 
     async def instrument(self, venue: str, symbol: str) -> Instrument | None:
         key = f"{venue}:{symbol}"

@@ -38,14 +38,31 @@ class BybitLinear(MarketDataAdapter):
         self.depth = depth
         self.http = http or httpx.AsyncClient(base_url=REST, timeout=10)
 
+    async def _get(self, path: str, params: dict) -> list:
+        """GET a V5 endpoint and return result.list; retries rate limits / transient errors with backoff."""
+        delay = 1.0
+        for attempt in range(6):
+            r = await self.http.get(path, params=params)
+            if r.status_code in (403, 429) or r.status_code >= 500:
+                err = f"HTTP {r.status_code}"
+            else:
+                r.raise_for_status()
+                body = r.json()
+                if body.get("retCode") == 0:
+                    return (body.get("result") or {}).get("list") or []
+                err = f"retCode {body.get('retCode')}: {body.get('retMsg')}"
+            if attempt == 5:
+                raise RuntimeError(f"Bybit {path} {params.get('symbol', '')}: {err}")
+            log.warning("bybit_rest_retry", path=path, symbol=params.get("symbol"), error=err, wait_s=delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 20)
+        return []
+
     async def instruments(self, symbols: list[str]) -> list[Instrument]:
         out = []
         for s in symbols:
-            r = await self.http.get(
-                "/v5/market/instruments-info", params={"category": "linear", "symbol": s.upper()}
-            )
-            r.raise_for_status()
-            out += [parse.instrument(i, self.fee_maker, self.fee_taker) for i in r.json()["result"]["list"]]
+            items = await self._get("/v5/market/instruments-info", {"category": "linear", "symbol": s.upper()})
+            out += [parse.instrument(i, self.fee_maker, self.fee_taker) for i in items]
         return out
 
     async def candles(
@@ -57,15 +74,11 @@ class BybitLinear(MarketDataAdapter):
         out: dict[int, Candle] = {}
         while cursor < end_ms:
             batch_end = min(end_ms, cursor + step * (KLINE_LIMIT - 1))
-            r = await self.http.get(
-                "/v5/market/kline",
-                params={
-                    "category": "linear", "symbol": symbol, "interval": parse.INTERVALS[timeframe],
-                    "start": cursor, "end": batch_end, "limit": KLINE_LIMIT,
-                },
-            )
-            r.raise_for_status()
-            for row in r.json()["result"]["list"]:  # newest first
+            rows = await self._get("/v5/market/kline", {
+                "category": "linear", "symbol": symbol, "interval": parse.INTERVALS[timeframe],
+                "start": cursor, "end": batch_end, "limit": KLINE_LIMIT,
+            })
+            for row in rows:  # newest first
                 out[int(row[0])] = parse.kline_rest(symbol, timeframe, row)
             cursor = batch_end + step
         now_ms = datetime.now(UTC).timestamp() * 1000

@@ -114,3 +114,42 @@ async def test_client_sends_signed_requests_to_demo_host():
     assert h["X-BAPI-SIGN"] == sign("sec", h["X-BAPI-TIMESTAMP"], "key", body)
     get = seen[0]
     assert get.headers["X-BAPI-SIGN"] == sign("sec", get.headers["X-BAPI-TIMESTAMP"], "key", get.url.query.decode())
+
+
+async def test_market_client_retries_rate_limit_then_reads_list(monkeypatch):
+    import asyncio
+
+    import httpx
+    from swarm_core.adapters.bybit.client import BybitLinear
+
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        if len(calls) == 1:
+            return httpx.Response(200, json={"retCode": 10006, "retMsg": "Too many visits", "result": {}})
+        return httpx.Response(200, json={"retCode": 0, "result": {"list": [{"symbol": "BTCUSDT", "priceFilter":
+                              {"tickSize": "0.1"}, "lotSizeFilter": {"qtyStep": "0.001", "minOrderQty": "0.001"}}]}})
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    c = BybitLinear(http=httpx.AsyncClient(base_url="https://api.bybit.com", transport=httpx.MockTransport(handler)))
+    [inst] = await c.instruments(["BTCUSDT"])
+    assert inst.symbol == "BTCUSDT" and len(calls) == 2
+
+
+async def test_demo_wallet_uses_usdt_figures():
+    import httpx
+
+    def handler(req):
+        assert "coin=USDT" in str(req.url)
+        return httpx.Response(200, json={"retCode": 0, "result": {"list": [{
+            "totalEquity": "143791.88", "totalAvailableBalance": "99931.75",
+            "coin": [{"coin": "USDT", "equity": "50000", "walletBalance": "50000", "unrealisedPnl": "0"}]}]}})
+
+    c = BybitDemoClient("k", "s", http=httpx.AsyncClient(base_url="https://api-demo.bybit.com",
+                                                         transport=httpx.MockTransport(handler)))
+    w = await c.wallet()
+    assert w["equity"] == D("50000") and w["account_equity"] == D("143791.88")

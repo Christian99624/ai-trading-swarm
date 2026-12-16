@@ -31,9 +31,11 @@ class FakeBybit:
         self.closed: list[dict] = []
         self.stops: list[tuple] = []
         self.fill_price = ASK
+        self.fail_send = False
 
     async def wallet(self):
-        return {"equity": self.equity, "available": self.equity, "wallet": self.equity, "upnl": D(0)}
+        return {"equity": self.equity, "available": self.equity, "wallet": self.equity, "upnl": D(0),
+                "account_equity": self.equity}
 
     async def positions(self):
         return [{"symbol": s, "side": p["side"], "size": str(p["size"]), "avgPrice": str(p["avg"]),
@@ -44,13 +46,23 @@ class FakeBybit:
     async def set_leverage(self, *a):
         pass
 
-    async def market(self, sym, side, qty, reduce_only, link):
+    async def market(self, sym, side, qty, reduce_only, link, stop_loss=None, take_profit=None):
+        if self.fail_send:
+            self.fail_send = False
+            self._fill(sym, side, qty, reduce_only, link, stop_loss, take_profit)
+            raise httpx.ReadTimeout("lost reply")
+        return self._fill(sym, side, qty, reduce_only, link, stop_loss, take_profit)
+
+    def _fill(self, sym, side, qty, reduce_only, link, stop_loss, take_profit):
         price = self.fill_price
         p = self.pos.get(sym)
         if p and p["size"] > 0 and p["side"] != side:  # reduce
             p["size"] -= qty
         else:
             self.pos[sym] = {"side": side, "size": (p["size"] if p else D(0)) + qty, "avg": price}
+        if stop_loss is not None or take_profit is not None:
+            self.pos[sym]["sl"], self.pos[sym]["tp"] = stop_loss, take_profit
+            self.stops.append((sym, stop_loss, take_profit))
         self.orders[link] = {"orderStatus": "Filled", "cumExecQty": str(qty), "avgPrice": str(price),
                              "cumExecFee": str(qty * price * D("0.00055"))}
         return "oid"
@@ -195,10 +207,35 @@ async def test_order_filled_during_restart_is_recovered_and_protected(demo_stack
                        stop_loss=D("102000"), take_profit=D("97000"), reduce_only=False, status="new",
                        source="agent:entry"))
         await s.commit()
-    await fake.market("BTCUSDT", "Sell", D("0.5"), False, coid)  # Bybit filled it, we crashed before booking
+    fake._fill("BTCUSDT", "Sell", D("0.5"), False, coid, None, None)  # Bybit filled it, we crashed before booking
     await exe.recover_inflight()
     async with Session() as s:
         o = await s.scalar(select(OrderRow).where(OrderRow.client_order_id == coid))
         p = await s.scalar(select(PositionRow).where(PositionRow.closed_at.is_(None)))
     assert o.status == "filled" and p.side == "sell" and p.qty == D("0.5")
     assert fake.stops[-1] == ("BTCUSDT", D("102000.0"), D("97000.0"))
+
+
+async def test_lost_reply_still_books_and_protects(demo_stack):
+    bus, client, exe, fake, eng = demo_stack
+    fake.fail_send = True
+    r = await client.post("/api/v1/orders", json={"venue": "bybit", "symbol": "BTCUSDT", "side": "buy",
+                                                   "qty": "0.1", "stop_loss": "98000"})
+    assert r.json()["status"] == "filled", r.json()
+    assert fake.pos["BTCUSDT"]["sl"] == D("98000.0")
+
+
+async def test_single_stale_snapshot_does_not_close(demo_stack):
+    bus, client, exe, fake, eng = demo_stack
+    r = await client.post("/api/v1/orders", json={"venue": "bybit", "symbol": "BTCUSDT", "side": "buy",
+                                                   "qty": "0.1", "stop_loss": "98000"})
+    assert r.json()["status"] == "filled"
+    saved = exe.ex_pos
+    exe.ex_pos = {}  # one stale read without the position
+    await exe.reconcile(exe.order_seq)
+    exe.ex_pos = saved
+    await exe.reconcile(exe.order_seq)
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    async with async_sessionmaker(eng)() as s:
+        p = await s.scalar(select(PositionRow).where(PositionRow.closed_at.is_(None)))
+    assert p is not None and exe.mismatch == {}

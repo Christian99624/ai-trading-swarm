@@ -41,6 +41,9 @@ DEMO_ACCOUNT = "bybit-demo"
 VENUE = "bybit"
 FINAL = {"Filled", "PartiallyFilledCanceled", "Cancelled", "Rejected", "Deactivated"}
 PROTECT_RETRY_S = 60
+EQUITY_BASIS = "usdt"  # portfolio equity = USDT equity of the unified account
+INFLIGHT_RECHECK_S = 10  # unconfirmed orders older than this are looked up on Bybit by the loop
+MISMATCH_LOOPS = 2  # consecutive loops a position must differ before it is booked as an exchange-side change
 BACKUP_CROSS = Decimal("0.001")  # mark must be 0.1% beyond the stop before the backup close fires
 
 
@@ -86,6 +89,8 @@ class ExchangeExecutionService(ExecutionService):
         self.busy: set[str] = set()  # symbols with an order in flight: the sync loop leaves them alone
         self.leverage_set: set[str] = set()
         self.protect_tried: dict[str, tuple[str, float]] = {}
+        self.mismatch: dict[str, int] = {}
+        self.order_seq = 0  # bumped when an order starts and ends
 
     # ---- bootstrap ------------------------------------------------------------------
 
@@ -102,8 +107,16 @@ class ExchangeExecutionService(ExecutionService):
         self.ledger = Ledger(starting_balance=acc.starting_balance)
         if state:
             self._restore(state.value)
-        else:
-            self.day_start_equity = self.equity_peak = self.week_start_equity = self.wallet["equity"]
+        if not state or state.value.get("equity_basis") != EQUITY_BASIS:
+            # first start, or limits were tracked on another equity figure: start the counters from now
+            eq = self.wallet["equity"]
+            self.day_start_equity = self.equity_peak = self.week_start_equity = eq
+            self.ledger.starting_balance = eq
+            async with self.Session() as s:
+                row = await s.get(Account, self.account_id)
+                row.starting_balance = eq
+                await self._save_ledger(s)
+                await s.commit()
         await self.refresh_exchange()
         await self.recover_inflight()
         await self.publish_portfolio()
@@ -161,21 +174,31 @@ class ExchangeExecutionService(ExecutionService):
             s.add(row)
             await s.commit()
         self.busy.add(sym)
+        self.order_seq += 1
         try:
             if not order.reduce_only and sym not in self.leverage_set:
                 await self.ex.set_leverage(sym, self.cfg.bybit_demo_leverage)
                 self.leverage_set.add(sym)
             side = "Buy" if order.side is Side.BUY else "Sell"
             try:
-                await self.ex.market(sym, side, qty, order.reduce_only, order.client_order_id)
-            except BybitDemoError as e:
+                await self.ex.market(sym, side, qty, order.reduce_only, order.client_order_id,
+                                     to_tick(order.stop_loss, inst.tick_size),
+                                     to_tick(order.take_profit, inst.tick_size))
+            except BybitDemoError as e:  # Bybit answered and refused: definitely not placed
                 await self._set_status(row.id, "rejected", f"Bybit: {e.msg} ({e.code})")
                 await self._event(order.client_order_id, "rejected", f"Bybit: {e.msg} ({e.code})", order=order)
                 return
+            except Exception as e:  # timeout / 5xx: the order may or may not exist; look it up below
+                log.warning("order_send_ambiguous", coid=order.client_order_id, error=str(e))
             info = await self._wait_order(sym, order.client_order_id)
+            if not info or info.get("orderStatus") not in FINAL:
+                log.warning("order_unconfirmed", coid=order.client_order_id)  # stays "new"; the loop re-checks it
+                await self._event(order.client_order_id, "new", "waiting for Bybit confirmation", order=order)
+                return
             row = await self._finish(row, order, info, close_reason)
         finally:
             self.busy.discard(sym)
+            self.order_seq += 1
         await self._event(order.client_order_id, row.status, row.reject_reason, order=order, row=row)
         await self.publish_portfolio()
 
@@ -214,17 +237,24 @@ class ExchangeExecutionService(ExecutionService):
             await self.sync_protection(sym)
         return db_row
 
-    async def recover_inflight(self) -> None:
-        """Orders persisted but not confirmed before a restart: ask Bybit what happened to them."""
+    async def recover_inflight(self, min_age_s: float = 0) -> None:
+        """Orders persisted but not confirmed (restart, timeout, slow fill): ask Bybit what happened to them."""
+        cutoff = datetime.now(UTC).timestamp() - min_age_s
         async with self.Session() as s:
             rows = (await s.scalars(select(OrderRow).where(
                 OrderRow.account_id == self.account_id, OrderRow.status == "new"))).all()
         for row in rows:
+            if row.symbol in self.busy or row.created_at.timestamp() > cutoff:
+                continue
             order = OrderRequest(client_order_id=row.client_order_id, account_id=row.account_id, venue=row.venue,
                                  symbol=row.symbol, side=Side(row.side), qty=row.qty, stop_loss=row.stop_loss,
                                  take_profit=row.take_profit, reduce_only=row.reduce_only, source=row.source,
                                  decision_id=row.decision_id)
             info = await self.ex.order(row.symbol, row.client_order_id)
+            if info is None and row.created_at.timestamp() > datetime.now(UTC).timestamp() - 120:
+                continue  # Bybit may not list it yet; give it two minutes before calling it lost
+            if info is not None and info.get("orderStatus") not in FINAL:
+                continue
             row = await self._finish(row, order, info, None)
             log.warning("inflight_recovered", coid=row.client_order_id, status=row.status)
             await self._event(row.client_order_id, row.status, row.reject_reason, order=order, row=row)
@@ -250,6 +280,9 @@ class ExchangeExecutionService(ExecutionService):
         await self._event(order.client_order_id, "rejected", reason, order=order)
 
     # ---- exchange-side changes, protection ------------------------------------------
+
+    def _extra_state(self) -> dict[str, Any]:
+        return {"equity_basis": EQUITY_BASIS}
 
     async def open_row(self, sym: str) -> PositionRow | None:
         async with self.Session() as s:
@@ -326,8 +359,10 @@ class ExchangeExecutionService(ExecutionService):
         log.info("external_change_booked", symbol=sym, qty=str(qty), price=str(price), reason=reason)
         await self._event(coid, "filled", reason, row=row)
 
-    async def reconcile(self) -> None:
+    async def reconcile(self, seq_at_fetch: int) -> None:
         assert self.ledger
+        if seq_at_fetch != self.order_seq:
+            return  # an order started or finished while the exchange snapshot was taken: it may be stale
         for key, pos in list(self.ledger.positions.items()):
             venue, sym = key.split(":", 1)
             if venue != VENUE or sym in self.busy:
@@ -337,9 +372,13 @@ class ExchangeExecutionService(ExecutionService):
                 continue
             if ex_qty != pos.qty:
                 if pos.qty == 0:
-                    continue  # a position we never opened (manual trade in the Bybit app): leave it alone
-                await self.book_external(sym, pos.qty, ex_qty if (ex_qty > 0) == (pos.qty > 0) else Decimal(0))
+                    continue  # a position we never opened (manual trade / unconfirmed order): leave it to recovery
+                self.mismatch[sym] = self.mismatch.get(sym, 0) + 1
+                if self.mismatch[sym] >= MISMATCH_LOOPS:
+                    self.mismatch.pop(sym, None)
+                    await self.book_external(sym, pos.qty, ex_qty if (ex_qty > 0) == (pos.qty > 0) else Decimal(0))
                 continue
+            self.mismatch.pop(sym, None)
             await self.sync_protection(sym)
             prow = await self.open_row(sym)
             mark = self.ex_pos[sym]["mark"]
@@ -375,6 +414,7 @@ class ExchangeExecutionService(ExecutionService):
         state = {
             "account_id": str(self.account_id), "mode": "demo", "venue": VENUE, "ts": now.isoformat(),
             "starting_balance": str(self.ledger.starting_balance), "balance": str(self.wallet.get("wallet", 0)),
+            "account_equity": str(self.wallet.get("account_equity", 0)),
             "equity": str(equity), "available": str(self.wallet.get("available", 0)),
             "unrealized_pnl": str(self.wallet.get("upnl", 0)), "realized_pnl": str(realized),
             "fees": str(self.ledger.total_fees), "gross_exposure": str(gross), "open_positions": len(positions),
@@ -393,8 +433,11 @@ class ExchangeExecutionService(ExecutionService):
         while True:
             await asyncio.sleep(2)
             try:
+                seq = self.order_seq
                 await self.refresh_exchange()
-                await self.reconcile()
+                await self.reconcile(seq)
+                if n % 5 == 0:
+                    await self.recover_inflight(min_age_s=INFLIGHT_RECHECK_S)
                 st = await self.publish_portfolio()
                 n += 1
                 if n % 30 == 0:

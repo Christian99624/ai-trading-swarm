@@ -71,14 +71,16 @@ class BybitDemoClient:
     # ---- account / positions ---------------------------------------------------------
 
     async def wallet(self) -> dict[str, Decimal]:
-        res = await self._call("GET", "/v5/account/wallet-balance", {"accountType": "UNIFIED"})
+        """USDT figures of the unified account (other coins on the demo account don't move sizing or limits)."""
+        res = await self._call("GET", "/v5/account/wallet-balance", {"accountType": "UNIFIED", "coin": "USDT"})
         acc = (res.get("list") or [{}])[0]
+        coin = next((c for c in acc.get("coin", []) if c.get("coin") == "USDT"), {})
 
-        def d(k: str) -> Decimal:
-            return Decimal(acc.get(k) or "0")
+        def d(src: dict[str, Any], k: str) -> Decimal:
+            return Decimal(src.get(k) or "0")
 
-        return {"equity": d("totalEquity"), "available": d("totalAvailableBalance"),
-                "wallet": d("totalWalletBalance"), "upnl": d("totalPerpUPL")}
+        return {"equity": d(coin, "equity"), "wallet": d(coin, "walletBalance"), "upnl": d(coin, "unrealisedPnl"),
+                "available": d(acc, "totalAvailableBalance"), "account_equity": d(acc, "totalEquity")}
 
     async def positions(self) -> list[dict[str, Any]]:
         res = await self._call("GET", "/v5/position/list", {"category": "linear", "settleCoin": "USDT", "limit": 200})
@@ -99,10 +101,19 @@ class BybitDemoClient:
 
     # ---- orders ----------------------------------------------------------------------
 
-    async def market(self, symbol: str, side: str, qty: Decimal, reduce_only: bool, link_id: str) -> str:
-        res = await self._call("POST", "/v5/order/create", {
+    async def market(self, symbol: str, side: str, qty: Decimal, reduce_only: bool, link_id: str,
+                     stop_loss: Decimal | None = None, take_profit: Decimal | None = None) -> str:
+        """Market order; stop_loss / take_profit are attached to the resulting position by Bybit itself."""
+        params: dict[str, Any] = {
             "category": "linear", "symbol": symbol, "side": side, "orderType": "Market", "qty": fmt(qty),
-            "reduceOnly": reduce_only, "positionIdx": 0, "orderLinkId": link_id[:36]})
+            "reduceOnly": reduce_only, "positionIdx": 0, "orderLinkId": link_id[:36]}
+        if not reduce_only and (stop_loss is not None or take_profit is not None):
+            params["tpslMode"] = "Full"
+            if stop_loss is not None:
+                params["stopLoss"] = fmt(stop_loss)
+            if take_profit is not None:
+                params["takeProfit"] = fmt(take_profit)
+        res = await self._call("POST", "/v5/order/create", params)
         return str(res.get("orderId", ""))
 
     async def trading_stop(self, symbol: str, stop_loss: Decimal | None, take_profit: Decimal | None) -> None:
