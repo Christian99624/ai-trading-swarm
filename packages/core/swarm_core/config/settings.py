@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     live_trading_enabled: bool = False
     risk_token_secret: str = "change-me-in-.env"
 
+    # Bybit DEMO trading account (virtual money, api-demo.bybit.com only): follows the paper account.
+    bybit_demo_enabled: bool = False
+    bybit_demo_api_key: str | None = None
+    bybit_demo_api_secret: str | None = None
+    bybit_demo_size_mult: Decimal = Decimal("1")  # demo size = paper size * demo_equity/paper_equity * this
+    bybit_demo_leverage: int = 5
+    bybit_demo_copy_existing: bool = False  # also copy paper positions opened before the follower was enabled
+    bybit_demo_poll_s: float = 3.0
+
     # agents (Stage 3)
     agents_enabled: bool = True
     agent_venue: str = "binance"  # venue the agents trade on (paper)

@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabMatrix, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentStat, AnalyticsSummary, BybitDemoStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -31,6 +31,7 @@ export const api = {
   book: (venue: Venue, symbol: string) => req<Book>(`/market/orderbook/${venue}/${symbol}`),
   instruments: () => req<Instrument[]>("/market/instruments"),
   venues: () => req<VenueStatus[]>("/venues"),
+  bybitDemo: () => req<BybitDemoStatus>("/bybit-demo"),
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),

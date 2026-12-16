@@ -1,0 +1,115 @@
+"""Signed REST client for the Bybit V5 **demo trading** account (virtual money).
+
+The base URL is pinned to ``https://api-demo.bybit.com``. The constructor refuses any other host, so this
+client can never place an order on a real-money Bybit account, whatever the configuration says.
+Docs: https://bybit-exchange.github.io/docs/v5/demo
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import time
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+import orjson
+
+DEMO_REST = "https://api-demo.bybit.com"
+RECV_WINDOW = "5000"
+LEVERAGE_NOT_MODIFIED = 110043
+
+
+class BybitDemoError(RuntimeError):
+    def __init__(self, path: str, code: int, msg: str) -> None:
+        super().__init__(f"{path}: {code} {msg}")
+        self.code, self.msg = code, msg
+
+
+def sign(secret: str, ts: str, api_key: str, payload: str) -> str:
+    """V5 HMAC-SHA256 over timestamp + api_key + recv_window + (query string | JSON body)."""
+    return hmac.new(secret.encode(), f"{ts}{api_key}{RECV_WINDOW}{payload}".encode(), hashlib.sha256).hexdigest()
+
+
+def fmt(v: Decimal) -> str:
+    return format(v.normalize(), "f")
+
+
+class BybitDemoClient:
+    def __init__(self, api_key: str, api_secret: str, base_url: str = DEMO_REST,
+                 http: httpx.AsyncClient | None = None) -> None:
+        if base_url.rstrip("/") != DEMO_REST:
+            raise ValueError("BybitDemoClient only talks to the demo-trading host api-demo.bybit.com")
+        if not api_key or not api_secret:
+            raise ValueError("Bybit demo API key/secret are empty")
+        self.key, self.secret = api_key, api_secret
+        self.http = http or httpx.AsyncClient(base_url=DEMO_REST, timeout=10)
+
+    async def _call(self, method: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = {k: v for k, v in (params or {}).items() if v is not None}
+        ts = str(int(time.time() * 1000))
+        if method == "GET":
+            payload = urlencode(params)
+            headers = self._headers(ts, payload)
+            r = await self.http.get(path + (f"?{payload}" if payload else ""), headers=headers)
+        else:
+            payload = orjson.dumps(params).decode()
+            headers = self._headers(ts, payload) | {"Content-Type": "application/json"}
+            r = await self.http.post(path, content=payload, headers=headers)
+        r.raise_for_status()
+        body = r.json()
+        if body.get("retCode") != 0:
+            raise BybitDemoError(path, int(body.get("retCode", -1)), str(body.get("retMsg")))
+        return body.get("result") or {}
+
+    def _headers(self, ts: str, payload: str) -> dict[str, str]:
+        return {"X-BAPI-API-KEY": self.key, "X-BAPI-TIMESTAMP": ts, "X-BAPI-RECV-WINDOW": RECV_WINDOW,
+                "X-BAPI-SIGN": sign(self.secret, ts, self.key, payload)}
+
+    # ---- account / positions ---------------------------------------------------------
+
+    async def wallet(self) -> dict[str, Decimal]:
+        res = await self._call("GET", "/v5/account/wallet-balance", {"accountType": "UNIFIED"})
+        acc = (res.get("list") or [{}])[0]
+
+        def d(k: str) -> Decimal:
+            return Decimal(acc.get(k) or "0")
+
+        return {"equity": d("totalEquity"), "available": d("totalAvailableBalance"),
+                "wallet": d("totalWalletBalance"), "upnl": d("totalPerpUPL")}
+
+    async def positions(self) -> list[dict[str, Any]]:
+        res = await self._call("GET", "/v5/position/list", {"category": "linear", "settleCoin": "USDT", "limit": 200})
+        return [p for p in res.get("list", []) if Decimal(p.get("size") or "0") != 0]
+
+    async def instrument(self, symbol: str) -> dict[str, Any] | None:
+        res = await self._call("GET", "/v5/market/instruments-info", {"category": "linear", "symbol": symbol})
+        items = res.get("list") or []
+        return items[0] if items else None
+
+    async def set_leverage(self, symbol: str, leverage: int) -> None:
+        try:
+            await self._call("POST", "/v5/position/set-leverage", {
+                "category": "linear", "symbol": symbol, "buyLeverage": str(leverage), "sellLeverage": str(leverage)})
+        except BybitDemoError as e:
+            if e.code != LEVERAGE_NOT_MODIFIED:
+                raise
+
+    # ---- orders ----------------------------------------------------------------------
+
+    async def market(self, symbol: str, side: str, qty: Decimal, reduce_only: bool, link_id: str) -> str:
+        res = await self._call("POST", "/v5/order/create", {
+            "category": "linear", "symbol": symbol, "side": side, "orderType": "Market", "qty": fmt(qty),
+            "reduceOnly": reduce_only, "positionIdx": 0, "orderLinkId": link_id[:36]})
+        return str(res.get("orderId", ""))
+
+    async def trading_stop(self, symbol: str, stop_loss: Decimal | None, take_profit: Decimal | None) -> None:
+        await self._call("POST", "/v5/position/trading-stop", {
+            "category": "linear", "symbol": symbol, "tpslMode": "Full", "positionIdx": 0,
+            "stopLoss": fmt(stop_loss) if stop_loss is not None else "0",
+            "takeProfit": fmt(take_profit) if take_profit is not None else "0"})
+
+    async def close(self) -> None:
+        await self.http.aclose()

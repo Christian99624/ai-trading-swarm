@@ -44,6 +44,10 @@ services:
     <<: *backend
     command: ["python", "-m", "services.execution.main"]
 
+  bybit-demo:
+    <<: *backend
+    command: ["python", "-m", "services.bybit_demo.main"]
+
   agents:
     <<: *backend
     command: ["python", "-m", "services.agents.main"]

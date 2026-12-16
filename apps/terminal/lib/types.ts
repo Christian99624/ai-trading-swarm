@@ -184,3 +184,14 @@ export interface LabCell { pf: number | null; sharpe: number | null; trades: num
 export interface LabMatrix { timeframes: string[];
   rows: { code: string; name: string; native: string | null; cells: Record<string, LabCell> }[] }
 export interface LabTimeframe { tf: string; ready: boolean; generated_at: string | null }
+
+export interface BybitDemoPosition {
+  symbol: string; side: "Buy" | "Sell"; size: string; avg_price?: string; mark?: string;
+  unrealized_pnl?: string; stop_loss?: string | null; take_profit?: string | null; managed: boolean;
+}
+export interface BybitDemoAction { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }
+export interface BybitDemoStatus {
+  enabled: boolean; ok: boolean; error?: string | null; updated?: string; equity?: string; available?: string;
+  unrealized_pnl?: string; ratio?: string; kill_switch?: boolean; since?: string;
+  positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
+}

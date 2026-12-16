@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { BybitDemoBadge } from "./BybitDemo";
 import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 
@@ -56,7 +57,8 @@ export function Header() {
       <Stat label="Day PnL" value={dayPnl !== null ? signed(dayPnl) : "—"} cls={pnlClass(dayPnl)} />
       <Stat label="Fees" value={pf ? num(pf.fees) : "—"} />
       <Stat label="Drawdown" value={dd !== null ? `${(dd * 100).toFixed(2)}%` : "—"} cls={dd && dd > 0.05 ? "text-warn" : ""} />
-      <div className="flex items-center gap-3 ml-auto text-[10px]">
+      <div className="ml-auto"><BybitDemoBadge /></div>
+      <div className="flex items-center gap-3 text-[10px]">
         {venues.map((v) => (
           <span key={v.venue} className="flex items-center gap-1" title={`heartbeat ${v.heartbeat_age_s ?? "—"}s`}>
             <span className={`w-1.5 h-1.5 rounded-full ${v.connected ? "bg-up live-dot" : "bg-down"}`} />

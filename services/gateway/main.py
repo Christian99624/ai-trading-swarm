@@ -67,6 +67,13 @@ async def health() -> dict[str, Any]:
     return {"ok": True, "ts": datetime.now(UTC).isoformat()}
 
 
+@app.get(f"{api}/bybit-demo")
+async def bybit_demo_status() -> dict[str, Any]:
+    """State of the Bybit demo follower (services/bybit_demo): balance, positions, recent actions."""
+    st = await bus.get_json("bybitdemo:status")
+    return st or {"enabled": False, "ok": False, "error": "bybit-demo service is not running"}
+
+
 @app.get(f"{api}/system/mode")
 async def mode() -> dict[str, Any]:
     return {"mode": "paper", "live_trading_enabled": cfg.live_trading_enabled}
