@@ -165,8 +165,8 @@ export interface LabStrategy {
   by_year: Record<string, LabStats>; equity: [string, number][]; recent_trades: LabTrade[];
 }
 export interface LabPortfolio {
-  name: string; rule: string; members: string[]; risk_per_trade: number;
-  in_sample: LabStats; out_of_sample: LabStats; equity: [string, number][];
+  name: string; rule: string; members: string[]; risk_per_trade?: number;
+  in_sample: LabStats | null; out_of_sample: LabStats | null; equity: [string, number][];
 }
 export interface LabResults {
   generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;

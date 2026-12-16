@@ -143,14 +143,16 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
             {doc.portfolios.map((p) => (
               <tr key={p.name}>
                 <td title={p.rule}>{p.name}<div className="text-dim">{p.rule}</div></td>
-                <td className="text-dim">{p.members.join(", ")}</td>
-                <td className="tabular-nums">{ratio(p.in_sample.profit_factor)}</td>
-                <td className="tabular-nums">{p.out_of_sample.trades}</td>
-                <td className="tabular-nums">{ratio(p.out_of_sample.profit_factor)}</td>
-                <td className={`tabular-nums ${pnlClass(p.out_of_sample.return_pct)}`}>{pct(p.out_of_sample.return_pct)}</td>
-                <td className="tabular-nums">{pct(p.out_of_sample.cagr)}</td>
-                <td className="tabular-nums text-down">{pct(p.out_of_sample.max_drawdown)}</td>
-                <td className="tabular-nums">{ratio(p.out_of_sample.sharpe)}</td>
+                <td className="text-dim">{p.members.join(", ") || "ни одна стратегия не прошла отбор"}</td>
+                {p.in_sample && p.out_of_sample ? (<>
+                  <td className="tabular-nums">{ratio(p.in_sample.profit_factor)}</td>
+                  <td className="tabular-nums">{p.out_of_sample.trades}</td>
+                  <td className="tabular-nums">{ratio(p.out_of_sample.profit_factor)}</td>
+                  <td className={`tabular-nums ${pnlClass(p.out_of_sample.return_pct)}`}>{pct(p.out_of_sample.return_pct)}</td>
+                  <td className="tabular-nums">{pct(p.out_of_sample.cagr)}</td>
+                  <td className="tabular-nums text-down">{pct(p.out_of_sample.max_drawdown)}</td>
+                  <td className="tabular-nums">{ratio(p.out_of_sample.sharpe)}</td>
+                </>) : <td colSpan={7} className="text-dim">—</td>}
               </tr>
             ))}
           </tbody>
