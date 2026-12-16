@@ -44,7 +44,7 @@ let logId = 0;
 
 export const useStore = create<State>((set, get) => ({
   portfolio: null, positions: [], orders: [], trades: [], instruments: [], venues: [], kill: null, log: [],
-  selection: { venue: "binance", symbol: "BTCUSDT" }, wsConnected: false, error: null,
+  selection: { venue: "bybit", symbol: "BTCUSDT" }, wsConnected: false, error: null,
   agents: [], agentSettings: null, proposals: [], decisions: [], markersVersion: 0, openDecision: null,
   setOpenDecision: (openDecision) => set({ openDecision }),
   refreshAgents: async () => {

@@ -209,12 +209,12 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
 }
 
 export const DEFAULT_PANES: PaneConfig[] = [
-  { venue: "binance", symbol: "BTCUSDT", tf: "15m" },
-  { venue: "binance", symbol: "ETHUSDT", tf: "15m" },
+  { venue: "bybit", symbol: "BTCUSDT", tf: "15m" },
+  { venue: "bybit", symbol: "ETHUSDT", tf: "15m" },
   { venue: "bybit", symbol: "SOLUSDT", tf: "15m" },
   { venue: "bybit", symbol: "XRPUSDT", tf: "15m" },
-  { venue: "binance", symbol: "DOGEUSDT", tf: "5m" },
-  { venue: "binance", symbol: "BNBUSDT", tf: "5m" },
+  { venue: "bybit", symbol: "DOGEUSDT", tf: "5m" },
+  { venue: "bybit", symbol: "BNBUSDT", tf: "5m" },
   { venue: "bybit", symbol: "BTCUSDT", tf: "1h" },
   { venue: "bybit", symbol: "ETHUSDT", tf: "1h" },
 ];

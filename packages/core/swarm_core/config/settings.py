@@ -60,7 +60,7 @@ class Settings(BaseSettings):
 
     # agents (Stage 3)
     agents_enabled: bool = True
-    agent_venue: str = "binance"  # venue the agents trade on (paper)
+    agent_venue: str = "bybit"  # venue the agents trade on (paper)
     agent_timeframe: str = "5m"  # decisions run on each closed candle of this timeframe
     agents_approval: str = "auto"  # auto: paper orders go straight to Risk | manual: Semi-Auto, user confirms
     consensus_threshold: float = 0.45

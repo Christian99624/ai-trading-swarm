@@ -11,7 +11,7 @@ const LAYOUTS: Record<number, string> = {
   6: "grid-cols-3 grid-rows-2",
   8: "grid-cols-4 grid-rows-2",
 };
-const KEY = "swarm.panes.v1";
+const KEY = "swarm.panes.v2";
 
 export function ChartGrid() {
   const [count, setCount] = useState(4);
