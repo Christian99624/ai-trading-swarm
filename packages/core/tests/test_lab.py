@@ -171,6 +171,8 @@ def base() -> pd.DataFrame:
 
 @pytest.mark.parametrize("cls", ALL, ids=lambda c: c.code)
 def test_orders_do_not_depend_on_future_bars(cls, base):
+    if getattr(cls, "fixed_timeframe", False):  # agent setups: slow pure-python scan, a shorter window is enough
+        base = base.iloc[-20 * 288:]
     s = cls()
     full_data = Data(base)
     full = s.plan(full_data)

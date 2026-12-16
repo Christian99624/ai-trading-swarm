@@ -177,6 +177,8 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
     for cls in ALL:
         if only and cls.code not in only:
             continue
+        if tf and getattr(cls, "fixed_timeframe", False):
+            continue
         t0 = time.perf_counter()
         strat = cls()
         if tf:
