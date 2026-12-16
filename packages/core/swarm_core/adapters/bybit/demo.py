@@ -131,6 +131,12 @@ class BybitDemoClient:
                 return items[0]
         return None
 
+    async def executions(self, symbol: str, start_ms: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Own trade executions (newest first): execPrice, execQty, execFee, side, orderLinkId, stopOrderType."""
+        res = await self._call("GET", "/v5/execution/list",
+                               {"category": "linear", "symbol": symbol, "startTime": start_ms, "limit": limit})
+        return res.get("list") or []
+
     async def closed_pnl(self, symbol: str, limit: int = 10) -> list[dict[str, Any]]:
         res = await self._call("GET", "/v5/position/closed-pnl",
                                {"category": "linear", "symbol": symbol, "limit": limit})

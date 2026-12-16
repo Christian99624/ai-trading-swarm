@@ -43,6 +43,7 @@ FINAL = {"Filled", "PartiallyFilledCanceled", "Cancelled", "Rejected", "Deactiva
 PROTECT_RETRY_S = 60
 EQUITY_BASIS = "usdt"  # portfolio equity = USDT equity of the unified account
 INFLIGHT_RECHECK_S = 10  # unconfirmed orders older than this are looked up on Bybit by the loop
+EXTERNAL_FILL_WAIT_S = 60  # wait this long for Bybit to list an exchange-side fill before using the mark
 MISMATCH_LOOPS = 2  # consecutive loops a position must differ before it is booked as an exchange-side change
 BACKUP_CROSS = Decimal("0.001")  # mark must be 0.1% beyond the stop before the backup close fires
 
@@ -90,6 +91,7 @@ class ExchangeExecutionService(ExecutionService):
         self.leverage_set: set[str] = set()
         self.protect_tried: dict[str, tuple[str, float]] = {}
         self.mismatch: dict[str, int] = {}
+        self.pending_external: dict[str, datetime] = {}
         self.order_seq = 0  # bumped when an order starts and ends
 
     # ---- bootstrap ------------------------------------------------------------------
@@ -328,21 +330,29 @@ class ExchangeExecutionService(ExecutionService):
         side = Side.BUY if diff > 0 else Side.SELL
         qty = abs(diff)
         prow = await self.open_row(sym)
-        price = self.marks.get(f"{VENUE}:{sym}") or (prow.avg_entry if prow else Decimal(0))
-        fee = None
-        if abs(ex_qty) < abs(ledger_qty):  # reduced / closed: take the real exit from closed-pnl
-            recs = await self.ex.closed_pnl(sym, limit=5)
-            if prow is not None:
-                opened_ms = prow.opened_at.timestamp() * 1000
-                recs = [r for r in recs if int(r.get("updatedTime") or r.get("createdTime") or 0) >= opened_ms]
-            if recs:
-                price = _d(recs[0].get("avgExitPrice")) or price
-                fee = _d(recs[0].get("cumExitValue")) * inst.fee_taker
+        reduced = abs(ex_qty) < abs(ledger_qty)
+        price, fee, reason = None, None, None
+        if reduced:
+            got = await self.external_fill(sym, side, qty, prow)
+            if got is None:
+                first = self.pending_external.setdefault(sym, datetime.now(UTC))
+                if (datetime.now(UTC) - first).total_seconds() < EXTERNAL_FILL_WAIT_S:
+                    return  # Bybit hasn't listed the execution yet; the next loops try again
+                log.error("external_fill_not_found", symbol=sym, qty=str(qty))  # booked at mark, marked provisional
+            else:
+                price, fee, reason = got
+        self.pending_external.pop(sym, None)
+        provisional = price is None
+        if price is None:
+            price = self.marks.get(f"{VENUE}:{sym}") or (prow.avg_entry if prow else Decimal(0))
         if fee is None:
             fee = qty * price * inst.fee_taker
-        long = ledger_qty > 0
-        reason = close_reason_for(long, price, prow.stop_loss if prow else None,
-                                  prow.take_profit if prow else None) if ledger_qty != 0 else "exchange"
+        if reason is None:
+            long = ledger_qty > 0
+            reason = close_reason_for(long, price, prow.stop_loss if prow else None,
+                                      prow.take_profit if prow else None) if ledger_qty != 0 else "exchange"
+        if provisional:
+            reason = f"{reason}?"[:32]
         coid = f"ats-ex-{uuid.uuid4().hex[:20]}"
         row = OrderRow(id=uuid.uuid4(), client_order_id=coid, account_id=self.account_id, venue=VENUE, symbol=sym,
                        side=side.value, type="market", qty=qty, requested_qty=qty,
@@ -358,6 +368,33 @@ class ExchangeExecutionService(ExecutionService):
                 await s.commit()
         log.info("external_change_booked", symbol=sym, qty=str(qty), price=str(price), reason=reason)
         await self._event(coid, "filled", reason, row=row)
+
+    async def external_fill(self, sym: str, side: Side, qty: Decimal, prow: PositionRow | None
+                            ) -> tuple[Decimal, Decimal, str] | None:
+        """Price, fee and reason of a fill Bybit made on its own (stop / take-profit / liquidation / app)."""
+        start = int(prow.opened_at.timestamp() * 1000) if prow else None
+        want = "Buy" if side is Side.BUY else "Sell"
+        execs = [e for e in await self.ex.executions(sym, start_ms=start)
+                 if e.get("side") == want and e.get("execType", "Trade") in ("Trade", "BustTrade")
+                 and not str(e.get("orderLinkId") or "").startswith("ats-")]
+        if not execs:
+            return None
+        execs.sort(key=lambda e: int(e.get("execTime") or 0), reverse=True)
+        picked, total, value, fee = [], Decimal(0), Decimal(0), Decimal(0)
+        for e in execs:  # newest first, until the missing quantity is covered
+            q = _d(e.get("execQty"))
+            picked.append(e)
+            total += q
+            value += q * _d(e.get("execPrice"))
+            fee += _d(e.get("execFee"))
+            if total >= qty:
+                break
+        if total < qty:
+            return None
+        kind = str(picked[0].get("stopOrderType") or "")
+        reason = ("stop_loss" if "StopLoss" in kind else "take_profit" if "TakeProfit" in kind
+                  else "liquidation" if picked[0].get("execType") == "BustTrade" else "exchange")
+        return value / total, fee, reason
 
     async def reconcile(self, seq_at_fetch: int) -> None:
         assert self.ledger

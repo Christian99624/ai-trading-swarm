@@ -29,6 +29,7 @@ class FakeBybit:
         self.pos: dict[str, dict] = {}
         self.orders: dict[str, dict] = {}
         self.closed: list[dict] = []
+        self.execs: list[dict] = []
         self.stops: list[tuple] = []
         self.fill_price = ASK
         self.fail_send = False
@@ -77,8 +78,18 @@ class FakeBybit:
     async def closed_pnl(self, sym, limit=10):
         return [c for c in self.closed if c["symbol"] == sym][:limit]
 
-    def hit_stop(self, sym, price):
+    async def executions(self, sym, start_ms=None, limit=100):
+        return [e for e in self.execs if e["symbol"] == sym]
+
+    def hit_stop(self, sym, price, listed=True):
         p = self.pos.pop(sym)
+        ex = {"symbol": sym, "side": "Sell" if p["side"] == "Buy" else "Buy", "execType": "Trade",
+              "orderLinkId": "", "stopOrderType": "StopLoss", "execPrice": str(price), "execQty": str(p["size"]),
+              "execFee": str(p["size"] * price * D("0.00055")), "execTime": str(int(time.time() * 1000))}
+        if listed:
+            self.execs.insert(0, ex)
+        else:
+            self.unlisted = ex
         self.closed.insert(0, {"symbol": sym, "avgExitPrice": str(price), "cumExitValue": str(p["size"] * price),
                                "updatedTime": str(int(time.time() * 1000))})
 
@@ -239,3 +250,25 @@ async def test_single_stale_snapshot_does_not_close(demo_stack):
     async with async_sessionmaker(eng)() as s:
         p = await s.scalar(select(PositionRow).where(PositionRow.closed_at.is_(None)))
     assert p is not None and exe.mismatch == {}
+
+
+async def test_exchange_close_waits_for_execution_listing(demo_stack):
+    bus, client, exe, fake, eng = demo_stack
+    r = await client.post("/api/v1/orders", json={"venue": "bybit", "symbol": "BTCUSDT", "side": "sell",
+                                                   "qty": "0.1", "stop_loss": "102000"})
+    assert r.json()["status"] == "filled"
+    fake.hit_stop("BTCUSDT", D("102050"), listed=False)
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    Session = async_sessionmaker(eng)
+    await asyncio.sleep(2.5)  # several loops: mismatch seen, execution not listed yet -> nothing booked
+    async with Session() as s:
+        p = await s.scalar(select(PositionRow))
+    assert p.closed_at is None
+    fake.execs.insert(0, fake.unlisted)
+    for _ in range(30):
+        async with Session() as s:
+            p = await s.scalar(select(PositionRow))
+        if p.closed_at is not None:
+            break
+        await asyncio.sleep(0.2)
+    assert p.exit_price == D("102050") and p.close_reason == "stop_loss"
