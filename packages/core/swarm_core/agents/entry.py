@@ -161,7 +161,8 @@ class EntryAgent(BaseAgent):
         return None
 
     def _funding_reversal(self, ctx, bars: list[Bar], a: float, e21: float, regime: Regime) -> AgentOpinion | None:
-        raw = (ctx.derivatives or {}).get("funding_rate")
+        d = ctx.derivatives or {}
+        raw = d.get("funding_avg", d.get("funding_rate"))  # all venues agree it is extreme, not one outlier
         if raw is None:
             return None
         fr = Decimal(str(raw))

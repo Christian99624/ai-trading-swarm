@@ -46,7 +46,7 @@ async def stack():
     eng = create_async_engine(TEST_DB)
     async with eng.begin() as c:
         await c.execute(text("TRUNCATE agent_messages, trade_proposals, decision_steps, decisions, "
-                             "agents, strategies, fills, orders, positions, risk_checks, risk_events, audit_log, "
+                             "agents, strategies, liquidations, fills, orders, positions, risk_checks, risk_events, audit_log, "
                              "balance_snapshots, system_state, risk_limits, accounts CASCADE"))
     await eng.dispose()
     bus = Bus(TEST_REDIS)

@@ -167,10 +167,13 @@ class AgentsService:
             flow = (await s.scalars(select(FlowBarRow).where(
                 FlowBarRow.venue == self.venue, FlowBarRow.symbol == symbol)
                 .order_by(desc(FlowBarRow.ts)).limit(10))).all()
+            # liquidations from every connected venue: one exchange alone misses most of a cascade
             liq_rows = (await s.execute(select(LiquidationRow.side, func.sum(LiquidationRow.price * LiquidationRow.qty))
-                                        .where(LiquidationRow.venue == self.venue, LiquidationRow.symbol == symbol,
+                                        .where(LiquidationRow.venue.in_(self.cfg.venues),
+                                               LiquidationRow.symbol == symbol,
                                                LiquidationRow.ts >= now - timedelta(minutes=15))
                                         .group_by(LiquidationRow.side))).all()
+            memory = await self.memory_cases(s)
             peers: dict[str, list[float]] = {}
             for p in positions:
                 psym = p["key"].split(":", 1)[1]
@@ -182,14 +185,44 @@ class AgentsService:
         return AgentContext(
             venue=self.venue, symbol=symbol, timeframe=tf, now=now, instrument=inst, bars=bars,
             book=book, book_age_s=(now - book.ts).total_seconds() if book else None,
-            derivatives=await self.bus.get_json(S.mark_key(self.venue, symbol)),
+            derivatives=await self.derivatives(symbol),
             flow=[{"delta": f.delta, "buy_volume": f.buy_volume, "sell_volume": f.sell_volume, "cvd": f.cvd}
                   for f in reversed(flow)],
             liquidations={side: Decimal(v or 0) for side, v in liq_rows},
             equity=Decimal(pf["equity"]) if pf else Decimal(0), positions=positions, peer_closes=peers,
             news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
-            strategy_stats=stats,
+            strategy_stats=stats, memory=memory,
         )
+
+    async def derivatives(self, symbol: str) -> dict[str, Any] | None:
+        """Trading venue's mark/funding snapshot plus funding on every venue and their average."""
+        own = await self.bus.get_json(S.mark_key(self.venue, symbol))
+        by_venue: dict[str, float] = {}
+        for v in self.cfg.venues:
+            snap = own if v == self.venue else await self.bus.get_json(S.mark_key(v, symbol))
+            if snap and snap.get("funding_rate") is not None:
+                by_venue[v] = float(snap["funding_rate"])
+        if own is None and not by_venue:
+            return None
+        out = dict(own or {})
+        out["funding_by_venue"] = by_venue
+        if by_venue:
+            out["funding_avg"] = sum(by_venue.values()) / len(by_venue)
+        return out
+
+    async def memory_cases(self, s, limit: int = 1000) -> list[tuple[dict[str, Any], float]]:
+        """Feature snapshots of closed agent trades with their R, newest first."""
+        rows = (await s.execute(
+            select(DecisionStepRow.output, DecisionRow.r_multiple)
+            .join(DecisionRow, DecisionRow.id == DecisionStepRow.decision_id)
+            .where(DecisionStepRow.agent_code == "strategy", DecisionRow.r_multiple.is_not(None))
+            .order_by(desc(DecisionRow.closed_at)).limit(limit))).all()
+        out = []
+        for output, r in rows:
+            f = ((output or {}).get("data") or {}).get("features")
+            if f:
+                out.append((f, float(r)))
+        return out
 
     # ---- decisions --------------------------------------------------------------------
 
