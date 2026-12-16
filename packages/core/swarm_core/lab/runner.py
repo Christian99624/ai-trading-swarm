@@ -197,7 +197,9 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
     doc = _clean({
         "generated_at": pd.Timestamp.now(tz="UTC").isoformat(),
         "timeframe": tf, "symbols": symbols,
-        "venue": f"Binance USD-M futures (data.binance.vision, {base_tf} klines)",
+        "venue": ("Bybit USDT perpetuals (V5 kline, 5m)" if D.source() == "bybit"
+                  else f"Binance USD-M futures (data.binance.vision, {base_tf} klines)"),
+        "source": D.source(),
         "start": START.isoformat(), "oos_start": OOS_START.isoformat(), "end": END.isoformat(),
         "equity0": EQUITY0, "risk_per_trade": 0.01,
         "costs": Costs().__dict__,

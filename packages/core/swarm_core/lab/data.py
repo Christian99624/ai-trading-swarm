@@ -29,6 +29,26 @@ def default_dir() -> Path:
     return Path(os.environ.get("LAB_DATA_DIR", "data/lab"))
 
 
+def source() -> str:
+    """History the lab runs on: `binance` (data.binance.vision monthly archives) or `bybit` (V5 kline dumps
+    `bybit-<SYMBOL>-5m.csv.gz` in the data dir, see docs/strategy-lab.md)."""
+    return os.environ.get("LAB_SOURCE", "binance")
+
+
+def _load_bybit(symbol: str, root: Path) -> pd.DataFrame:
+    path = root / f"bybit-{symbol}-5m.csv.gz"
+    if not path.exists():
+        raise FileNotFoundError(f"no Bybit history for {symbol}: {path}")
+    raw = pd.read_csv(path)
+    df = pd.DataFrame({
+        "open": raw["open"].to_numpy(float), "high": raw["high"].to_numpy(float),
+        "low": raw["low"].to_numpy(float), "close": raw["close"].to_numpy(float),
+        "volume": raw["volume"].to_numpy(float),
+        "buy_volume": raw["volume"].to_numpy(float) / 2,  # Bybit klines have no taker-buy split; no strategy uses it
+    }, index=pd.to_datetime(raw["open_time"].astype("int64"), unit="ms", utc=True))
+    return df[~df.index.duplicated()].sort_index()
+
+
 RAW_TFS = ("3m", "5m")  # timeframes loaded from their own archives; the rest is resampled from 5m
 
 
@@ -79,10 +99,15 @@ def load(symbol: str, tf: str = "5m", root: Path | None = None) -> pd.DataFrame:
     Built from 5m archives; other timeframes are resampled from 5m so every timeframe agrees.
     """
     root = root or default_dir()
-    cache = root / f"{symbol}-{tf}.pkl"
+    src = source()
+    cache = root / (f"{symbol}-{tf}.pkl" if src == "binance" else f"{src}-{symbol}-{tf}.pkl")
     if cache.exists():
         return pd.read_pickle(cache)
-    if tf not in RAW_TFS:
+    if src == "bybit" and tf == "5m":
+        df = _load_bybit(symbol, root)
+    elif src == "bybit" and tf == "3m":
+        raise FileNotFoundError("Bybit history is 5m only: the 3m test runs on Binance archives")
+    elif tf not in RAW_TFS:
         df = resample(load(symbol, "5m", root), tf)
     else:
         files = sorted((root / "raw").glob(f"{symbol}-{tf}-*.zip"))

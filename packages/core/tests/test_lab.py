@@ -290,3 +290,18 @@ def test_timeframe_test_reruns_a_strategy_on_another_timeframe(base, tmp_path, m
     s = doc["strategies"][0]
     assert doc["timeframe"] == "1h" and s["timeframe"] == "1h" and s["native_timeframe"] == "3h"
     assert runner.results_path("15m").name == "results-15m.json" and runner.results_path().name == "results.json"
+
+
+def test_bybit_history_loader(tmp_path, monkeypatch):
+    import gzip
+
+    from swarm_core.lab import data as D
+
+    with gzip.open(tmp_path / "bybit-BTCUSDT-5m.csv.gz", "wt") as f:
+        f.write("open_time,open,high,low,close,volume,turnover\n")
+        for i in (1, 0, 1):  # unsorted, one duplicate
+            f.write(f"{1704067200000 + i * 300000},100,101,99,100.5,4,400\n")
+    monkeypatch.setenv("LAB_SOURCE", "bybit")
+    df = D.load("BTCUSDT", "5m", tmp_path)
+    assert len(df) == 2 and df.index.is_monotonic_increasing and df["buy_volume"].iloc[0] == 2
+    assert (tmp_path / "bybit-BTCUSDT-5m.pkl").exists()
