@@ -145,3 +145,36 @@ export interface AgentStat {
   votes_with: number; win_rate_with: number | null; pnl_with: number; avg_r_with: number | null;
   votes_against: number; right_against: number;
 }
+
+export interface LabStats {
+  trades: number; win_rate: number | null; profit_factor: number | null; net_pnl: number; return_pct: number;
+  cagr?: number | null; max_drawdown: number; sharpe: number | null; avg_rr: number | null; avg_r?: number | null;
+  fees?: number; gross_pnl?: number; cost_share?: number | null; trades_per_month?: number; avg_bars?: number | null;
+  long_share?: number | null; exit_reasons?: Record<string, number>;
+}
+export interface LabTrade {
+  symbol: string; side: number; entry_time: string; exit_time: string; entry: number; exit: number;
+  stop: number | null; target: number | null; reason: string; bars: number;
+}
+export interface LabStrategy {
+  code: string; name: string; source: string; license: string; timeframe: string; market: string; sides: string;
+  sizing: string; summary: string; original: Record<string, string>; deviations: string[];
+  variant_of: string | null; improvement: string; verdict: "PASS" | "WATCH" | "REJECT"; verdict_reasons: string[];
+  in_sample: LabStats; out_of_sample: LabStats; in_sample_before_costs: LabStats; out_of_sample_before_costs: LabStats;
+  per_symbol: Record<string, { in_sample: LabStats; out_of_sample: LabStats }>;
+  by_year: Record<string, LabStats>; equity: [string, number][]; recent_trades: LabTrade[];
+}
+export interface LabPortfolio {
+  name: string; rule: string; members: string[]; risk_per_trade: number;
+  in_sample: LabStats; out_of_sample: LabStats; equity: [string, number][];
+}
+export interface LabResults {
+  generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;
+  equity0: number; risk_per_trade: number; costs: Record<string, number>; acceptance: Record<string, number>;
+  strategies: LabStrategy[]; portfolios: LabPortfolio[];
+  live: { strategies: string[]; symbols: string[]; mode: string };
+}
+export interface LabPaperTrade {
+  strategy: string; symbol: string; side: string; opened_at: string; closed_at: string | null;
+  net_pnl: number; fees: number; close_reason: string | null;
+}

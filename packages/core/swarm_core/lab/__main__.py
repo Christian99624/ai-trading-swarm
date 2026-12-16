@@ -1,0 +1,24 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from swarm_core.lab import data as D
+from swarm_core.lab.runner import RESULTS_PATH, SYMBOLS, backtest
+
+p = argparse.ArgumentParser(prog="python -m swarm_core.lab")
+sub = p.add_subparsers(dest="cmd", required=True)
+d = sub.add_parser("download")
+d.add_argument("--symbols", nargs="*", default=SYMBOLS)
+d.add_argument("--start", default="2021-01")
+d.add_argument("--end", default="2026-11")
+b = sub.add_parser("backtest")
+b.add_argument("--only", nargs="*")
+b.add_argument("--symbols", nargs="*", default=SYMBOLS)
+b.add_argument("--out", default=str(RESULTS_PATH))
+a = p.parse_args()
+if a.cmd == "download":
+    files = D.download(a.symbols, a.start, a.end)
+    print(f"{len(files)} monthly archives in {D.default_dir() / 'raw'}")
+else:
+    backtest(a.only, a.symbols, Path(a.out))

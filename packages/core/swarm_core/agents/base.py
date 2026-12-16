@@ -84,6 +84,7 @@ class AgentContext:
     strategy_stats: dict[str, dict[str, Any]] = field(default_factory=dict)  # per strategy code
     managed: dict[str, Any] | None = None  # agent-opened position metadata (Exit Agent)
     memory: list[tuple[dict[str, Any], float]] = field(default_factory=list)  # (features, R) of past trades
+    lab: dict[str, Any] = field(default_factory=dict)  # Strategy Lab: {"signals": [...], "exit": {...}}
     states: dict[str, MarketState] = field(default_factory=dict)  # filled by the analyst
     opinions: dict[str, AgentOpinion] = field(default_factory=dict)  # earlier agents in this decision
 

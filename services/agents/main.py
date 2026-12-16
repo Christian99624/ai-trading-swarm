@@ -23,6 +23,9 @@ import httpx
 import structlog
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from swarm_core.adapters.base import MarketDataAdapter
+from swarm_core.adapters.binance.client import BinanceFutures
+from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
 from swarm_core.agents.llm import LLMClient
@@ -47,6 +50,8 @@ from swarm_core.db.models import (
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import Instrument, OrderBook, OrderRequest, OrderType, Side
 from swarm_core.indicators.ta import Bar
+from swarm_core.lab import live as lab_live
+from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
 from swarm_core.log import setup_logging
 from swarm_core.news.feeds import FeedPoller
 from swarm_core.risk.state import get_kill_switch
@@ -64,6 +69,7 @@ STRATEGIES = {
     "vwap_reversion": "Возврат к дневному VWAP",
 }
 NO_LLM = {"scalper", "risk_manager"}  # by design: these never call the LLM
+LAB_ADAPTERS: dict[str, type[MarketDataAdapter]] = {"binance": BinanceFutures, "bybit": BybitLinear}
 
 
 def _f(x: Decimal | None) -> float:
@@ -78,6 +84,9 @@ class AgentsService:
         self.llm = LLMClient(self.bus.r, self.cfg.anthropic_api_key, self.cfg.llm_model,
                              self.cfg.llm_daily_budget_usd, self.cfg.llm_effort)
         self.agents = build_agents(self.llm)
+        self.lab_codes = [c for c in self.cfg.lab_strategies if c in LAB_REGISTRY]
+        self._lab_hist: dict[str, tuple[Any, Any]] = {}
+        self._lab_adapter: MarketDataAdapter | None = None
         self.news: list[NewsItem] = []
         self.venue = self.cfg.agent_venue if self.cfg.agent_venue in self.cfg.venues else self.cfg.venues[0]
         self.lock = asyncio.Lock()  # one decision or exit action at a time keeps portfolio views consistent
@@ -94,6 +103,9 @@ class AgentsService:
                                                     role=ORCHESTRATOR["role"]).on_conflict_do_nothing())
             for code, name in STRATEGIES.items():
                 await s.execute(insert(StrategyRow).values(code=code, name=name).on_conflict_do_nothing())
+            for code in self.lab_codes:
+                await s.execute(insert(StrategyRow).values(code=f"lab:{code}", name=LAB_REGISTRY[code].name[:128])
+                                .on_conflict_do_nothing())
             await s.commit()
         r = self.bus.r
         await r.set(S.AGENTS_ENABLED, "1" if self.cfg.agents_enabled else "0", nx=True)
@@ -224,6 +236,64 @@ class AgentsService:
                 out.append((f, float(r)))
         return out
 
+    # ---- strategy lab -----------------------------------------------------------------
+
+    async def lab_history(self, symbol: str, now: datetime) -> Any:
+        """1h candles from the venue's REST API (the database keeps only a short backfill), cached per hour."""
+        import pandas as pd
+
+        hour = pd.Timestamp(now).floor("h")
+        cached = self._lab_hist.get(symbol)
+        if cached is not None and cached[0] == hour:
+            return cached[1]
+        if self._lab_adapter is None:
+            self._lab_adapter = LAB_ADAPTERS[self.venue]()
+        try:
+            rows = await self._lab_adapter.candles(symbol, "1h", now - timedelta(days=self.cfg.lab_history_days))
+        except Exception as e:  # venue hiccup: no lab signal this cycle
+            log.warning("lab_history_failed", symbol=symbol, error=str(e))
+            return cached[1] if cached else None
+        df = lab_live.bars_to_frame([Bar(ts=int(c.ts.timestamp()), open=float(c.open), high=float(c.high),
+                                         low=float(c.low), close=float(c.close), volume=float(c.volume),
+                                         buy_volume=float(c.buy_volume) if c.buy_volume is not None else None)
+                                     for c in rows])
+        if len(df) and df.index[-1] + pd.Timedelta(hours=1) >= hour:  # the just-closed hour is in
+            self._lab_hist[symbol] = (hour, df)
+        return df
+
+    async def lab_signals(self, symbol: str, now: datetime, equity: float, risk: float) -> list[dict[str, Any]]:
+        """Signals of the enabled lab strategies whose bar has just closed; each strategy bar fires once."""
+        if not self.lab_codes or symbol not in self.cfg.lab_symbols:
+            return []
+        import pandas as pd
+
+        base = await self.lab_history(symbol, now)
+        if base is None or base.empty:
+            return []
+        out = []
+        for code in self.lab_codes:
+            sig = lab_live.evaluate(LAB_REGISTRY[code](), base, "1h", pd.Timestamp(now), equity, risk)
+            if sig.signal.value == "HOLD" or sig.bar_time is None:
+                continue
+            fired = f"lab:fired:{code}:{self.venue}:{symbol}"
+            if await self.bus.r.get(fired) == sig.bar_time.encode():
+                continue
+            await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
+            out.append(sig.as_dict())
+        return out
+
+    async def lab_exit(self, m: dict[str, Any], now: datetime) -> dict[str, Any]:
+        import pandas as pd
+
+        code = m["strategy"].split(":", 1)[1]
+        if code not in LAB_REGISTRY:
+            return {"action": "hold", "reason": "стратегия не найдена"}
+        base = await self.lab_history(m["symbol"], now)
+        if base is None or base.empty:
+            return {"action": "hold", "reason": "нет истории"}
+        return lab_live.manage(LAB_REGISTRY[code](), base, "1h", pd.Timestamp(now), 1 if m["side"] == "buy" else -1,
+                               float(m["entry"]), pd.Timestamp(m["opened_at"]))
+
     # ---- decisions --------------------------------------------------------------------
 
     async def decide(self, symbol: str, trigger: dict[str, Any]) -> None:
@@ -239,8 +309,10 @@ class AgentsService:
                 return
             if await self.bus.r.exists(S.managed_key(self.venue, symbol)):
                 return  # the Exit Agent owns this symbol until its position closes
+            ctx.lab = {"signals": await self.lab_signals(symbol, now, float(ctx.equity), float(ctx.risk_per_trade))}
             ops = await run_pipeline(await self.enabled_agents(), ctx)
-            d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold)
+            d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold,
+                          lab_standalone=self.cfg.lab_mode == "standalone")
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:
@@ -418,6 +490,8 @@ class AgentsService:
             if prow is None:
                 return
             ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None}
+            if str(m.get("strategy", "")).startswith("lab:"):
+                ctx.lab = {"exit": await self.lab_exit(m, now)}
             o = await self.agents["exit"].run(ctx)
             action = o.data.get("action")
             if action == "move_stop":

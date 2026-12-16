@@ -53,7 +53,9 @@ async def run_pipeline(agents: dict[str, BaseAgent], ctx: AgentContext) -> list[
 
 
 def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float = THRESHOLD,
-              weights: dict[str, float] | None = None) -> Decision:
+              weights: dict[str, float] | None = None, lab_standalone: bool = True) -> Decision:
+    """`lab_standalone`: a Strategy Lab setup keeps its backtested behaviour, so the analyst's direction and
+    the vote threshold do not filter it; every veto (Risk Manager, News, Hedge, Strategy) still applies."""
     weights = weights or WEIGHTS
     by = {o.agent: o for o in opinions}
     for o in opinions:
@@ -65,8 +67,9 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
         return Decision("no_trade", f"нет сетапа: {why}", opinions=opinions)
     side = entry.stance
     opposite = Stance.SHORT if side is Stance.LONG else Stance.LONG
+    lab = lab_standalone and (entry.strategy or "").startswith("lab:")
     analyst = by.get("market_analyst")
-    if analyst and analyst.stance is opposite:
+    if analyst and analyst.stance is opposite and not lab:
         return Decision("no_trade", f"Market Analyst против: {analyst.rationale}", opinions=opinions)
     votes: dict[str, float] = {}
     for code, w in weights.items():
@@ -76,7 +79,7 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
         sign = 1 if o.stance is side else -1 if o.stance is opposite else 0
         votes[code] = round(w * o.confidence * sign, 4)
     score = sum(votes.values())
-    if score < threshold:
+    if score < threshold and not lab:
         return Decision("no_trade", f"слабый консенсус {score:.2f} < {threshold}", side=side, confidence=score,
                         votes=votes, opinions=opinions)
     rm = by.get("risk_manager")

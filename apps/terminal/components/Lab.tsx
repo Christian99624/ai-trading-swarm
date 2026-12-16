@@ -1,0 +1,315 @@
+"use client";
+
+import { ColorType, LineSeries, createChart, type IChartApi, type UTCTimestamp } from "lightweight-charts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "@/lib/api";
+import { pnlClass, signed } from "@/lib/format";
+import type { LabPaperTrade, LabResults, LabStats, LabStrategy } from "@/lib/types";
+
+const VERDICTS = [["all", "все"], ["PASS", "PASS"], ["WATCH", "WATCH"], ["REJECT", "REJECT"]] as const;
+const SOURCES = [["all", "все"], ["freqtrade", "freqtrade"], ["jesse", "jesse"], ["spagnola", "intraday"],
+  ["noah", "SMC"], ["variant", "улучшения"]] as const;
+type SortKey = "verdict" | "oos_pf" | "oos_sharpe" | "oos_ret" | "oos_dd" | "is_pf" | "trades";
+const SORTS: Record<SortKey, (s: LabStrategy) => number> = {
+  verdict: (s) => ({ PASS: 3, WATCH: 2, REJECT: 1 })[s.verdict] * 1000 + (s.out_of_sample.sharpe ?? -99),
+  oos_pf: (s) => s.out_of_sample.profit_factor ?? -1,
+  oos_sharpe: (s) => s.out_of_sample.sharpe ?? -99,
+  oos_ret: (s) => s.out_of_sample.return_pct,
+  oos_dd: (s) => -s.out_of_sample.max_drawdown,
+  is_pf: (s) => s.in_sample.profit_factor ?? -1,
+  trades: (s) => s.out_of_sample.trades,
+};
+const EXIT_NAMES: Record<string, string> = {
+  stop_loss: "стоп", take_profit: "тейк", exit_signal: "сигнал", roi: "ROI", trailing_stop: "трейлинг",
+  time_stop: "по времени", flat: "конец сессии", end_of_data: "конец данных", expired: "истёк",
+};
+
+const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
+const ratio = (v: number | null | undefined) => (v == null ? "—" : !Number.isFinite(v) ? "∞" : v.toFixed(2));
+const verdictCls = (v: string) => (v === "PASS" ? "text-up" : v === "WATCH" ? "text-accent" : "text-down");
+
+const day = (d: string) => d.slice(0, 10);
+const srcName = (src: string) => {
+  const parts = src.split("/");
+  const file = parts[parts.length - 1];
+  return file === "__init__.py" ? parts[parts.length - 2] : file.replace(/\.py$/, "");
+};
+
+function sourceOf(s: LabStrategy) {
+  if (s.variant_of) return "variant";
+  if (s.source.includes("freqtrade")) return "freqtrade";
+  if (s.source.includes("jesse")) return "jesse";
+  if (s.source.includes("spagnola")) return "spagnola";
+  return "noah";
+}
+
+export function LabPanel() {
+  const [doc, setDoc] = useState<LabResults | null>(null);
+  const [paper, setPaper] = useState<LabPaperTrade[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [verdict, setVerdict] = useState<string>("all");
+  const [source, setSource] = useState<string>("all");
+  const [sort, setSort] = useState<SortKey>("verdict");
+  const [sel, setSel] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.labResults().then((d) => { setDoc(d); setErr(null); }).catch((e) => setErr((e as Error).message));
+    api.labPaper().then(setPaper).catch(() => setPaper([]));
+  }, []);
+
+  const rows = useMemo(() => {
+    if (!doc) return [];
+    return doc.strategies
+      .filter((s) => (verdict === "all" || s.verdict === verdict) && (source === "all" || sourceOf(s) === source))
+      .sort((a, b) => SORTS[sort](b) - SORTS[sort](a));
+  }, [doc, verdict, source, sort]);
+
+  if (err) return <div className="p-3 text-down">{err}</div>;
+  if (!doc) return <div className="p-3 text-dim">загрузка…</div>;
+  const chosen = doc.strategies.find((s) => s.code === sel) ?? null;
+  const counts = { PASS: 0, WATCH: 0, REJECT: 0 } as Record<string, number>;
+  doc.strategies.forEach((s) => { counts[s.verdict] += 1; });
+
+  return (
+    <div className="p-2 space-y-3 text-[11px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Seg items={VERDICTS} value={verdict} onChange={setVerdict} />
+        <Seg items={SOURCES} value={source} onChange={setSource} />
+        <span className="text-dim">
+          {doc.symbols.join(", ")} · {doc.venue} · IS {day(doc.start)}…{day(doc.oos_start)} · OOS {day(doc.oos_start)}…{day(doc.end)} ·
+          комиссия {pct(doc.costs.taker, 2)} + проскальзывание {pct(doc.costs.slippage, 2)} · риск {pct(doc.risk_per_trade, 0)}
+        </span>
+        <span className="ml-auto">
+          <span className="text-up">PASS {counts.PASS}</span> · <span className="text-accent">WATCH {counts.WATCH}</span> ·{" "}
+          <span className="text-down">REJECT {counts.REJECT}</span>
+        </span>
+      </div>
+      <div className="text-dim">
+        Отбор только по out-of-sample (2024+): ≥ {doc.acceptance.min_trades} сделок, PF ≥ {doc.acceptance.min_profit_factor},
+        Sharpe ≥ {doc.acceptance.min_sharpe}, просадка ≤ {pct(doc.acceptance.max_drawdown, 0)}. PASS дополнительно требует
+        прибыль in-sample и просадку ≤ 10% (лимит риска). Сейчас в paper:{" "}
+        <span className="text-text">{doc.live.strategies.join(", ") || "—"}</span> ({doc.live.mode}).
+      </div>
+
+      <table className="grid-table">
+        <thead><tr>
+          <th>Стратегия</th><th>Источник</th><th>TF</th>
+          <Th k="verdict" sort={sort} setSort={setSort}>Вердикт</Th>
+          <Th k="is_pf" sort={sort} setSort={setSort}>IS PF</Th><th>IS доход</th>
+          <Th k="trades" sort={sort} setSort={setSort}>OOS сделок</Th><th>Винрейт</th>
+          <Th k="oos_pf" sort={sort} setSort={setSort}>PF</Th><Th k="oos_ret" sort={sort} setSort={setSort}>Доход</Th>
+          <Th k="oos_dd" sort={sort} setSort={setSort}>Макс. DD</Th><Th k="oos_sharpe" sort={sort} setSort={setSort}>Sharpe</Th>
+          <th title="средний выигрыш / средний проигрыш">R:R</th><th title="PF без комиссий и проскальзывания">PF до издержек</th>
+        </tr></thead>
+        <tbody>
+          {rows.map((s) => {
+            const o = s.out_of_sample;
+            return (
+              <tr key={s.code} onClick={() => setSel(sel === s.code ? null : s.code)}
+                className={`cursor-pointer ${sel === s.code ? "bg-panel2" : ""}`}>
+                <td>{s.name} <span className="text-dim">{s.code}</span></td>
+                <td className="text-dim">{sourceOf(s) === "variant" ? `улучш. ${s.variant_of}` : srcName(s.source)}</td>
+                <td className="text-dim">{s.timeframe}</td>
+                <td className={verdictCls(s.verdict)} title={s.verdict_reasons.join("; ")}>{s.verdict}</td>
+                <td className="tabular-nums">{ratio(s.in_sample.profit_factor)}</td>
+                <td className={`tabular-nums ${pnlClass(s.in_sample.return_pct)}`}>{pct(s.in_sample.return_pct)}</td>
+                <td className="tabular-nums">{o.trades}</td>
+                <td className="tabular-nums">{pct(o.win_rate, 0)}</td>
+                <td className="tabular-nums">{ratio(o.profit_factor)}</td>
+                <td className={`tabular-nums ${pnlClass(o.return_pct)}`}>{pct(o.return_pct)}</td>
+                <td className="tabular-nums text-down">{pct(o.max_drawdown)}</td>
+                <td className="tabular-nums">{ratio(o.sharpe)}</td>
+                <td className="tabular-nums">{ratio(o.avg_rr)}</td>
+                <td className="tabular-nums text-dim">{ratio(s.out_of_sample_before_costs.profit_factor)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      {chosen && <Detail s={chosen} oosStart={doc.oos_start} />}
+
+      <div>
+        <Title>Портфели (риск {pct(doc.risk_per_trade, 0)} на сделку каждой стратегии)</Title>
+        <table className="grid-table">
+          <thead><tr><th>Портфель</th><th>Состав</th><th>IS PF</th><th>OOS сделок</th><th>PF</th><th>Доход</th>
+            <th>CAGR</th><th>Макс. DD</th><th>Sharpe</th></tr></thead>
+          <tbody>
+            {doc.portfolios.map((p) => (
+              <tr key={p.name}>
+                <td title={p.rule}>{p.name}<div className="text-dim">{p.rule}</div></td>
+                <td className="text-dim">{p.members.join(", ")}</td>
+                <td className="tabular-nums">{ratio(p.in_sample.profit_factor)}</td>
+                <td className="tabular-nums">{p.out_of_sample.trades}</td>
+                <td className="tabular-nums">{ratio(p.out_of_sample.profit_factor)}</td>
+                <td className={`tabular-nums ${pnlClass(p.out_of_sample.return_pct)}`}>{pct(p.out_of_sample.return_pct)}</td>
+                <td className="tabular-nums">{pct(p.out_of_sample.cagr)}</td>
+                <td className="tabular-nums text-down">{pct(p.out_of_sample.max_drawdown)}</td>
+                <td className="tabular-nums">{ratio(p.out_of_sample.sharpe)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <Title>Paper-сделки стратегий лаборатории</Title>
+        {paper.length === 0 ? <div className="text-dim">закрытых paper-сделок пока нет</div> : (
+          <table className="grid-table">
+            <thead><tr><th>Стратегия</th><th>Инструмент</th><th>Сторона</th><th>Открыта</th><th>Закрыта</th>
+              <th>Причина</th><th>PnL, USDT</th></tr></thead>
+            <tbody>
+              {paper.slice(0, 50).map((t, i) => (
+                <tr key={i}>
+                  <td>{t.strategy.replace("lab:", "")}</td><td>{t.symbol}</td>
+                  <td className={t.side === "buy" ? "text-up" : "text-down"}>{t.side === "buy" ? "LONG" : "SHORT"}</td>
+                  <td className="text-dim">{t.opened_at.slice(0, 16).replace("T", " ")}</td>
+                  <td className="text-dim">{t.closed_at?.slice(0, 16).replace("T", " ") ?? "открыта"}</td>
+                  <td className="text-dim">{t.close_reason ?? "—"}</td>
+                  <td className={`tabular-nums ${pnlClass(t.net_pnl)}`}>{signed(t.net_pnl)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Detail({ s, oosStart }: { s: LabStrategy; oosStart: string }) {
+  const statRow = (label: string, st: LabStats, before: LabStats) => (
+    <tr>
+      <td>{label}</td><td className="tabular-nums">{st.trades}</td><td className="tabular-nums">{pct(st.win_rate, 0)}</td>
+      <td className="tabular-nums">{ratio(st.profit_factor)}</td>
+      <td className={`tabular-nums ${pnlClass(st.net_pnl)}`}>{signed(st.net_pnl)}</td>
+      <td className="tabular-nums">{pct(st.cagr)}</td><td className="tabular-nums text-down">{pct(st.max_drawdown)}</td>
+      <td className="tabular-nums">{ratio(st.sharpe)}</td><td className="tabular-nums">{ratio(st.avg_rr)}</td>
+      <td className="tabular-nums text-dim">{st.fees == null ? "—" : st.fees.toFixed(0)}</td>
+      <td className="tabular-nums text-dim">{ratio(before.profit_factor)}</td>
+      <td className="text-dim">
+        {Object.entries(st.exit_reasons ?? {}).map(([k, v]) => `${EXIT_NAMES[k] ?? k} ${v}`).join(" · ")}
+      </td>
+    </tr>
+  );
+  return (
+    <div className="border border-line rounded p-2 space-y-2">
+      <div className="flex flex-wrap gap-2 items-baseline">
+        <span className="text-[13px]">{s.name}</span><span className="text-dim">{s.code}</span>
+        <span className={verdictCls(s.verdict)}>{s.verdict}</span>
+        <span className="text-dim">{s.source} · лицензия {s.license} · {s.market} · {s.timeframe} · {s.sides} · {s.sizing}</span>
+      </div>
+      <div>{s.summary}</div>
+      {s.verdict_reasons.length > 0 && <div className="text-dim">Причины: {s.verdict_reasons.join("; ")}</div>}
+      <div className="grid grid-cols-1 xl:grid-cols-[3fr_2fr] gap-3">
+        <div>
+          <Title>Equity, USDT (линия — начало out-of-sample)</Title>
+          <Equity points={s.equity} oosStart={oosStart} />
+        </div>
+        <div className="space-y-1">
+          <Title>Оригинальные правила</Title>
+          {Object.entries(s.original).map(([k, v]) => <div key={k}><span className="text-dim">{k}:</span> {v}</div>)}
+          {s.improvement && <div><span className="text-dim">улучшение:</span> {s.improvement}</div>}
+          {s.deviations.length > 0 && (<>
+            <Title>Отличия от оригинала</Title>
+            <ul className="list-disc pl-4">{s.deviations.map((d) => <li key={d}>{d}</li>)}</ul>
+          </>)}
+        </div>
+      </div>
+      <table className="grid-table">
+        <thead><tr><th>Период</th><th>Сделок</th><th>Винрейт</th><th>PF</th><th>PnL</th><th>CAGR</th><th>Макс. DD</th>
+          <th>Sharpe</th><th>R:R</th><th>Издержки</th><th>PF до издержек</th><th>Выходы</th></tr></thead>
+        <tbody>
+          {statRow("In-sample 2021–2023", s.in_sample, s.in_sample_before_costs)}
+          {statRow("Out-of-sample 2024+", s.out_of_sample, s.out_of_sample_before_costs)}
+        </tbody>
+      </table>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <div>
+          <Title>По инструментам (OOS)</Title>
+          <table className="grid-table">
+            <thead><tr><th></th><th>Сделок</th><th>PF</th><th>Доход</th><th>DD</th><th>IS PF</th></tr></thead>
+            <tbody>
+              {Object.entries(s.per_symbol).map(([sym, v]) => (
+                <tr key={sym}><td>{sym}</td><td className="tabular-nums">{v.out_of_sample.trades}</td>
+                  <td className="tabular-nums">{ratio(v.out_of_sample.profit_factor)}</td>
+                  <td className={`tabular-nums ${pnlClass(v.out_of_sample.return_pct)}`}>{pct(v.out_of_sample.return_pct)}</td>
+                  <td className="tabular-nums text-down">{pct(v.out_of_sample.max_drawdown)}</td>
+                  <td className="tabular-nums text-dim">{ratio(v.in_sample.profit_factor)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <Title>По годам</Title>
+          <table className="grid-table">
+            <thead><tr><th></th><th>Сделок</th><th>Винрейт</th><th>PF</th><th>Доход</th><th>DD</th></tr></thead>
+            <tbody>
+              {Object.entries(s.by_year).map(([y, v]) => (
+                <tr key={y}><td>{y}{y >= oosStart.slice(0, 4) ? " (OOS)" : ""}</td><td className="tabular-nums">{v.trades}</td>
+                  <td className="tabular-nums">{pct(v.win_rate, 0)}</td><td className="tabular-nums">{ratio(v.profit_factor)}</td>
+                  <td className={`tabular-nums ${pnlClass(v.return_pct)}`}>{pct(v.return_pct)}</td>
+                  <td className="tabular-nums text-down">{pct(v.max_drawdown)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Equity({ points, oosStart }: { points: [string, number][]; oosStart: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!box.current) return;
+    const c: IChartApi = createChart(box.current, {
+      autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
+        fontFamily: "JetBrains Mono, monospace", attributionLogo: false },
+      grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
+      rightPriceScale: { borderColor: "#25252a" }, timeScale: { borderColor: "#25252a" },
+    });
+    const ts = (d: string) => (Date.parse(d) / 1000) as UTCTimestamp;
+    const cut = ts(oosStart);
+    const is = points.filter(([d]) => ts(d) <= cut);
+    const oos = points.filter(([d]) => ts(d) >= cut);
+    if (is.length && oos.length && ts(oos[0][0]) > cut) oos.unshift(is[is.length - 1]);
+    c.addSeries(LineSeries, { color: "#7c7c86", lineWidth: 2, priceLineVisible: false })
+      .setData(is.map(([d, v]) => ({ time: ts(d), value: v })));
+    c.addSeries(LineSeries, { color: "#ff7a1a", lineWidth: 2, priceLineVisible: false })
+      .setData(oos.map(([d, v]) => ({ time: ts(d), value: v })));
+    c.timeScale().fitContent();
+    return () => c.remove();
+  }, [points, oosStart]);
+  return <div ref={box} className="h-48 border border-line rounded" />;
+}
+
+function Th({ k, sort, setSort, children }: {
+  k: SortKey; sort: SortKey; setSort: (k: SortKey) => void; children: React.ReactNode;
+}) {
+  return (
+    <th className={`cursor-pointer ${sort === k ? "text-accent" : ""}`} onClick={() => setSort(k)}>
+      {children}{sort === k ? " ↓" : ""}
+    </th>
+  );
+}
+
+function Seg({ items, value, onChange }: {
+  items: readonly (readonly [string, string])[]; value: string; onChange: (v: string) => void;
+}) {
+  return (
+    <div className="flex border border-line rounded overflow-hidden">
+      {items.map(([v, label]) => (
+        <button key={v} onClick={() => onChange(v)}
+          className={`px-2 py-0.5 ${v === value ? "bg-accent text-black font-semibold" : "text-dim hover:text-text"}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Title({ children }: { children: React.ReactNode }) {
+  return <div className="text-dim text-[10px] uppercase tracking-wider mb-1">{children}</div>;
+}

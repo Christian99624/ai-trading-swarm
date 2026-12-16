@@ -64,12 +64,39 @@ class EntryAgent(BaseAgent):
         e21 = ema([b.close for b in bars], 21)[-1]
         if not a or e21 is None:
             return self.opinion(Stance.NEUTRAL, 0, "индикаторы не готовы")
+        lab = self._lab(ctx)
+        if lab:
+            return lab
         for setup in (self._liquidation_fade, self._funding_reversal, self._breakout, self._session_breakout,
                       self._trend_pullback, self._range_reversion, self._vwap_reversion):
             op = setup(ctx, bars, a, e21, h1.regime)
             if op:
                 return op
         return self.opinion(Stance.NEUTRAL, 0, "нет сетапа на закрытой свече", data={"atr": a, "ema21": e21})
+
+    def _lab(self, ctx: AgentContext) -> AgentOpinion | None:
+        """Strategy Lab signal on the strategy's just-closed bar (computed by the service from venue history)."""
+        for sig in ctx.lab.get("signals", []):
+            if sig.get("signal") not in ("LONG", "SHORT") or sig.get("stop_loss") is None:
+                continue
+            side = Stance.LONG if sig["signal"] == "LONG" else Stance.SHORT
+            entry = ctx.bars[ctx.timeframe][-1].close  # market order now; keep the strategy's stop distance
+            dist = abs(sig["entry"] - sig["stop_loss"])
+            stop = entry - dist if side is Stance.LONG else entry + dist
+            if sig.get("take_profit") is not None:
+                tdist = abs(sig["take_profit"] - sig["entry"])
+                tp = entry + tdist if side is Stance.LONG else entry - tdist
+            else:
+                tp = None
+            tick = ctx.instrument.tick_size
+            lv = Levels(entry=_q(entry, tick), stop_loss=_q(stop, tick),
+                        take_profit=_q(tp if tp is not None else entry, tick))
+            why = sig.get("reason", "")
+            if sig.get("target_is_runner"):
+                why += "; цель-ограничитель, выход по правилам стратегии"
+            return self.opinion(side, 0.7, f"{why}; R:R {lv.rr:.2f}", levels=lv, strategy=f"lab:{sig['strategy']}",
+                                data={"lab": sig})
+        return None
 
     def _make(self, ctx: AgentContext, side: Stance, stop: float, conf: float, strategy: str,
               why: str, tp: float | None = None) -> AgentOpinion | None:

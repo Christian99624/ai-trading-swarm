@@ -35,6 +35,12 @@ class ExitAgent(BaseAgent):
         close = bars[-1].close
         r = (close - entry) / risk if long else (entry - close) / risk
         base = {"r": round(r, 2), "close": close, "stop": cur_stop}
+        if str(m.get("strategy", "")).startswith("lab:"):
+            # a Strategy Lab position follows its own tested exit rules, not the generic ones below
+            lab = ctx.lab.get("exit") or {"action": "hold", "reason": "нет данных лаборатории"}
+            act = "close" if lab.get("action") == "close" else "hold"
+            return self.opinion(Stance.INFO, 1, f"{m['strategy']}: {lab.get('reason', '')} ({r:+.2f}R)",
+                                data=base | {"action": act, "reason": "lab_rule" if act == "close" else None})
         h1 = market_state(ctx.bars.get("1h", []))
         against = Regime.TREND_DOWN if long else Regime.TREND_UP
         if h1 and h1.regime is against and r < 0.5:

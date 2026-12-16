@@ -10,3 +10,4 @@ node_modules/
 apps/terminal/out/
 *.log
 *.tsbuildinfo
+data/lab/

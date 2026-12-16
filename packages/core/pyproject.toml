@@ -18,6 +18,9 @@ dependencies = [
   "structlog>=24.4",
   "anthropic>=2.21.0",
   "defusedxml>=0.7.1",
+  "numpy>=2.1",
+  "pandas>=2.2",
+  "ta-lib>=0.6",
 ]
 
 [build-system]

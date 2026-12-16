@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     proposal_ttl_s: int = 120
     news_poll_s: int = 120
 
+    # Strategy Lab (backtested open-source strategies, see docs/strategy-lab.md). Paper only.
+    lab_strategies: list[str] = Field(default=["js_donchian_stop", "js_turtle", "js_dual_thrust"])
+    lab_symbols: list[str] = Field(default=["BTCUSDT", "ETHUSDT", "SOLUSDT"])  # what the lab tested
+    lab_mode: str = "standalone"  # standalone: vetoes apply, no vote threshold | consensus: normal swarm vote
+    lab_history_days: int = 90  # 1h history fetched from the venue for lab strategies
+
     # LLM (Claude). Without a key or with budget 0 the agents run on their deterministic cores.
     anthropic_api_key: str | None = None
     llm_model: str = "claude-opus-5-5"
