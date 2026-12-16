@@ -33,7 +33,9 @@ def _results() -> dict[str, Any]:
 async def results() -> dict[str, Any]:
     """Every strategy with in-sample / out-of-sample metrics, verdict, equity curve and the portfolios."""
     cfg = get_settings()
-    return _results() | {"live": {"strategies": cfg.lab_strategies, "symbols": cfg.lab_symbols, "mode": cfg.lab_mode}}
+    return _results() | {"live": {
+        "strategies": cfg.lab_strategies, "symbols": cfg.lab_symbols, "mode": cfg.lab_mode,
+        "per_strategy": {c: cfg.lab_symbols_for(c) for c in cfg.lab_strategies}}}
 
 
 @router.get("/paper")

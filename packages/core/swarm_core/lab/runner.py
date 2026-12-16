@@ -21,7 +21,7 @@ from swarm_core.lab.engine import Costs, TradeRec, simulate
 from swarm_core.lab.metrics import MAX_DD, MIN_PF, MIN_SHARPE, MIN_TRADES, equity_curve, size_trades, stats, verdict
 from swarm_core.lab.strategies import ALL
 
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"]
 START = pd.Timestamp("2021-01-01", tz="UTC")
 OOS_START = pd.Timestamp("2024-01-01", tz="UTC")
 END = pd.Timestamp("2026-12-01", tz="UTC")

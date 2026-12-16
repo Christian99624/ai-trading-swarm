@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     # market data
     venues: list[str] = Field(default=["binance", "bybit"])
     symbols: list[str] = Field(
-        default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"]
+        default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
+                 "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"]
     )
     timeframes: list[str] = Field(default=["1m", "5m", "15m", "1h", "4h"])
     backfill_days: int = 7
@@ -59,9 +60,19 @@ class Settings(BaseSettings):
 
     # Strategy Lab (backtested open-source strategies, see docs/strategy-lab.md). Paper only.
     lab_strategies: list[str] = Field(default=["js_donchian_stop", "js_turtle", "js_dual_thrust"])
-    lab_symbols: list[str] = Field(default=["BTCUSDT", "ETHUSDT", "SOLUSDT"])  # what the lab tested
+    lab_symbols: list[str] = Field(default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT",
+                                            "TAOUSDT", "HYPEUSDT"])  # what the lab tested
+    # Per-strategy override of lab_symbols: coins where the strategy was profitable out-of-sample in the lab.
+    lab_strategy_symbols: dict[str, list[str]] = Field(default={
+        "js_donchian_stop": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"],
+        "js_dual_thrust": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"],
+        "js_turtle": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+    })
     lab_mode: str = "standalone"  # standalone: vetoes apply, no vote threshold | consensus: normal swarm vote
     lab_history_days: int = 90  # 1h history fetched from the venue for lab strategies
+
+    def lab_symbols_for(self, code: str) -> list[str]:
+        return [s for s in self.lab_strategy_symbols.get(code, self.lab_symbols) if s in self.lab_symbols]
 
     # LLM (Claude). Without a key or with budget 0 the agents run on their deterministic cores.
     anthropic_api_key: str | None = None

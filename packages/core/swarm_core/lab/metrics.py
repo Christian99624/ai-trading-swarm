@@ -30,9 +30,16 @@ class Sized:
     equity_at_entry: float
 
 
+MAX_OPEN = 5  # Risk Engine default `max_open_positions`
+
+
 def size_trades(trades: list[TradeRec], sizing: str, equity0: float = 10_000.0, risk: float = 0.01,
-                n_symbols: int = 3, max_leverage: float = 3.0) -> list[Sized]:
+                n_symbols: int = 3, max_leverage: float = 3.0, max_open: int | None = MAX_OPEN) -> list[Sized]:
+    """Size trades on one account. `max_open` mirrors the Risk Engine's open-position limit: a signal that
+    arrives while that many positions are open is skipped, as the platform would reject it."""
     out: list[Sized] = []
+    if max_open:
+        n_symbols = min(n_symbols, max_open)
     open_heap: list[tuple[pd.Timestamp, int, float]] = []  # (exit_time, seq, pnl) not yet realised
     eq = equity0
     for seq, t in enumerate(sorted(trades, key=lambda t: (t.entry_time, t.symbol))):
@@ -40,6 +47,8 @@ def size_trades(trades: list[TradeRec], sizing: str, equity0: float = 10_000.0, 
             eq += heapq.heappop(open_heap)[2]
         if eq <= 0:
             break
+        if max_open and len(open_heap) >= max_open:
+            continue
         budget = risk * eq
         rpu = t.risk_per_unit
         if sizing == "risk" and rpu:

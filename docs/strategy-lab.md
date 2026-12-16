@@ -21,7 +21,7 @@
 
 ## Методика
 
-- **Данные.** Binance USD-M фьючерсы BTCUSDT, ETHUSDT, SOLUSDT, свечи 5m с января 2021 по ноябрь 2026 (архив
+- **Данные.** Binance USD-M фьючерсы BTC, ETH, SOL, LTC, ZEC, LINK, TAO, HYPE (USDT), свечи 5m с января 2021 (или с листинга) по ноябрь 2026 (архив
   data.binance.vision). Старшие таймфреймы собираются из 5m. Стратегии для CME MES (репозитории 3 и 4) проверены
   **на крипте**, а не на MES: пункты ES переведены через средний дневной диапазон (1 пункт = ADR14/60), сессия —
   нью-йоркская RTH 09:30–16:00 ET, 5m вместо 1m. Это адаптация, а не воспроизведение их результатов на фьючерсах CME.
@@ -43,74 +43,91 @@
 
 ## Результаты
 
+Монеты: BTC, ETH, SOL, LTC, ZEC, LINK (с 2021), TAO (с апреля 2024) и HYPE (с мая 2025). У TAO и HYPE есть только
+out-of-sample. Размер считается на общем счёте с лимитом 5 открытых позиций, как в Risk Engine: сигнал при пяти
+открытых пропускается.
+
 | Стратегия | Код | TF | Вердикт | IS PF | IS доход | OOS сделок | Винрейт | PF | Доход | Макс. DD | Sharpe | R:R | PF до издержек |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Donchian breakout + SMA200 +stop 3ATR | `js_donchian_stop` | 6h | PASS | 2.42 | 84.6% | 93 | 45.2% | 2.38 | 76.6% | 8.3% | 1.36 | 3.23 | 2.48 |
-| Donchian breakout + SMA200 | `js_donchian` | 6h | WATCH | 1.79 | 151.3% | 88 | 50.0% | 2.07 | 162.6% | 18.8% | 1.39 | 2.63 | 2.15 |
-| Dual Thrust | `js_dual_thrust` | 4h | WATCH | 1.36 | 45.1% | 156 | 24.4% | 2.10 | 150.3% | 16.9% | 1.13 | 6.05 | 2.48 |
-| Turtle Rules (S1, 20/10 Donchian) | `js_turtle` | 1d | WATCH | 2.23 | 53.7% | 142 | 40.8% | 1.44 | 28.4% | 10.8% | 0.74 | 2.14 | 1.48 |
-| Market structure break + order block (15m) +cost filter | `sa_msb_ob_cf` | 5m | REJECT | 1.15 | 107.0% | 848 | 52.8% | 1.12 | 54.9% | 21.8% | 0.91 | 1.01 | 1.37 |
-| BinHV45 (Bollinger 40 dip) | `ft_binhv45` | 5m | REJECT | 1.37 | 8.0% | 22 | 90.9% | 2.28 | 2.7% | 1.0% | 0.90 | 0.23 | 2.47 |
-| VolatilitySystem (3h close change > 2 ATR) +stop 3ATR | `ft_volatility_stop` | 1h | REJECT | 2.02 | 990.6% | 326 | 25.5% | 1.38 | 130.3% | 38.2% | 0.87 | 4.39 | 1.47 |
-| VolatilitySystem (3h close change > 2 ATR) | `ft_volatility` | 1h | REJECT | 1.83 | 4418.4% | 248 | 41.1% | 1.14 | 60.0% | 41.6% | 0.56 | 1.80 | 1.18 |
-| MACD + EMA100 +stop 3ATR | `js_macd_ema_stop` | 1h | REJECT | 1.35 | 372.5% | 1177 | 23.4% | 1.08 | 66.2% | 47.0% | 0.56 | 4.00 | 1.22 |
-| SMA 50/200 crossover | `js_sma_cross` | 3h | REJECT | 1.18 | 15.2% | 152 | 36.2% | 1.15 | 31.4% | 47.7% | 0.42 | 2.15 | 1.19 |
-| SMA 50/200 crossover +stop 3ATR | `js_sma_cross_stop` | 3h | REJECT | 1.43 | 22.1% | 338 | 29.9% | 1.09 | 15.1% | 34.3% | 0.30 | 2.66 | 1.15 |
-| Simple Bollinger breakout + Ichimoku +stop 3ATR | `js_simple_bollinger_stop` | 1h | REJECT | 1.17 | 108.2% | 1257 | 32.4% | 1.02 | 8.2% | 43.2% | 0.24 | 2.23 | 1.22 |
-| MAGen (linear-regression MA cross + ADX) | `js_magen` | 4h | REJECT | 0.87 | -43.7% | 642 | 33.5% | 1.02 | 8.0% | 32.0% | 0.23 | 2.06 | 1.07 |
-| TrendFollowingStrategy (EMA20 + OBV) | `ft_trendfollowing` | 5m | REJECT | 1.28 | 30.1% | 296 | 83.8% | 1.06 | 2.7% | 9.2% | 0.21 | 0.21 | 1.08 |
-| Market structure break + order block (15m) | `sa_msb_ob` | 5m | REJECT | 1.08 | 92.5% | 1558 | 51.9% | 1.00 | 2.3% | 35.2% | 0.18 | 0.94 | 1.34 |
-| RSI2 (Connors) | `js_rsi2` | 3h | REJECT | 1.06 | 26.1% | 1146 | 63.1% | 1.01 | 1.7% | 32.7% | 0.13 | 0.60 | 1.19 |
-| KDJ (J above D) | `js_kdj` | 1d | REJECT | 1.20 | 23.1% | 639 | 44.9% | 1.02 | 2.3% | 19.5% | 0.13 | 1.27 | 1.09 |
-| MACD + EMA100 | `js_macd_ema` | 1h | REJECT | 1.33 | 665.3% | 1166 | 23.6% | 0.96 | -20.3% | 55.6% | -0.07 | 3.24 | 1.06 |
-| Supertrend (3x Supertrend) | `ft_supertrend` | 1h | REJECT | 1.30 | 24.8% | 1006 | 50.3% | 0.98 | -1.2% | 7.5% | -0.10 | 0.97 | 1.04 |
-| Simple Bollinger breakout + Ichimoku | `js_simple_bollinger` | 1h | REJECT | 1.21 | 162.6% | 1250 | 32.6% | 0.95 | -17.8% | 40.8% | -0.13 | 2.02 | 1.10 |
-| HLHB (RSI 50 + EMA 5/10 cross) | `ft_hlhb` | 4h | REJECT | 0.99 | -0.1% | 121 | 65.3% | 0.78 | -1.2% | 1.9% | -0.33 | 0.42 | 0.86 |
-| Opening Range Breakout (NY 30m) +cost filter | `sa_orb_cf` | 5m | REJECT | 0.99 | -10.5% | 1937 | 42.6% | 0.94 | -51.1% | 75.0% | -0.38 | 1.28 | 1.15 |
-| Opening Range Breakout (NY 30m) | `sa_orb` | 5m | REJECT | 0.98 | -23.4% | 2130 | 42.6% | 0.95 | -55.1% | 78.3% | -0.41 | 1.29 | 1.16 |
-| SMC: Asia low sweep -> BOS -> FVG (long) +cost filter | `smc_asia_sweep_cf` | 5m | REJECT | 1.41 | 4.2% | 14 | 35.7% | 0.62 | -2.7% | 3.2% | -0.43 | 1.13 | 0.79 |
-| ClucMay72018 (BB dip under EMA50) | `ft_cluc` | 5m | REJECT | 0.92 | -5.5% | 110 | 77.3% | 0.75 | -4.9% | 6.0% | -0.50 | 0.22 | 0.90 |
-| FAdxSmaStrategy (ADX + SMA 12/48, futures) | `ft_adxsma` | 1h | REJECT | 0.81 | -6.9% | 136 | 30.1% | 0.76 | -7.0% | 10.3% | -0.59 | 1.78 | 0.87 |
-| Strategy003 (RSI/MFI/Fisher oversold) | `ft_strategy003` | 5m | REJECT | 0.81 | -8.9% | 669 | 80.4% | 0.82 | -8.2% | 13.9% | -0.61 | 0.20 | 0.97 |
-| IFR2 (RSI2 < 10, Ichimoku + trend mode) | `js_ifr2` | 1h | REJECT | 1.54 | 165.1% | 640 | 57.5% | 0.85 | -19.7% | 31.6% | -0.69 | 0.63 | 1.06 |
-| SMC: Asia low sweep -> BOS -> FVG (long) | `smc_asia_sweep` | 5m | REJECT | 1.03 | 0.8% | 53 | 34.0% | 0.66 | -9.4% | 14.9% | -0.73 | 1.31 | 0.99 |
-| M4 fade of the overnight high/low +cost filter | `sa_m4_fade_cf` | 5m | REJECT | 0.74 | -57.3% | 537 | 50.1% | 0.84 | -36.6% | 37.8% | -0.86 | 0.86 | 0.99 |
-| RSI2 (Connors) +stop 3ATR | `js_rsi2_stop` | 3h | REJECT | 0.93 | -12.3% | 1189 | 62.8% | 0.84 | -26.4% | 33.9% | -0.88 | 0.50 | 1.04 |
-| Strategy001 (EMA 20/50 + Heikin Ashi) | `ft_strategy001` | 5m | REJECT | 0.90 | -26.8% | 1932 | 89.2% | 0.84 | -31.4% | 37.7% | -1.03 | 0.10 | 0.91 |
-| Strategy002 (RSI + Stoch + BB + Hammer) | `ft_strategy002` | 5m | REJECT | 0.87 | -1.5% | 198 | 73.2% | 0.52 | -8.9% | 9.7% | -1.20 | 0.19 | 0.66 |
-| Strategy004 (ADX + CCI + double StochF) | `ft_strategy004` | 5m | REJECT | 0.77 | -22.0% | 905 | 76.5% | 0.68 | -20.2% | 23.1% | -1.30 | 0.21 | 0.82 |
-| TradingView RSI (RSI5 cross 35) | `js_tv_rsi` | 1h | REJECT | 0.99 | -14.0% | 2169 | 58.2% | 0.84 | -65.3% | 67.7% | -1.45 | 0.60 | 0.92 |
-| Unfilled candle-body gap fill (15m) +cost filter | `sa_fvg_gap_cf` | 5m | REJECT | 1.00 | -3.7% | 4734 | 49.4% | 0.92 | -88.2% | 91.1% | -1.53 | 0.94 | 1.04 |
-| Strategy005 (volume spike + Fisher RSI) | `ft_strategy005` | 5m | REJECT | 0.89 | -13.3% | 917 | 82.7% | 0.73 | -36.3% | 38.1% | -1.55 | 0.15 | 0.77 |
-| IFR2 (RSI2 < 10, Ichimoku + trend mode) +stop 3ATR | `js_ifr2_stop` | 1h | REJECT | 1.14 | 23.3% | 668 | 56.4% | 0.69 | -40.0% | 40.0% | -1.76 | 0.53 | 0.91 |
-| EMA + MACD + S/R pullback +cost filter | `sa_ema_macd_sr_cf` | 5m | REJECT | 0.64 | -16.4% | 61 | 29.5% | 0.31 | -14.9% | 15.6% | -1.84 | 0.75 | 0.66 |
-| M4 fade of the overnight high/low | `sa_m4_fade` | 5m | REJECT | 0.70 | -76.3% | 1041 | 49.1% | 0.75 | -75.8% | 76.0% | -1.85 | 0.81 | 0.95 |
-| VWAP mean reversion (NY session) +cost filter | `sa_vwap_mr_cf` | 5m | REJECT | 0.55 | -96.0% | 312 | 35.6% | 0.62 | -59.0% | 60.4% | -2.10 | 1.14 | 0.81 |
-| MultiMa (TEMA ladder) | `ft_multima` | 4h | REJECT | 0.94 | -7.1% | 6362 | 43.2% | 0.81 | -17.0% | 18.2% | -2.19 | 1.06 | 1.08 |
-| Unfilled candle-body gap fill (15m) | `sa_fvg_gap` | 5m | REJECT | 0.97 | -42.3% | 5572 | 49.2% | 0.90 | -97.1% | 97.6% | -2.41 | 0.91 | 1.03 |
-| EMA + MACD + S/R pullback | `sa_ema_macd_sr` | 5m | REJECT | 0.45 | -67.7% | 328 | 34.1% | 0.36 | -62.0% | 62.4% | -3.43 | 0.70 | 1.04 |
-| VWAP mean reversion (NY session) | `sa_vwap_mr` | 5m | REJECT | 0.54 | -100.0% | 4519 | 32.5% | 0.43 | -100.0% | 100.0% | -10.04 | 1.00 | 0.78 |
+| Donchian breakout + SMA200 +stop 3ATR | `js_donchian_stop` | 6h | WATCH | 1.52 | 59.5% | 204 | 42.2% | 2.36 | 221.2% | 11.4% | 1.57 | 3.39 | 2.43 |
+| Donchian breakout + SMA200 | `js_donchian` | 6h | WATCH | 1.25 | 45.5% | 189 | 46.6% | 1.88 | 331.0% | 19.9% | 1.25 | 2.40 | 1.92 |
+| Dual Thrust | `js_dual_thrust` | 4h | WATCH | 1.06 | 9.8% | 278 | 24.5% | 2.01 | 356.2% | 19.1% | 1.17 | 6.18 | 2.15 |
+| BinHV45 (Bollinger 40 dip) | `ft_binhv45` | 5m | WATCH | 0.95 | -3.5% | 111 | 85.6% | 1.35 | 6.1% | 4.7% | 0.62 | 0.23 | 1.45 |
+| Market structure break + order block (15m) +cost filter | `sa_msb_ob_cf` | 5m | REJECT | 1.13 | 494.9% | 2598 | 54.0% | 1.11 | 363.7% | 26.2% | 1.71 | 0.98 | 1.30 |
+| Market structure break + order block (15m) | `sa_msb_ob` | 5m | REJECT | 1.08 | 425.5% | 3741 | 53.4% | 1.06 | 224.2% | 39.9% | 1.17 | 0.94 | 1.29 |
+| VolatilitySystem (3h close change > 2 ATR) +stop 3ATR | `ft_volatility_stop` | 1h | REJECT | 1.75 | 973.3% | 545 | 25.0% | 1.26 | 127.7% | 36.8% | 0.74 | 4.16 | 1.34 |
+| MACD + EMA100 +stop 3ATR | `js_macd_ema_stop` | 1h | REJECT | 1.07 | 121.4% | 2365 | 24.5% | 1.07 | 105.3% | 49.2% | 0.66 | 3.69 | 1.19 |
+| MACD + EMA100 | `js_macd_ema` | 1h | REJECT | 1.11 | 164.7% | 2338 | 24.9% | 1.06 | 54.2% | 39.2% | 0.54 | 3.40 | 1.17 |
+| VolatilitySystem (3h close change > 2 ATR) | `ft_volatility` | 1h | REJECT | 1.84 | 1790.6% | 366 | 43.2% | 1.14 | 50.1% | 28.9% | 0.54 | 1.58 | 1.18 |
+| Supertrend (3x Supertrend) | `ft_supertrend` | 1h | REJECT | 1.13 | 23.9% | 2169 | 54.5% | 1.07 | 11.4% | 7.4% | 0.51 | 0.90 | 1.13 |
+| KDJ (J above D) | `js_kdj` | 1d | REJECT | 1.18 | 38.0% | 1286 | 46.6% | 1.07 | 20.3% | 21.8% | 0.45 | 1.26 | 1.14 |
+| TrendFollowingStrategy (EMA20 + OBV) | `ft_trendfollowing` | 5m | REJECT | 1.15 | 35.0% | 807 | 84.1% | 1.07 | 9.4% | 14.7% | 0.39 | 0.21 | 1.12 |
+| SMA 50/200 crossover +stop 3ATR | `js_sma_cross_stop` | 3h | REJECT | 1.21 | -5.0% | 575 | 31.1% | 1.09 | 25.2% | 48.0% | 0.37 | 2.52 | 1.09 |
+| Simple Bollinger breakout + Ichimoku | `js_simple_bollinger` | 1h | REJECT | 0.98 | -11.0% | 2681 | 32.6% | 1.03 | 20.5% | 33.6% | 0.36 | 2.18 | 1.18 |
+| IFR2 (RSI2 < 10, Ichimoku + trend mode) | `js_ifr2` | 1h | REJECT | 1.22 | 76.0% | 1722 | 58.9% | 1.03 | 9.5% | 18.3% | 0.30 | 0.73 | 1.22 |
+| MAGen (linear-regression MA cross + ADX) | `js_magen` | 4h | REJECT | 0.72 | -83.1% | 1161 | 32.6% | 1.02 | 14.3% | 28.4% | 0.30 | 2.16 | 1.07 |
+| Simple Bollinger breakout + Ichimoku +stop 3ATR | `js_simple_bollinger_stop` | 1h | REJECT | 0.99 | -5.2% | 2693 | 32.4% | 1.01 | 5.6% | 46.7% | 0.27 | 2.20 | 1.22 |
+| HLHB (RSI 50 + EMA 5/10 cross) | `ft_hlhb` | 4h | REJECT | 0.89 | -1.6% | 323 | 66.6% | 1.07 | 0.9% | 2.9% | 0.16 | 0.54 | 1.17 |
+| Turtle Rules (S1, 20/10 Donchian) | `js_turtle` | 1d | REJECT | 1.68 | 51.8% | 286 | 35.7% | 0.98 | -2.2% | 22.1% | 0.03 | 1.85 | 1.01 |
+| Strategy003 (RSI/MFI/Fisher oversold) | `ft_strategy003` | 5m | REJECT | 0.88 | -10.4% | 1484 | 82.9% | 0.99 | -0.9% | 19.0% | 0.00 | 0.21 | 1.18 |
+| SMA 50/200 crossover | `js_sma_cross` | 3h | REJECT | 1.12 | 2.5% | 264 | 33.3% | 0.88 | -24.7% | 55.3% | -0.09 | 1.94 | 0.91 |
+| SMC: Asia low sweep -> BOS -> FVG (long) +cost filter | `smc_asia_sweep_cf` | 5m | REJECT | 1.69 | 16.2% | 75 | 42.7% | 0.84 | -5.6% | 11.7% | -0.34 | 1.14 | 1.02 |
+| ClucMay72018 (BB dip under EMA50) | `ft_cluc` | 5m | REJECT | 0.85 | -21.8% | 544 | 78.1% | 0.83 | -14.3% | 14.5% | -0.41 | 0.23 | 0.95 |
+| M4 fade of the overnight high/low +cost filter | `sa_m4_fade_cf` | 5m | REJECT | 0.75 | -78.8% | 1611 | 52.0% | 0.92 | -45.8% | 54.7% | -0.44 | 0.87 | 1.08 |
+| RSI2 (Connors) | `js_rsi2` | 3h | REJECT | 1.09 | 49.3% | 2609 | 62.3% | 0.92 | -36.7% | 58.8% | -0.52 | 0.56 | 1.05 |
+| SMC: Asia low sweep -> BOS -> FVG (long) | `smc_asia_sweep` | 5m | REJECT | 1.02 | 1.1% | 127 | 38.6% | 0.78 | -14.1% | 20.4% | -0.66 | 1.25 | 1.03 |
+| Strategy004 (ADX + CCI + double StochF) | `ft_strategy004` | 5m | REJECT | 0.71 | -48.8% | 2029 | 78.8% | 0.81 | -25.0% | 28.5% | -0.76 | 0.22 | 0.95 |
+| FAdxSmaStrategy (ADX + SMA 12/48, futures) | `ft_adxsma` | 1h | REJECT | 0.88 | -8.4% | 329 | 32.5% | 0.76 | -16.4% | 20.4% | -0.86 | 1.61 | 0.88 |
+| Strategy002 (RSI + Stoch + BB + Hammer) | `ft_strategy002` | 5m | REJECT | 0.71 | -9.0% | 547 | 78.1% | 0.73 | -12.9% | 16.3% | -0.96 | 0.21 | 0.89 |
+| M4 fade of the overnight high/low | `sa_m4_fade` | 5m | REJECT | 0.73 | -89.1% | 2255 | 51.1% | 0.84 | -82.4% | 82.5% | -1.17 | 0.84 | 1.04 |
+| Opening Range Breakout (NY 30m) | `sa_orb` | 5m | REJECT | 0.91 | -92.8% | 4140 | 40.3% | 0.85 | -97.1% | 98.2% | -1.32 | 1.31 | 1.07 |
+| Strategy001 (EMA 20/50 + Heikin Ashi) | `ft_strategy001` | 5m | REJECT | 0.88 | -50.9% | 4682 | 88.8% | 0.83 | -60.9% | 62.4% | -1.37 | 0.11 | 0.91 |
+| RSI2 (Connors) +stop 3ATR | `js_rsi2_stop` | 3h | REJECT | 0.96 | -14.3% | 2723 | 62.0% | 0.83 | -55.1% | 65.3% | -1.37 | 0.51 | 0.98 |
+| IFR2 (RSI2 < 10, Ichimoku + trend mode) +stop 3ATR | `js_ifr2_stop` | 1h | REJECT | 1.00 | -1.3% | 1795 | 58.3% | 0.81 | -52.2% | 52.6% | -1.47 | 0.58 | 1.01 |
+| Opening Range Breakout (NY 30m) +cost filter | `sa_orb_cf` | 5m | REJECT | 0.91 | -89.3% | 4005 | 40.0% | 0.82 | -97.6% | 98.5% | -1.47 | 1.30 | 1.03 |
+| Strategy005 (volume spike + Fisher RSI) | `ft_strategy005` | 5m | REJECT | 0.96 | -10.1% | 2075 | 82.2% | 0.76 | -60.3% | 63.0% | -1.66 | 0.17 | 0.81 |
+| TradingView RSI (RSI5 cross 35) | `js_tv_rsi` | 1h | REJECT | 0.97 | -42.4% | 4364 | 55.9% | 0.84 | -92.8% | 94.3% | -1.68 | 0.66 | 0.91 |
+| Unfilled candle-body gap fill (15m) +cost filter | `sa_fvg_gap_cf` | 5m | REJECT | 0.97 | -63.3% | 9720 | 49.6% | 0.94 | -98.5% | 99.0% | -1.90 | 0.94 | 1.03 |
+| MultiMa (TEMA ladder) | `ft_multima` | 4h | REJECT | 0.90 | -22.8% | 13194 | 43.8% | 0.86 | -30.3% | 31.4% | -2.10 | 1.09 | 1.08 |
+| EMA + MACD + S/R pullback +cost filter | `sa_ema_macd_sr_cf` | 5m | REJECT | 0.59 | -38.9% | 322 | 36.6% | 0.50 | -46.0% | 47.2% | -2.55 | 0.84 | 0.88 |
+| Unfilled candle-body gap fill (15m) | `sa_fvg_gap` | 5m | REJECT | 0.97 | -77.0% | 10580 | 49.4% | 0.92 | -99.7% | 99.8% | -2.67 | 0.92 | 1.02 |
+| VWAP mean reversion (NY session) +cost filter | `sa_vwap_mr_cf` | 5m | REJECT | 0.59 | -99.7% | 2195 | 37.5% | 0.70 | -99.2% | 99.3% | -3.60 | 1.18 | 0.93 |
+| EMA + MACD + S/R pullback | `sa_ema_macd_sr` | 5m | REJECT | 0.48 | -86.0% | 881 | 36.2% | 0.45 | -90.1% | 90.3% | -4.34 | 0.75 | 1.00 |
+| VWAP mean reversion (NY session) | `sa_vwap_mr` | 5m | REJECT | 0.58 | -100.0% | 10848 | 34.7% | 0.51 | -100.0% | 100.0% | -9.52 | 1.04 | 0.87 |
 
-Итог: из 45 вариантов **1 PASS, 3 WATCH, 41 REJECT**.
+OOS profit factor и доходность по монетам (каждая монета отдельным счётом):
 
-- **PASS: `js_donchian_stop`** — пробой канала Дончиана 20 над SMA200 на 6h (Jesse) с добавленным защитным стопом
-  3×ATR14 и размером 1% риска. OOS: 93 сделки, PF 2.38, Sharpe 1.36, просадка 8.3%; в плюсе на всех трёх
-  инструментах и во всех годах OOS. Убыточный год — 2022 (PF 0.25).
-- **WATCH: `js_donchian`** (оригинал без стопа, просадка 18.8%), **`js_dual_thrust`** (PF 2.10, просадка 16.9%,
-  винрейт 24% при R:R 6), **`js_turtle`** (PF 1.44, просадка 10.8%). Все прибыльны в OOS, но просадка выше 10%.
-- Все пять «классических» Strategy001–005 freqtrade убыточны: винрейт 73–89%, но средний выигрыш в 5–10 раз меньше
-  проигрыша (выход по ROI 1–5%, стоп −10…−30%).
-- Интрадей MES-стратегии иногда имеют PF до издержек > 1 (MSB+OB 1.34, ORB 1.16), но на 5m-крипте издержки
-  съедают преимущество. Вариант `*_cf` (пропуск сделок со стопом < 0.6% цены) лучший у MSB+OB: OOS PF 1.12,
-  Sharpe 0.91, но просадка 21.8% — отклонён.
-- Заявленные в README SMC-репозитория 77–79% выигрышей на крипте не воспроизводятся: ~34–36%, итог в минусе.
+| Стратегия | BTC | ETH | SOL | LTC | ZEC | LINK | TAO | HYPE |
+|---|---|---|---|---|---|---|---|---|
+| `js_donchian_stop` | 2.24 / 0.22 | 2.22 / 0.20 | 3.55 / 0.26 | 0.90 / -0.02 | 3.88 / 0.66 | 1.91 / 0.16 | 1.15 / 0.03 | 1.65 / 0.05 |
+| `js_donchian` | 2.15 / 1.09 | 1.73 / 1.30 | 2.10 / 2.33 | 0.73 / -0.40 | 1.56 / 5.12 | 1.38 / 0.73 | 0.66 / -0.57 | 1.40 / 0.36 |
+| `js_dual_thrust` | 1.36 / 0.18 | 2.09 / 0.52 | 2.89 / 0.55 | 2.13 / 0.35 | 3.04 / 0.81 | 1.54 / 0.20 | 1.66 / 0.21 | 3.13 / 0.35 |
+| `js_turtle` | 1.50 / 0.13 | 1.33 / 0.07 | 1.55 / 0.08 | 0.89 / -0.03 | 4.49 / 0.84 | 1.04 / 0.01 | 0.42 / -0.20 | 0.56 / -0.07 |
+| `ft_binhv45` | 999.00 / 0.01 | 999.00 / 0.01 | 1.14 / 0.00 | 0.61 / -0.01 | 0.99 / -0.00 | 2.31 / 0.01 | 1.31 / 0.01 | 999.00 / 0.02 |
 
-Портфели (сделки всех участников на общем счёте, риск 1% на сделку):
+Портфели (сделки всех участников на общем счёте, риск 1% на сделку, не больше 5 позиций):
 
 | Портфель | Состав | OOS сделок | Винрейт | PF | Доход | CAGR | Макс. DD | Sharpe |
 |---|---|---|---|---|---|---|---|---|
-| Отбор по in-sample | ft_supertrend, ft_binhv45, ft_trendfollowing, js_kdj, js_turtle, js_donchian_stop, ft_volatility_stop | 2524 | 49.3% | 1.36 | 33.4% | 10.4% | 8.6% | 1.40 |
-| Прошедшие OOS | js_dual_thrust, js_turtle, js_donchian_stop | 391 | 35.3% | 1.97 | 85.3% | 23.6% | 6.7% | 1.60 |
+| Отбор по in-sample | js_kdj, ft_volatility_stop, smc_asia_sweep_cf | 1239 | 38.8% | 1.12 | 16.4% | 5.3% | 19.7% | 0.39 |
+| Прошедшие OOS | ft_binhv45, js_dual_thrust, js_donchian_stop | 419 | 38.2% | 1.96 | 93.3% | 25.4% | 8.3% | 1.38 |
+
+Итог: из 45 вариантов **0 PASS, 4 WATCH, 41 REJECT**. На первых трёх монетах (BTC, ETH, SOL) `js_donchian_stop`
+был PASS, с восемью монетами его просадка 11.4% чуть выше лимита платформы 10%.
+
+- **`js_donchian_stop`** — пробой канала Дончиана 20 над SMA200 на 6h (Jesse) с добавленным защитным стопом
+  3×ATR14 и размером 1% риска. OOS: 204 сделки, PF 2.36, Sharpe 1.57, просадка 11.4%. В плюсе на 7 из 8 монет,
+  в минусе на LTC. Убыточный год — 2022.
+- **`js_dual_thrust`** — PF 2.01, просадка 19.1%, в плюсе на всех 8 монетах, винрейт ~25% при большом R:R.
+- **`js_donchian`** (оригинал без стопа) — PF 1.88, просадка 19.9%.
+- **`ft_binhv45`** — WATCH формально: OOS PF 1.35, но in-sample убыточен, поэтому результат может быть случайным.
+- **`js_turtle`** на трёх первых монетах был WATCH (PF 1.44), на восьми — REJECT: убыточен на LTC, TAO и HYPE.
+- Все пять «классических» Strategy001–005 freqtrade убыточны: винрейт 73–89%, но средний выигрыш в 5–10 раз меньше
+  проигрыша (выход по ROI 1–5%, стоп −10…−30%).
+- Интрадей MES-стратегии иногда имеют PF до издержек > 1 (MSB+OB 1.29), но на 5m-крипте издержки съедают
+  преимущество. Лучший вариант `sa_msb_ob_cf` (пропуск сделок со стопом < 0.6% цены): OOS PF 1.11 при просадке 26% —
+  отклонён.
+- Заявленные в README SMC-репозитория 77–79% выигрышей на крипте не воспроизводятся: ~36–39%, итог в минусе.
 
 «Отбор по in-sample» — честная оценка: состав выбран только по 2021–2023, OOS он не видел. «Прошедшие OOS» —
 кандидаты для paper-торговли; их OOS-цифры завышены самим отбором, реальную проверку даёт только paper-период.
@@ -137,7 +154,8 @@
 | Переменная | По умолчанию | Смысл |
 | --- | --- | --- |
 | `LAB_STRATEGIES` | `["js_donchian_stop","js_turtle","js_dual_thrust"]` | какие стратегии лаборатории торгуют в paper; `[]` выключает |
-| `LAB_SYMBOLS` | `["BTCUSDT","ETHUSDT","SOLUSDT"]` | инструменты |
+| `LAB_SYMBOLS` | 8 монет лаборатории | инструменты, на которых могут торговать стратегии лаборатории |
+| `LAB_STRATEGY_SYMBOLS` | Donchian+стоп: все, кроме LTC; Dual Thrust: все 8; Turtle: BTC, ETH, SOL | монеты для каждой стратегии: там, где она была в плюсе на OOS (выбор по OOS, поэтому его проверяет paper) |
 | `LAB_MODE` | `standalone` | `standalone`: сигнал стратегии идёт сразу в Risk Engine, вето агентов действуют; `consensus`: сигнал проходит обычное голосование роя |
 | `LAB_HISTORY_DAYS` | `90` | глубина истории 1h для расчёта сигналов |
 
@@ -150,9 +168,9 @@
 
 ```bash
 uv sync
-# 1. Скачать свечи (≈80 МБ, в data/lab/raw; на компьютере, где доступен data.binance.vision или его S3-зеркало)
+# 1. Скачать свечи (≈180 МБ, в data/lab/raw; на компьютере, где доступен data.binance.vision или его S3-зеркало)
 uv run python -m swarm_core.lab download
-# 2. Прогнать все стратегии (≈2 мин) и записать results.json
+# 2. Прогнать все стратегии (≈5 мин) и записать results.json
 uv run python -m swarm_core.lab backtest
 # только часть стратегий или инструментов (результаты сливаются с имеющимися)
 uv run python -m swarm_core.lab backtest --only js_turtle,js_donchian_stop --symbols BTCUSDT
@@ -167,7 +185,7 @@ uv run pytest packages/core/tests/test_lab.py -q
 
 - Бэктест на свечах 5m: порядок цен внутри свечи неизвестен, поэтому при касании стопа и тейка на одной свече
   считается стоп (консервативно). Funding не учитывается.
-- 3 инструмента, ~6 лет; 2021 — сильный бычий рынок, это видно по in-sample трендовых стратегий.
+- 8 монет, до 6 лет (TAO и HYPE короче); 2021 — сильный бычий рынок, это видно по in-sample трендовых стратегий.
 - MES-стратегии проверены на крипте, а не на CME: их вердикт относится к адаптации.
 - Paper-сигналы считаются по 1h-истории с REST биржи (старшие таймфреймы собираются из неё): 1d/6h стратегии
   получают первый сигнал после накопления нужной истории (до 90 дней для 1d).

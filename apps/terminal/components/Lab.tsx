@@ -88,7 +88,10 @@ export function LabPanel() {
         Отбор только по out-of-sample (2024+): ≥ {doc.acceptance.min_trades} сделок, PF ≥ {doc.acceptance.min_profit_factor},
         Sharpe ≥ {doc.acceptance.min_sharpe}, просадка ≤ {pct(doc.acceptance.max_drawdown, 0)}. PASS дополнительно требует
         прибыль in-sample и просадку ≤ 10% (лимит риска). Сейчас в paper:{" "}
-        <span className="text-text">{doc.live.strategies.join(", ") || "—"}</span> ({doc.live.mode}).
+        <span className="text-text">{doc.live.strategies.map((c) => {
+          const syms = doc.live.per_strategy?.[c];
+          return syms ? `${c} (${syms.map((x) => x.replace("USDT", "")).join(" ")})` : c;
+        }).join(", ") || "—"}</span>, режим {doc.live.mode}.
       </div>
 
       <table className="grid-table">

@@ -253,3 +253,24 @@ async def test_exit_agent_follows_lab_rule():
                    "opened_at": datetime.now(UTC).isoformat(), "strategy": "lab:js_turtle"}
     op = await ExitAgent().run(ctx)
     assert op.data["action"] == "close"
+
+
+def test_max_open_skips_signals_over_the_position_limit():
+    import pandas as pd
+    from swarm_core.lab.engine import TradeRec
+    from swarm_core.lab.metrics import size_trades
+
+    t0 = pd.Timestamp("2024-01-01", tz="UTC")
+    trades = [TradeRec(symbol=f"S{i}", side=1, signal_time=t0, entry_time=t0 + pd.Timedelta(minutes=i),
+                       exit_time=t0 + pd.Timedelta(days=1), entry=100.0, exit=101.0, stop=99.0, target=None,
+                       reason="exit_signal", fee_rate_in=0.0, fee_rate_out=0.0, bars=10) for i in range(7)]
+    assert len(size_trades(trades, "risk", max_open=5)) == 5
+    assert len(size_trades(trades, "risk", max_open=None)) == 7
+
+
+def test_lab_symbols_per_strategy():
+    from swarm_core.config.settings import Settings
+
+    s = Settings(lab_symbols=["BTCUSDT", "ETHUSDT"], lab_strategy_symbols={"js_turtle": ["BTCUSDT", "XRPUSDT"]})
+    assert s.lab_symbols_for("js_turtle") == ["BTCUSDT"]
+    assert s.lab_symbols_for("js_dual_thrust") == ["BTCUSDT", "ETHUSDT"]

@@ -263,7 +263,8 @@ class AgentsService:
 
     async def lab_signals(self, symbol: str, now: datetime, equity: float, risk: float) -> list[dict[str, Any]]:
         """Signals of the enabled lab strategies whose bar has just closed; each strategy bar fires once."""
-        if not self.lab_codes or symbol not in self.cfg.lab_symbols:
+        codes = [c for c in self.lab_codes if symbol in self.cfg.lab_symbols_for(c)]
+        if not codes:
             return []
         import pandas as pd
 
@@ -271,7 +272,7 @@ class AgentsService:
         if base is None or base.empty:
             return []
         out = []
-        for code in self.lab_codes:
+        for code in codes:
             sig = lab_live.evaluate(LAB_REGISTRY[code](), base, "1h", pd.Timestamp(now), equity, risk)
             if sig.signal.value == "HOLD" or sig.bar_time is None:
                 continue

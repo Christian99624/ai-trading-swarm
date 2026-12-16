@@ -172,7 +172,7 @@ export interface LabResults {
   generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;
   equity0: number; risk_per_trade: number; costs: Record<string, number>; acceptance: Record<string, number>;
   strategies: LabStrategy[]; portfolios: LabPortfolio[];
-  live: { strategies: string[]; symbols: string[]; mode: string };
+  live: { strategies: string[]; symbols: string[]; mode: string; per_strategy?: Record<string, string[]> };
 }
 export interface LabPaperTrade {
   strategy: string; symbol: string; side: string; opened_at: string; closed_at: string | null;
