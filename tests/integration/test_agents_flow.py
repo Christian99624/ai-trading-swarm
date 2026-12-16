@@ -143,3 +143,41 @@ async def test_agents_api_lists_and_guards(agents_svc):
     assert (await client.patch("/api/v1/agents/news", json={"enabled": False})).json()["enabled"] is False
     st = (await client.get("/api/v1/agents/settings")).json()
     assert st["llm"]["configured"] is False and st["venue"] == "binance"
+
+
+async def test_memory_cases_and_cross_venue_data(stack):
+    """Closed agent trades come back as (features, R) for recall; funding and liquidations span venues."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from swarm_core.db.models import DecisionRow, DecisionStepRow, LiquidationRow
+
+    from services.agents.main import AgentsService
+
+    bus, client, exe = stack
+    svc = AgentsService()
+    svc.cfg.venues = ["binance", "bybit"]
+    now = datetime.now(UTC)
+    async with svc.Session() as s:
+        for r, feats in ((D("1.5"), {"strategy": "breakout", "side": "long"}), (None, {"strategy": "x"})):
+            did = uuid.uuid4()
+            s.add(DecisionRow(id=did, venue="binance", symbol="BTCUSDT", timeframe="5m", trigger_type="t",
+                              status="executed", strategy_code="breakout", r_multiple=r,
+                              closed_at=now if r is not None else None))
+            await s.flush()
+            s.add(DecisionStepRow(decision_id=did, agent_code="strategy", step_order=5, stance="info",
+                                  confidence=D(1), rationale="t", latency_ms=1,
+                                  output={"data": {"features": feats}}))
+        for venue, side, usd in (("binance", "sell", "600000"), ("bybit", "sell", "700000")):
+            s.add(LiquidationRow(venue=venue, symbol="BTCUSDT", ts=now, side=side, price=D(1), qty=D(usd)))
+        await s.commit()
+        cases = await svc.memory_cases(s)
+    assert cases == [({"strategy": "breakout", "side": "long"}, 1.5)]  # open trades are not memories yet
+
+    await bus.set_json(S.mark_key("bybit", "BTCUSDT"), {"funding_rate": "0.0009"})
+    await bus.set_json(S.mark_key("binance", "BTCUSDT"), {"funding_rate": "0.0001", "mark_price": "100000"})
+    d = await svc.derivatives("BTCUSDT")
+    assert d["mark_price"] == "100000" and d["funding_by_venue"] == {"binance": 0.0001, "bybit": 0.0009}
+    assert abs(d["funding_avg"] - 0.0005) < 1e-12
+    ctx = await svc.context("BTCUSDT", datetime.now(UTC))
+    assert ctx.liquidations["sell"] == D("1300000") and len(ctx.memory) == 1

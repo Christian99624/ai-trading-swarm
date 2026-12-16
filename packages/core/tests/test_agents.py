@@ -273,6 +273,8 @@ async def test_entry_funding_reversal_short(btc, now):
     assert o.levels.stop_loss > D("111")
     c.derivatives = {"funding_rate": "0.0001"}
     assert (await EntryAgent().run(c)).strategy != "funding_reversal"
+    c.derivatives = {"funding_rate": "0.0008", "funding_avg": 0.0002}  # one venue only: not a crowd extreme
+    assert (await EntryAgent().run(c)).strategy != "funding_reversal"
 
 
 async def test_entry_session_breakout_london(btc, now):

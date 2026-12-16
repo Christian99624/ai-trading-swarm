@@ -19,6 +19,11 @@ FEEDS: dict[str, str] = {
     "coindesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "cointelegraph": "https://cointelegraph.com/rss",
     "decrypt": "https://decrypt.co/feed",
+    "theblock": "https://www.theblock.co/rss.xml",
+    "cryptoslate": "https://cryptoslate.com/feed/",
+    "bitcoinmagazine": "https://bitcoinmagazine.com/feed",
+    "bitcoinist": "https://bitcoinist.com/feed/",
+    "newsbtc": "https://www.newsbtc.com/feed/",
 }
 
 
