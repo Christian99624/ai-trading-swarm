@@ -207,6 +207,12 @@ class DemoFollower:
     # ---- loop ------------------------------------------------------------------------
 
     async def run(self) -> None:
+        if self.cfg.execution_mode != "paper":
+            log.info("follower_off_direct_execution")
+            while True:  # the execution service itself trades the demo account; copying would double every trade
+                await self.bus.set_json(STATUS, {"enabled": False, "ok": True, "direct": True,
+                                                 "error": None, "updated": datetime.now(UTC).isoformat()})
+                await asyncio.sleep(30)
         if not self.cfg.bybit_demo_enabled:
             log.info("bybit_demo_disabled")
             while True:

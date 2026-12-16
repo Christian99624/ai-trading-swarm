@@ -111,5 +111,19 @@ class BybitDemoClient:
             "stopLoss": fmt(stop_loss) if stop_loss is not None else "0",
             "takeProfit": fmt(take_profit) if take_profit is not None else "0"})
 
+    async def order(self, symbol: str, link_id: str) -> dict[str, Any] | None:
+        """Order by orderLinkId: open orders first, then history (filled market orders move there fast)."""
+        for path in ("/v5/order/realtime", "/v5/order/history"):
+            res = await self._call("GET", path, {"category": "linear", "symbol": symbol, "orderLinkId": link_id[:36]})
+            items = res.get("list") or []
+            if items:
+                return items[0]
+        return None
+
+    async def closed_pnl(self, symbol: str, limit: int = 10) -> list[dict[str, Any]]:
+        res = await self._call("GET", "/v5/position/closed-pnl",
+                               {"category": "linear", "symbol": symbol, "limit": limit})
+        return res.get("list") or []
+
     async def close(self) -> None:
         await self.http.aclose()

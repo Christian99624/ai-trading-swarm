@@ -44,7 +44,7 @@ export function Header() {
         <div className="w-7 h-7 rounded bg-accent text-black font-bold flex items-center justify-center">AS</div>
         <div className="leading-tight">
           <div className="font-semibold tracking-wide">AI TRADING SWARM <span className="text-dim">// TERMINAL</span></div>
-          <div className="text-[9px] text-dim tracking-widest">PAPER · REAL MARKET DATA · RISK-GATED</div>
+          <div className="text-[9px] text-dim tracking-widest">{pf?.mode === "demo" ? "BYBIT DEMO ACCOUNT" : "PAPER"} · REAL MARKET DATA · RISK-GATED</div>
         </div>
       </div>
       <span className="px-2 py-0.5 rounded border border-accent text-accent text-[10px] tracking-widest">

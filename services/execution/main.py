@@ -484,7 +484,15 @@ class ExecutionService:
 
 def main() -> None:
     setup_logging("execution")
-    asyncio.run(ExecutionService().run())
+    mode = get_settings().execution_mode
+    if mode == "bybit_demo":
+        from services.execution.exchange import ExchangeExecutionService
+
+        asyncio.run(ExchangeExecutionService().run())
+    elif mode == "paper":
+        asyncio.run(ExecutionService().run())
+    else:
+        raise SystemExit(f"unknown EXECUTION_MODE={mode!r} (paper | bybit_demo)")
 
 
 if __name__ == "__main__":

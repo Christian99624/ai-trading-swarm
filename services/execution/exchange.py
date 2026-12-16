@@ -1,0 +1,415 @@
+"""Execution on the Bybit **demo trading** account (virtual money) — ``EXECUTION_MODE=bybit_demo``.
+
+Same contract as the paper engine (risk-token check, idempotency, kill switch, the same DB rows, order events
+and portfolio state), but the exchange is the source of truth:
+
+* Approved orders are sent to Bybit as market orders (``orderLinkId`` = our ``client_order_id``); the real fill
+  price, quantity and fee come back from Bybit.
+* Stop-loss / take-profit live on the exchange (``/v5/position/trading-stop``) and are re-synced every loop from
+  the open position row, so trailing-stop moves by the Exit agent and manual edits reach Bybit. A restart
+  between entry and stop is covered by the same loop.
+* Backup: if the mark price crosses a stop / take-profit while Bybit still shows the position, the engine closes it.
+* Positions that change on Bybit without our order (exchange SL/TP, liquidation, manual close in the app) are
+  booked as fills from ``/v5/position/closed-pnl``.
+* Balance, equity, unrealized PnL and positions in the portfolio state come from the Bybit wallet, so risk
+  limits and sizing use the demo balance.
+
+Only ``api-demo.bybit.com`` is reachable through ``BybitDemoClient``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from typing import Any
+
+import structlog
+from sqlalchemy import select
+from swarm_core.adapters.bybit.demo import BybitDemoClient, BybitDemoError
+from swarm_core.bus import streams as S
+from swarm_core.db.models import Account, BalanceSnapshotRow, OrderRow, PositionRow, RiskEventRow, SystemState
+from swarm_core.domain.models import OrderRequest, OrderType, Side
+from swarm_core.paper.ledger import Ledger
+from swarm_core.paper.matching import SimFill
+
+from services.execution.main import ExecutionService
+
+log = structlog.get_logger("execution.bybit_demo")
+DEMO_ACCOUNT = "bybit-demo"
+VENUE = "bybit"
+FINAL = {"Filled", "PartiallyFilledCanceled", "Cancelled", "Rejected", "Deactivated"}
+PROTECT_RETRY_S = 60
+BACKUP_CROSS = Decimal("0.001")  # mark must be 0.1% beyond the stop before the backup close fires
+
+
+def _d(v: Any) -> Decimal:
+    return Decimal(str(v)) if v not in (None, "") else Decimal(0)
+
+
+def to_tick(price: Decimal | None, tick: Decimal) -> Decimal | None:
+    if price is None or tick <= 0:
+        return price
+    return (price / tick).to_integral_value(rounding=ROUND_HALF_UP) * tick
+
+
+def to_lot(qty: Decimal, lot: Decimal) -> Decimal:
+    return (qty / lot).to_integral_value(rounding=ROUND_DOWN) * lot if lot > 0 else qty
+
+
+def close_reason_for(long: bool, exit_price: Decimal, sl: Decimal | None, tp: Decimal | None) -> str:
+    """Name an exchange-side close by the protective level it is nearest to (0.3% tolerance)."""
+    tol = Decimal("0.003")
+    if sl is not None and ((long and exit_price <= sl * (1 + tol)) or (not long and exit_price >= sl * (1 - tol))):
+        return "stop_loss"
+    if tp is not None and ((long and exit_price >= tp * (1 - tol)) or (not long and exit_price <= tp * (1 + tol))):
+        return "take_profit"
+    return "exchange"
+
+
+def backup_trigger(long: bool, mark: Decimal, sl: Decimal | None, tp: Decimal | None) -> str | None:
+    lo, hi = 1 - BACKUP_CROSS, 1 + BACKUP_CROSS
+    if sl is not None and ((long and mark <= sl * lo) or (not long and mark >= sl * hi)):
+        return "stop_loss"
+    if tp is not None and ((long and mark >= tp * hi) or (not long and mark <= tp * lo)):
+        return "take_profit"
+    return None
+
+
+class ExchangeExecutionService(ExecutionService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ex = BybitDemoClient(self.cfg.bybit_demo_api_key or "", self.cfg.bybit_demo_api_secret or "")
+        self.wallet: dict[str, Decimal] = {}
+        self.ex_pos: dict[str, dict[str, Any]] = {}
+        self.busy: set[str] = set()  # symbols with an order in flight: the sync loop leaves them alone
+        self.leverage_set: set[str] = set()
+        self.protect_tried: dict[str, tuple[str, float]] = {}
+
+    # ---- bootstrap ------------------------------------------------------------------
+
+    async def bootstrap(self) -> None:
+        self.wallet = await self.ex.wallet()
+        async with self.Session() as s:
+            acc = await s.scalar(select(Account).where(Account.name == DEMO_ACCOUNT))
+            if acc is None:
+                acc = Account(name=DEMO_ACCOUNT, venue=VENUE, mode="demo", starting_balance=self.wallet["equity"])
+                s.add(acc)
+                await s.commit()
+            self.account_id = acc.id
+            state = await s.get(SystemState, f"ledger:{acc.id}")
+        self.ledger = Ledger(starting_balance=acc.starting_balance)
+        if state:
+            self._restore(state.value)
+        else:
+            self.day_start_equity = self.equity_peak = self.week_start_equity = self.wallet["equity"]
+        await self.refresh_exchange()
+        await self.recover_inflight()
+        await self.publish_portfolio()
+        log.info("bootstrap", account=str(self.account_id), equity=str(self.wallet["equity"]),
+                 open_on_exchange=len(self.ex_pos))
+
+    async def refresh_exchange(self) -> None:
+        self.wallet = await self.ex.wallet()
+        out = {}
+        for p in await self.ex.positions():
+            size = _d(p["size"]) * (1 if p["side"] == "Buy" else -1)
+            out[p["symbol"]] = {"qty": size, "avg": _d(p.get("avgPrice")), "mark": _d(p.get("markPrice")),
+                                "upnl": _d(p.get("unrealisedPnl")), "value": _d(p.get("positionValue")),
+                                "sl": _d(p.get("stopLoss")) or None, "tp": _d(p.get("takeProfit")) or None}
+            if out[p["symbol"]]["mark"] > 0:
+                self.marks[f"{VENUE}:{p['symbol']}"] = out[p["symbol"]]["mark"]
+        self.ex_pos = out
+
+    # ---- orders ---------------------------------------------------------------------
+
+    async def execute(self, order: OrderRequest, qty: Decimal, requested: Decimal,
+                      close_reason: str | None = None) -> None:
+        assert self.ledger
+        sym = order.symbol
+        row = OrderRow(
+            id=uuid.uuid4(), client_order_id=order.client_order_id, account_id=self.account_id,
+            venue=order.venue.value, symbol=sym, side=order.side.value, type=order.type.value, qty=qty,
+            requested_qty=requested, price=order.price, stop_loss=order.stop_loss,
+            take_profit=order.take_profit, reduce_only=order.reduce_only, status="new",
+            source=order.source, decision_id=order.decision_id,
+        )
+        inst = await self.instrument(VENUE, sym)
+        reason = None
+        if order.venue.value != VENUE:
+            reason = "this account trades on Bybit only (set AGENT_VENUE=bybit)"
+        elif order.type is not OrderType.MARKET:
+            reason = "only market orders are supported on the Bybit demo account"
+        elif inst is None:
+            reason = "unknown instrument"
+        if reason is None:
+            assert inst
+            if order.reduce_only:
+                held = self.ex_pos.get(sym, {}).get("qty", Decimal(0))
+                if held == 0 or (held > 0) == (order.side is Side.BUY):
+                    reason = "reduce-only order would not reduce a position"
+                qty = min(qty, abs(held))
+            qty = to_lot(qty, inst.lot_size)
+            if reason is None and qty < inst.min_qty:
+                reason = f"qty below Bybit minimum {inst.min_qty}"
+        if reason:
+            await self._reject(row, order, reason)
+            return
+        row.qty = qty
+        async with self.Session() as s:  # persisted before sending: a crash mid-order is recovered at bootstrap
+            s.add(row)
+            await s.commit()
+        self.busy.add(sym)
+        try:
+            if not order.reduce_only and sym not in self.leverage_set:
+                await self.ex.set_leverage(sym, self.cfg.bybit_demo_leverage)
+                self.leverage_set.add(sym)
+            side = "Buy" if order.side is Side.BUY else "Sell"
+            try:
+                await self.ex.market(sym, side, qty, order.reduce_only, order.client_order_id)
+            except BybitDemoError as e:
+                await self._set_status(row.id, "rejected", f"Bybit: {e.msg} ({e.code})")
+                await self._event(order.client_order_id, "rejected", f"Bybit: {e.msg} ({e.code})", order=order)
+                return
+            info = await self._wait_order(sym, order.client_order_id)
+            row = await self._finish(row, order, info, close_reason)
+        finally:
+            self.busy.discard(sym)
+        await self._event(order.client_order_id, row.status, row.reject_reason, order=order, row=row)
+        await self.publish_portfolio()
+
+    async def _finish(self, row: OrderRow, order: OrderRequest, info: dict[str, Any] | None,
+                      close_reason: str | None) -> OrderRow:
+        """Book Bybit's fill report for a persisted order row, then put SL/TP on the exchange."""
+        sym = row.symbol
+        inst = await self.instrument(VENUE, sym)
+        assert inst
+        filled = _d(info.get("cumExecQty")) if info else Decimal(0)
+        fills = []
+        if filled > 0:
+            price = _d(info.get("avgPrice"))
+            book = await self.book(VENUE, sym)
+            slip = Decimal(0)
+            if book and book.bids and book.asks:
+                mid = (book.bids[0].price + book.asks[0].price) / 2
+                slip = ((price - mid) / mid * 10_000 * order.side.sign).quantize(Decimal("0.01"))
+            fills = [SimFill(price=price, qty=filled, fee=_d(info.get("cumExecFee")), liquidity="taker",
+                             slippage_bps=slip, ts=datetime.now(UTC))]
+        async with self.lock:
+            async with self.Session() as s:
+                db_row = await s.get(OrderRow, row.id)
+                await self._apply_fills(s, db_row, order.side, fills, inst, order, close_reason)
+                if filled >= db_row.qty:
+                    db_row.status = "filled"
+                elif filled > 0:
+                    db_row.status, db_row.reject_reason = "partially_filled", "remainder canceled by Bybit"
+                else:
+                    db_row.status = "rejected"
+                    db_row.reject_reason = f"Bybit: {info.get('rejectReason') if info else 'no fill reported'}"
+                await self._save_ledger(s)
+                await s.commit()
+        await self.refresh_exchange()
+        if fills and not order.reduce_only:
+            await self.sync_protection(sym)
+        return db_row
+
+    async def recover_inflight(self) -> None:
+        """Orders persisted but not confirmed before a restart: ask Bybit what happened to them."""
+        async with self.Session() as s:
+            rows = (await s.scalars(select(OrderRow).where(
+                OrderRow.account_id == self.account_id, OrderRow.status == "new"))).all()
+        for row in rows:
+            order = OrderRequest(client_order_id=row.client_order_id, account_id=row.account_id, venue=row.venue,
+                                 symbol=row.symbol, side=Side(row.side), qty=row.qty, stop_loss=row.stop_loss,
+                                 take_profit=row.take_profit, reduce_only=row.reduce_only, source=row.source,
+                                 decision_id=row.decision_id)
+            info = await self.ex.order(row.symbol, row.client_order_id)
+            row = await self._finish(row, order, info, None)
+            log.warning("inflight_recovered", coid=row.client_order_id, status=row.status)
+            await self._event(row.client_order_id, row.status, row.reject_reason, order=order, row=row)
+
+    async def _wait_order(self, sym: str, link_id: str) -> dict[str, Any] | None:
+        info = None
+        for _ in range(20):
+            await asyncio.sleep(0.3)
+            try:
+                info = await self.ex.order(sym, link_id)
+            except BybitDemoError as e:
+                log.warning("order_status_failed", symbol=sym, error=str(e))
+                continue
+            if info and info.get("orderStatus") in FINAL:
+                return info
+        return info
+
+    async def _reject(self, row: OrderRow, order: OrderRequest, reason: str) -> None:
+        row.status, row.reject_reason = "rejected", reason
+        async with self.Session() as s:
+            s.add(row)
+            await s.commit()
+        await self._event(order.client_order_id, "rejected", reason, order=order)
+
+    # ---- exchange-side changes, protection ------------------------------------------
+
+    async def open_row(self, sym: str) -> PositionRow | None:
+        async with self.Session() as s:
+            return await s.scalar(select(PositionRow).where(
+                PositionRow.account_id == self.account_id, PositionRow.venue == VENUE,
+                PositionRow.symbol == sym, PositionRow.closed_at.is_(None)))
+
+    async def sync_protection(self, sym: str) -> None:
+        """Make the Bybit SL/TP equal the open position row's (rounded to the tick)."""
+        prow = await self.open_row(sym)
+        exp = self.ex_pos.get(sym)
+        inst = await self.instrument(VENUE, sym)
+        if prow is None or exp is None or inst is None:
+            return
+        sl, tp = to_tick(prow.stop_loss, inst.tick_size), to_tick(prow.take_profit, inst.tick_size)
+        if (sl or None) == exp["sl"] and (tp or None) == exp["tp"]:
+            return
+        want = f"{sl}|{tp}"
+        now = asyncio.get_running_loop().time()
+        last = self.protect_tried.get(sym)
+        if last and last[0] == want and now - last[1] < PROTECT_RETRY_S:
+            return
+        self.protect_tried[sym] = (want, now)
+        try:
+            await self.ex.trading_stop(sym, sl, tp)
+            exp["sl"], exp["tp"] = sl, tp
+            log.info("protection_set", symbol=sym, stop_loss=str(sl), take_profit=str(tp))
+        except BybitDemoError as e:
+            log.warning("protection_failed", symbol=sym, error=str(e))
+            async with self.Session() as s:
+                s.add(RiskEventRow(kind="protection_failed", details={
+                    "account_id": str(self.account_id), "symbol": sym, "stop_loss": str(sl),
+                    "take_profit": str(tp), "error": e.msg}))
+                await s.commit()
+
+    async def book_external(self, sym: str, ledger_qty: Decimal, ex_qty: Decimal) -> None:
+        """Bybit position differs from ours without an order of ours: book the difference as a fill."""
+        assert self.ledger
+        inst = await self.instrument(VENUE, sym)
+        if inst is None:
+            return
+        diff = ex_qty - ledger_qty
+        side = Side.BUY if diff > 0 else Side.SELL
+        qty = abs(diff)
+        prow = await self.open_row(sym)
+        price = self.marks.get(f"{VENUE}:{sym}") or (prow.avg_entry if prow else Decimal(0))
+        fee = None
+        if abs(ex_qty) < abs(ledger_qty):  # reduced / closed: take the real exit from closed-pnl
+            recs = await self.ex.closed_pnl(sym, limit=5)
+            if prow is not None:
+                opened_ms = prow.opened_at.timestamp() * 1000
+                recs = [r for r in recs if int(r.get("updatedTime") or r.get("createdTime") or 0) >= opened_ms]
+            if recs:
+                price = _d(recs[0].get("avgExitPrice")) or price
+                fee = _d(recs[0].get("cumExitValue")) * inst.fee_taker
+        if fee is None:
+            fee = qty * price * inst.fee_taker
+        long = ledger_qty > 0
+        reason = close_reason_for(long, price, prow.stop_loss if prow else None,
+                                  prow.take_profit if prow else None) if ledger_qty != 0 else "exchange"
+        coid = f"ats-ex-{uuid.uuid4().hex[:20]}"
+        row = OrderRow(id=uuid.uuid4(), client_order_id=coid, account_id=self.account_id, venue=VENUE, symbol=sym,
+                       side=side.value, type="market", qty=qty, requested_qty=qty,
+                       reduce_only=abs(ex_qty) < abs(ledger_qty),
+                       status="filled", source=f"system:{reason}")
+        fill = SimFill(price=price, qty=qty, fee=fee, liquidity="taker", slippage_bps=Decimal(0), ts=datetime.now(UTC))
+        async with self.lock:
+            async with self.Session() as s:
+                s.add(row)
+                await s.flush()
+                await self._apply_fills(s, row, side, [fill], inst, None, reason)
+                await self._save_ledger(s)
+                await s.commit()
+        log.info("external_change_booked", symbol=sym, qty=str(qty), price=str(price), reason=reason)
+        await self._event(coid, "filled", reason, row=row)
+
+    async def reconcile(self) -> None:
+        assert self.ledger
+        for key, pos in list(self.ledger.positions.items()):
+            venue, sym = key.split(":", 1)
+            if venue != VENUE or sym in self.busy:
+                continue
+            ex_qty = self.ex_pos.get(sym, {}).get("qty", Decimal(0))
+            if pos.qty == 0 and ex_qty == 0:
+                continue
+            if ex_qty != pos.qty:
+                if pos.qty == 0:
+                    continue  # a position we never opened (manual trade in the Bybit app): leave it alone
+                await self.book_external(sym, pos.qty, ex_qty if (ex_qty > 0) == (pos.qty > 0) else Decimal(0))
+                continue
+            await self.sync_protection(sym)
+            prow = await self.open_row(sym)
+            mark = self.ex_pos[sym]["mark"]
+            if prow is not None and mark > 0:
+                hit = backup_trigger(pos.qty > 0, mark, prow.stop_loss, prow.take_profit)
+                if hit:
+                    log.warning("backup_close", symbol=sym, reason=hit, mark=str(mark))
+                    await self.close_position(VENUE, sym, hit)
+
+    # ---- portfolio ------------------------------------------------------------------
+
+    async def publish_portfolio(self) -> dict[str, Any]:
+        assert self.ledger
+        now = datetime.now(UTC)
+        equity = self.wallet.get("equity", Decimal(0))
+        if now.date() != self.day:
+            self.day, self.day_start_equity = now.date(), equity
+        iso = now.isocalendar()
+        week = f"{iso.year}-W{iso.week:02d}"
+        if week != self.week:
+            self.week, self.week_start_equity = week, equity
+        self.equity_peak = max(self.equity_peak, equity)
+        positions, gross, net = {}, Decimal(0), Decimal(0)
+        for sym, p in self.ex_pos.items():
+            key = f"{VENUE}:{sym}"
+            val = abs(p["qty"]) * (p["mark"] or p["avg"])
+            gross += val
+            net += val if p["qty"] > 0 else -val
+            positions[key] = {"qty": str(p["qty"]), "avg_entry": str(p["avg"]), "mark": str(p["mark"]),
+                              "unrealized_pnl": str(p["upnl"]),
+                              "realized_pnl": str(self.ledger.position(key).realized_pnl)}
+        realized = sum((p.realized_pnl for p in self.ledger.positions.values()), Decimal(0))
+        state = {
+            "account_id": str(self.account_id), "mode": "demo", "venue": VENUE, "ts": now.isoformat(),
+            "starting_balance": str(self.ledger.starting_balance), "balance": str(self.wallet.get("wallet", 0)),
+            "equity": str(equity), "available": str(self.wallet.get("available", 0)),
+            "unrealized_pnl": str(self.wallet.get("upnl", 0)), "realized_pnl": str(realized),
+            "fees": str(self.ledger.total_fees), "gross_exposure": str(gross), "open_positions": len(positions),
+            "positions": positions, "day_start_equity": str(self.day_start_equity),
+            "equity_peak": str(self.equity_peak), "consecutive_losses": self.consecutive_losses,
+            "week_start_equity": str(self.week_start_equity), "net_exposure": str(net),
+            "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
+        }
+        await self.bus.set_json(S.portfolio_key(str(self.account_id)), state)
+        await self.bus.r.set(S.DEFAULT_ACCOUNT, str(self.account_id))
+        await self.bus.publish(S.PORTFOLIO, state, kind="portfolio", maxlen=5000)
+        return state
+
+    async def portfolio_loop(self) -> None:
+        n = 0
+        while True:
+            await asyncio.sleep(2)
+            try:
+                await self.refresh_exchange()
+                await self.reconcile()
+                st = await self.publish_portfolio()
+                n += 1
+                if n % 30 == 0:
+                    async with self.Session() as s:
+                        s.add(BalanceSnapshotRow(
+                            account_id=self.account_id, ts=datetime.now(UTC), balance=Decimal(st["balance"]),
+                            equity=Decimal(st["equity"]), unrealized_pnl=Decimal(st["unrealized_pnl"]),
+                            realized_pnl_total=Decimal(st["realized_pnl"]), fees_total=Decimal(st["fees"]),
+                            gross_exposure=Decimal(st["gross_exposure"])))
+                        await self._save_ledger(s)
+                        await s.commit()
+            except Exception as e:
+                log.error("exchange_loop_failed", error=str(e))
+                await asyncio.sleep(5)
+
+    async def run(self) -> None:
+        await self.bootstrap()
+        await asyncio.gather(self.consume_orders(), self.portfolio_loop())

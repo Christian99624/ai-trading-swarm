@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     live_trading_enabled: bool = False
     risk_token_secret: str = "change-me-in-.env"
 
+    # paper: simulated fills on the paper ledger | bybit_demo: orders go to the Bybit demo account (virtual money)
+    execution_mode: str = "paper"
+
     # Bybit DEMO trading account (virtual money, api-demo.bybit.com only): follows the paper account.
     bybit_demo_enabled: bool = False
     bybit_demo_api_key: str | None = None
