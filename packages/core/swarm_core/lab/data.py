@@ -21,12 +21,15 @@ MIRRORS = (
 )
 COLUMNS = ["open_time", "open", "high", "low", "close", "volume", "close_time", "quote_volume", "count",
            "taker_buy_volume", "taker_buy_quote_volume", "ignore"]
-RULES = {"5m": "5min", "15m": "15min", "30m": "30min", "1h": "1h", "3h": "3h", "4h": "4h", "6h": "6h",
+RULES = {"3m": "3min", "5m": "5min", "15m": "15min", "30m": "30min", "1h": "1h", "3h": "3h", "4h": "4h", "6h": "6h",
          "1d": "1D"}
 
 
 def default_dir() -> Path:
     return Path(os.environ.get("LAB_DATA_DIR", "data/lab"))
+
+
+RAW_TFS = ("3m", "5m")  # timeframes loaded from their own archives; the rest is resampled from 5m
 
 
 def months(start: str, end: str) -> list[str]:
@@ -79,10 +82,10 @@ def load(symbol: str, tf: str = "5m", root: Path | None = None) -> pd.DataFrame:
     cache = root / f"{symbol}-{tf}.pkl"
     if cache.exists():
         return pd.read_pickle(cache)
-    if tf != "5m":
+    if tf not in RAW_TFS:
         df = resample(load(symbol, "5m", root), tf)
     else:
-        files = sorted((root / "raw").glob(f"{symbol}-5m-*.zip"))
+        files = sorted((root / "raw").glob(f"{symbol}-{tf}-*.zip"))
         if not files:
             raise FileNotFoundError(f"no archives for {symbol} in {root / 'raw'}; run `python -m swarm_core.lab "
                                     "download` first")

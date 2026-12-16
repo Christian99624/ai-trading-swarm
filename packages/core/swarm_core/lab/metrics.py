@@ -45,7 +45,7 @@ def size_trades(trades: list[TradeRec], sizing: str, equity0: float = 10_000.0, 
     for seq, t in enumerate(sorted(trades, key=lambda t: (t.entry_time, t.symbol))):
         while open_heap and open_heap[0][0] <= t.entry_time:
             eq += heapq.heappop(open_heap)[2]
-        if eq <= 0:
+        if eq <= equity0 * 1e-6:  # account blown
             break
         if max_open and len(open_heap) >= max_open:
             continue

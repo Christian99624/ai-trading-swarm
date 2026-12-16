@@ -4,7 +4,10 @@ import { useEffect } from "react";
 import { BottomTabs } from "@/components/BottomTabs";
 import { ChartGrid } from "@/components/ChartGrid";
 import { Header } from "@/components/Header";
-import { OrderTicket } from "@/components/OrderTicket";
+import { AnalysisPage } from "@/components/AnalysisPage";
+import { LabPanel } from "@/components/Lab";
+import { TestPage } from "@/components/TestPage";
+import { TopNav, useViews } from "@/components/TopNav";
 import { AgentsPanel, DecisionTrace, ProposalsPanel } from "@/components/Agents";
 import { EventLog, OrderBookPanel } from "@/components/Panels";
 import { api } from "@/lib/api";
@@ -15,6 +18,7 @@ export default function Terminal() {
   const { setPortfolio, refresh, refreshStatus, refreshAgents, onAgentAction, onOrderEvent, pushLog, setWs } =
     useStore.getState();
   const error = useStore((s) => s.error);
+  const nav = useViews();
 
   useEffect(() => {
     api.portfolio().then(setPortfolio).catch(() => {});
@@ -41,17 +45,24 @@ export default function Terminal() {
     <div className="h-screen flex flex-col">
       <Header />
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
-      <main className="flex-1 min-h-0 grid grid-cols-[1fr_300px] grid-rows-[1fr_220px] gap-1 p-1">
-        <ChartGrid />
-        <aside className="row-span-2 flex flex-col gap-1 min-h-0 overflow-auto">
-          <ProposalsPanel />
-          <OrderTicket />
-          <OrderBookPanel />
-          <AgentsPanel />
-          <EventLog />
-        </aside>
-        <BottomTabs />
-      </main>
+      <TopNav {...nav} />
+      {nav.view === "terminal" && (
+        <main className="flex-1 min-h-0 grid grid-cols-[1fr_300px] grid-rows-[1fr_220px] gap-1 p-1">
+          <ChartGrid />
+          <aside className="row-span-2 flex flex-col gap-1 min-h-0 overflow-auto">
+            <ProposalsPanel />
+            <OrderBookPanel />
+            <AgentsPanel />
+            <EventLog />
+          </aside>
+          <BottomTabs />
+        </main>
+      )}
+      {nav.view === "analysis" && <div className="flex-1 min-h-0 overflow-auto"><AnalysisPage /></div>}
+      {nav.view === "lab" && <div className="flex-1 min-h-0 overflow-auto"><LabPanel /></div>}
+      {nav.view.startsWith("test:") && (
+        <div className="flex-1 min-h-0 overflow-auto"><TestPage tf={nav.view.slice(5)} /></div>
+      )}
       <DecisionTrace />
     </div>
   );

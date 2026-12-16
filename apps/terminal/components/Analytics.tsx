@@ -39,7 +39,7 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-export function AnalyticsPanel() {
+export function AnalyticsPanel({ children }: { children?: React.ReactNode } = {}) {
   const [days, setDays] = useState<number>(30);
   const [source, setSource] = useState<Source>("all");
   const [sum, setSum] = useState<AnalyticsSummary | null>(null);
@@ -109,6 +109,8 @@ export function AnalyticsPanel() {
           <Hours rows={hours} />
         </div>
       </div>
+
+      {children}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         <div><Title>По стратегиям</Title><GroupTable rows={strat} names={STRATEGY_NAMES} /></div>
@@ -213,8 +215,11 @@ function Funnel({ sum }: { sum: AnalyticsSummary | null }) {
   const total = entries.reduce((a, [, v]) => a + v, 0);
   const vetoes = Object.entries(sum.vetoes).sort((a, b) => b[1] - a[1]);
   if (!total) return <div className="text-dim">решений за период нет</div>;
+  const traded = (sum.decisions.executed ?? 0) + (sum.decisions.open ?? 0) + (sum.decisions.closed ?? 0);
+  const vetoTotal = vetoes.reduce((a, [, v]) => a + v, 0);
   return (
     <div className="space-y-1">
+      <Hourglass total={total} traded={traded} vetoes={vetoTotal} rejected={sum.decisions.rejected ?? 0} />
       {entries.map(([k, v]) => (
         <div key={k} className="grid grid-cols-[110px_1fr_48px] items-center gap-2" title={`${STATUS_NAMES[k] ?? k}: ${v} из ${total}`}>
           <span className="text-dim">{STATUS_NAMES[k] ?? k}</span>
@@ -228,6 +233,34 @@ function Funnel({ sum }: { sum: AnalyticsSummary | null }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Decision funnel drawn as an hourglass: every decision enters at the top, the trades leave at the bottom. */
+function Hourglass({ total, traded, vetoes, rejected }: { total: number; traded: number; vetoes: number; rejected: number }) {
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const outShare = Math.max(0.12, Math.min(1, traded / Math.max(1, total)) ** 0.35);
+  const lines = Array.from({ length: 220 }, () => {
+    const y = 12 + rnd() * 196;
+    const top = y < 110;
+    const t = Math.abs(y - 110) / 98;
+    const spread = (16 + t * 210) * (top ? 1 : outShare);
+    return { x: 260 + (rnd() - 0.5) * 2 * spread, y, o: 0.05 + rnd() * 0.14 };
+  });
+  return (
+    <svg viewBox="0 0 520 220" className="w-full h-auto max-h-64" role="img" aria-label="воронка решений">
+      {lines.map((l, i) => (
+        <line key={i} x1={260 + (l.x - 260) * 0.12} y1={110} x2={l.x} y2={l.y} stroke="#ffd9b8" strokeOpacity={l.o} />
+      ))}
+      <ellipse cx={260} cy={12} rx={230} ry={9} fill="none" stroke="#ff7a1a" strokeOpacity={0.45} />
+      <ellipse cx={260} cy={208} rx={230 * outShare} ry={9} fill="none" stroke="#ff7a1a" strokeOpacity={0.45} />
+      <circle cx={260} cy={110} r={5} fill="#fff" />
+      <text x={6} y={34} fill="#9a9aa3" fontSize={11}>IN · {total} решений</text>
+      <text x={6} y={200} fill="#9a9aa3" fontSize={11}>OUT · {traded} сделок</text>
+      <text x={292} y={106} fill="#ff7a1a" fontSize={11}>RISK ENGINE · {rejected} отказов</text>
+      <text x={292} y={121} fill="#7c7c86" fontSize={10}>вето агентов {vetoes}</text>
+    </svg>
   );
 }
 

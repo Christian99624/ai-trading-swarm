@@ -2,14 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
-import { AnalyticsPanel } from "@/components/Analytics";
-import { LabPanel } from "@/components/Lab";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { Position, RiskOverview } from "@/lib/types";
 
-const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Аналитика", "Лаборатория", "Новости", "Риск"] as const;
+const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск"] as const;
 
 export function BottomTabs() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
@@ -34,8 +32,6 @@ export function BottomTabs() {
         {tab === "История сделок" && <TradesTable rows={trades} />}
         {tab === "Решения AI" && <DecisionLog />}
         {tab === "Стратегии" && <StrategiesTable />}
-        {tab === "Аналитика" && <AnalyticsPanel />}
-        {tab === "Лаборатория" && <LabPanel />}
         {tab === "Новости" && <NewsTable />}
         {tab === "Риск" && <LimitsForm />}
       </div>

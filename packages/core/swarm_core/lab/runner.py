@@ -27,6 +27,12 @@ OOS_START = pd.Timestamp("2024-01-01", tz="UTC")
 END = pd.Timestamp("2026-12-01", tz="UTC")
 EQUITY0 = 10_000.0
 RESULTS_PATH = Path(__file__).with_name("results.json")  # shipped with the package, served by the gateway
+TEST_TFS = ("3m", "5m", "15m", "30m", "1h", "4h")  # "Тест <tf>" tabs: every strategy re-run on one timeframe
+
+
+def results_path(tf: str | None = None) -> Path:
+    """Native timeframes -> results.json; a timeframe test -> results-<tf>.json next to it."""
+    return RESULTS_PATH if not tf else RESULTS_PATH.with_name(f"results-{tf}.json")
 
 
 @dataclass
@@ -36,11 +42,12 @@ class Run:
     gross_trades: list[TradeRec] = field(default_factory=list)
 
 
-def run_strategy(strat: LabStrategy, frames: dict[str, pd.DataFrame], costs: Costs | None = None) -> Run:
+def run_strategy(strat: LabStrategy, frames: dict[str, pd.DataFrame], costs: Costs | None = None,
+                 base_tf: str = "5m") -> Run:
     costs = costs or Costs()
     run = Run(strat)
     for sym, base in frames.items():
-        data = Data(base)
+        data = Data(base, base_tf)
         plan = strat.plan(data)
         df = strat.frame(data)
         run.trades += simulate(df, plan, strat.exits, strat.timeframe, sym, costs, start=START)
@@ -159,9 +166,11 @@ def _clean(x: Any) -> Any:
 
 
 def backtest(only: list[str] | None = None, symbols: list[str] | None = None, out: Path | None = None,
-             root: Path | None = None) -> dict[str, Any]:
+             root: Path | None = None, tf: str | None = None) -> dict[str, Any]:
+    """`tf`: run every strategy on this timeframe instead of its own (indicators keep their periods)."""
     symbols = symbols or SYMBOLS
-    frames = {s: D.load(s, "5m", root) for s in symbols}
+    base_tf = "3m" if tf == "3m" else "5m"
+    frames = {s: D.load(s, base_tf, root) for s in symbols}
     frames = {s: f[(f.index >= START - pd.Timedelta(days=400)) & (f.index < END)] for s, f in frames.items()}
     results = []
     runs: dict[str, Run] = {}
@@ -169,10 +178,14 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
         if only and cls.code not in only:
             continue
         t0 = time.perf_counter()
-        run = run_strategy(cls(), frames)
+        strat = cls()
+        if tf:
+            strat.timeframe = tf
+        run = run_strategy(strat, frames, base_tf=base_tf)
         runs[cls.code] = run
         r = summarize(run, symbols)
         r["runtime_s"] = round(time.perf_counter() - t0, 1)
+        r["native_timeframe"] = cls.timeframe
         results.append(r)
         o = r["out_of_sample"]
         print(f"{cls.code:24} {r['verdict']:6} OOS n={o['trades']:5} PF={o['profit_factor'] or 0:5.2f} "
@@ -181,7 +194,8 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
     portfolios = [] if only else build_portfolios(runs, results, symbols)
     doc = _clean({
         "generated_at": pd.Timestamp.now(tz="UTC").isoformat(),
-        "symbols": symbols, "venue": "Binance USD-M futures (data.binance.vision, 5m klines)",
+        "timeframe": tf, "symbols": symbols,
+        "venue": f"Binance USD-M futures (data.binance.vision, {base_tf} klines)",
         "start": START.isoformat(), "oos_start": OOS_START.isoformat(), "end": END.isoformat(),
         "equity0": EQUITY0, "risk_per_trade": 0.01,
         "costs": Costs().__dict__,

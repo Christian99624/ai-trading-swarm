@@ -43,7 +43,6 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const instruments = useStore((s) => s.instruments);
   const positions = useStore((s) => s.positions);
   const trades = useStore((s) => s.trades);
-  const select = useStore((s) => s.select);
 
   const symbols = useMemo(
     () => [...new Set(instruments.filter((i) => i.venue === cfg.venue).map((i) => i.symbol))],
@@ -186,10 +185,6 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
         </div>
         <span className="ml-auto tabular-nums">{last ? fmtPrice(last.close) : "—"}</span>
         {change !== null && <span className={`tabular-nums ${pnlClass(change)}`}>{signed(change)}%</span>}
-        <button className="btn bg-down/80 text-white !py-0.5 !px-2"
-          onClick={() => select({ venue: cfg.venue, symbol: cfg.symbol, side: "sell", price: last?.close })}>SELL</button>
-        <button className="btn bg-up/80 text-black !py-0.5 !px-2"
-          onClick={() => select({ venue: cfg.venue, symbol: cfg.symbol, side: "buy", price: last?.close })}>BUY</button>
       </div>
       <div className="relative flex-1 min-h-0">
         <div ref={box} className="absolute inset-0" />

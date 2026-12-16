@@ -274,3 +274,17 @@ def test_lab_symbols_per_strategy():
     s = Settings(lab_symbols=["BTCUSDT", "ETHUSDT"], lab_strategy_symbols={"js_turtle": ["BTCUSDT", "XRPUSDT"]})
     assert s.lab_symbols_for("js_turtle") == ["BTCUSDT"]
     assert s.lab_symbols_for("js_dual_thrust") == ["BTCUSDT", "ETHUSDT"]
+
+
+def test_timeframe_test_reruns_a_strategy_on_another_timeframe(base, tmp_path, monkeypatch):
+    from swarm_core.lab import runner
+
+    monkeypatch.setattr(runner.D, "load", lambda sym, tf, root=None: base)
+    monkeypatch.setattr(runner, "START", base.index[0] + pd.Timedelta(days=60))
+    monkeypatch.setattr(runner, "OOS_START", base.index[0] + pd.Timedelta(days=160))
+    monkeypatch.setattr(runner, "END", base.index[-1])
+    out = tmp_path / "r.json"
+    doc = runner.backtest(["js_sma_cross"], ["BTCUSDT"], out, tf="1h")
+    s = doc["strategies"][0]
+    assert doc["timeframe"] == "1h" and s["timeframe"] == "1h" and s["native_timeframe"] == "3h"
+    assert runner.results_path("15m").name == "results-15m.json" and runner.results_path().name == "results.json"

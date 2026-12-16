@@ -43,7 +43,7 @@ function sourceOf(s: LabStrategy) {
   return "noah";
 }
 
-export function LabPanel() {
+export function LabPanel({ tf }: { tf?: string } = {}) {
   const [doc, setDoc] = useState<LabResults | null>(null);
   const [paper, setPaper] = useState<LabPaperTrade[]>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -53,9 +53,10 @@ export function LabPanel() {
   const [sel, setSel] = useState<string | null>(null);
 
   useEffect(() => {
-    api.labResults().then((d) => { setDoc(d); setErr(null); }).catch((e) => setErr((e as Error).message));
-    api.labPaper().then(setPaper).catch(() => setPaper([]));
-  }, []);
+    setDoc(null);
+    api.labResults(tf).then((d) => { setDoc(d); setErr(null); }).catch((e) => setErr((e as Error).message));
+    if (!tf) api.labPaper().then(setPaper).catch(() => setPaper([]));
+  }, [tf]);
 
   const rows = useMemo(() => {
     if (!doc) return [];
@@ -112,7 +113,8 @@ export function LabPanel() {
                 className={`cursor-pointer ${sel === s.code ? "bg-panel2" : ""}`}>
                 <td>{s.name} <span className="text-dim">{s.code}</span></td>
                 <td className="text-dim">{sourceOf(s) === "variant" ? `улучш. ${s.variant_of}` : srcName(s.source)}</td>
-                <td className="text-dim">{s.timeframe}</td>
+                <td className="text-dim">{s.timeframe}{tf && s.native_timeframe && s.native_timeframe !== tf
+                  ? <span title="родной таймфрейм стратегии"> ({s.native_timeframe})</span> : null}</td>
                 <td className={verdictCls(s.verdict)} title={s.verdict_reasons.join("; ")}>{s.verdict}</td>
                 <td className="tabular-nums">{ratio(s.in_sample.profit_factor)}</td>
                 <td className={`tabular-nums ${pnlClass(s.in_sample.return_pct)}`}>{pct(s.in_sample.return_pct)}</td>
@@ -155,7 +157,7 @@ export function LabPanel() {
         </table>
       </div>
 
-      <div>
+      {!tf && <div>
         <Title>Paper-сделки стратегий лаборатории</Title>
         {paper.length === 0 ? <div className="text-dim">закрытых paper-сделок пока нет</div> : (
           <table className="grid-table">
@@ -175,7 +177,7 @@ export function LabPanel() {
             </tbody>
           </table>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

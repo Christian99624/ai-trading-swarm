@@ -159,7 +159,7 @@ export interface LabTrade {
 export interface LabStrategy {
   code: string; name: string; source: string; license: string; timeframe: string; market: string; sides: string;
   sizing: string; summary: string; original: Record<string, string>; deviations: string[];
-  variant_of: string | null; improvement: string; verdict: "PASS" | "WATCH" | "REJECT"; verdict_reasons: string[];
+  variant_of: string | null; improvement: string; verdict: "PASS" | "WATCH" | "REJECT"; verdict_reasons: string[]; native_timeframe?: string;
   in_sample: LabStats; out_of_sample: LabStats; in_sample_before_costs: LabStats; out_of_sample_before_costs: LabStats;
   per_symbol: Record<string, { in_sample: LabStats; out_of_sample: LabStats }>;
   by_year: Record<string, LabStats>; equity: [string, number][]; recent_trades: LabTrade[];
@@ -171,10 +171,16 @@ export interface LabPortfolio {
 export interface LabResults {
   generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;
   equity0: number; risk_per_trade: number; costs: Record<string, number>; acceptance: Record<string, number>;
-  strategies: LabStrategy[]; portfolios: LabPortfolio[];
+  strategies: LabStrategy[]; portfolios: LabPortfolio[]; timeframe?: string | null;
   live: { strategies: string[]; symbols: string[]; mode: string; per_strategy?: Record<string, string[]> };
 }
 export interface LabPaperTrade {
   strategy: string; symbol: string; side: string; opened_at: string; closed_at: string | null;
   net_pnl: number; fees: number; close_reason: string | null;
 }
+
+export interface LabCell { pf: number | null; sharpe: number | null; trades: number; return_pct: number;
+  max_drawdown: number; verdict: "PASS" | "WATCH" | "REJECT" }
+export interface LabMatrix { timeframes: string[];
+  rows: { code: string; name: string; native: string | null; cells: Record<string, LabCell> }[] }
+export interface LabTimeframe { tf: string; ready: boolean; generated_at: string | null }

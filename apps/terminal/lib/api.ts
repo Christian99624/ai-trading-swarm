@@ -1,5 +1,5 @@
 import type {
-  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabPaperTrade, LabResults,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabMatrix, LabPaperTrade, LabResults, LabTimeframe,
   AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
@@ -53,7 +53,9 @@ export const api = {
   analyticsGroup: (kind: "by-strategy" | "by-instrument" | "by-exit" | "by-side", days: number, source: string) =>
     req<GroupStat[]>(`/analytics/${kind}?days=${days}&source=${source}`),
   analyticsHours: (days: number, source: string) => req<HourStat[]>(`/analytics/by-hour?days=${days}&source=${source}`),
-  labResults: () => req<LabResults>("/lab/results"),
+  labResults: (tf?: string) => req<LabResults>(`/lab/results${tf ? `?tf=${tf}` : ""}`),
+  labMatrix: () => req<LabMatrix>("/lab/matrix"),
+  labTimeframes: () => req<LabTimeframe[]>("/lab/timeframes"),
   labPaper: () => req<LabPaperTrade[]>("/lab/paper"),
   analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   limits: () => req<Record<string, string>>("/risk/limits"),
