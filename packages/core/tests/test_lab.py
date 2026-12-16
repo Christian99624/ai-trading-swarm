@@ -220,6 +220,26 @@ def test_live_evaluate_matches_backtest_signal(base):
     assert later.bar_time == sig.bar_time
 
 
+def test_live_trend_variant_matches_backtest_with_default_history(base):
+    """js_turtle_trend live on LAB_HISTORY_DAYS of 1h bars gives the same signals as the full backtest."""
+    from swarm_core.config.settings import Settings
+    days = Settings().lab_history_days
+    s = REGISTRY["js_turtle_trend"]()
+    h1 = base.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum",
+                                   "buy_volume": "sum"})
+    full = s.plan(Data(h1, "1h"))
+    df = s.frame(Data(h1, "1h"))
+    start = df.index[0] + pd.Timedelta(days=days)
+    orders = [o for o in full.orders if df.index[o.i] > start][:5]
+    assert orders, "synthetic data should produce trend signals"
+    for od in orders:
+        now = df.index[od.i] + pd.Timedelta(days=1)
+        window = h1[h1.index >= now - pd.Timedelta(days=days)]
+        sig = live.evaluate(s, window, "1h", now, equity=10_000)
+        assert sig.signal.value == ("LONG" if od.side > 0 else "SHORT")
+        assert sig.stop_loss == pytest.approx(od.sl, rel=1e-3)  # ATR warm-up differs slightly
+
+
 def _ctx(lab: dict, bars: list[Bar]) -> AgentContext:
     inst = Instrument(venue="binance", symbol="BTCUSDT", base="BTC", quote="USDT", tick_size=Decimal("0.1"),
                       lot_size=Decimal("0.001"), min_qty=Decimal("0.001"), min_notional=Decimal("5"),
