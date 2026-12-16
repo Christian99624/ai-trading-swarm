@@ -11,3 +11,4 @@ apps/terminal/out/
 *.log
 *.tsbuildinfo
 data/lab/
+dump.rdb
