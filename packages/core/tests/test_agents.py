@@ -297,3 +297,40 @@ async def test_entry_vwap_reversion_long(btc, now):
     o = await EntryAgent().run(c)
     assert o.stance is Stance.LONG and o.strategy == "vwap_reversion"
     assert o.levels.take_profit > o.levels.entry
+
+
+# ---- news feed poller ---------------------------------------------------------------
+
+POLL_RSS = (b'<rss><channel><item><title>BTC ETF inflows</title><link>https://x/1</link>'
+       b'<pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate></item></channel></rss>')
+
+
+async def test_feed_poller_backs_off_on_429_and_keeps_headlines():
+    import httpx
+    from swarm_core.news.feeds import BACKOFF_START_S, FeedPoller
+
+    calls = {"n": 0}
+    mode = {"status": 200}
+
+    def handler(req):
+        calls["n"] += 1
+        if mode["status"] == 429:
+            return httpx.Response(429, headers={"Retry-After": "1200"})
+        return httpx.Response(200, content=POLL_RSS, headers={"ETag": "v1"})
+
+    now = {"t": 1000.0}
+    p = FeedPoller({"coindesk": "https://feed/rss"}, clock=lambda: now["t"])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        items, failed = await p.poll(c)
+        assert len(items) == 1 and not failed
+        mode["status"] = 429
+        items, failed = await p.poll(c)
+        assert failed == ["coindesk"] and len(items) == 1  # cached headline survives the throttle
+        n = calls["n"]
+        now["t"] += BACKOFF_START_S  # still inside Retry-After (1200 s): no request goes out
+        items, failed = await p.poll(c)
+        assert calls["n"] == n and failed == ["coindesk"] and len(items) == 1
+        mode["status"] = 200
+        now["t"] += 1200
+        items, failed = await p.poll(c)
+        assert calls["n"] == n + 1 and not failed and p.state["coindesk"].backoff_s == 0

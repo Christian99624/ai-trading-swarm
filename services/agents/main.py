@@ -48,7 +48,7 @@ from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import Instrument, OrderBook, OrderRequest, OrderType, Side
 from swarm_core.indicators.ta import Bar
 from swarm_core.log import setup_logging
-from swarm_core.news.feeds import fetch_all
+from swarm_core.news.feeds import FeedPoller
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("agents")
@@ -492,9 +492,10 @@ class AgentsService:
                 log.error("housekeeping_failed", error=str(e))
 
     async def news_loop(self) -> None:
+        poller = FeedPoller()
         async with httpx.AsyncClient() as client:
             while True:
-                items, failed = await fetch_all(client)
+                items, failed = await poller.poll(client)
                 if items:
                     self.news = items[:200]
                 await self.bus.set_json(S.NEWS_LATEST, {
