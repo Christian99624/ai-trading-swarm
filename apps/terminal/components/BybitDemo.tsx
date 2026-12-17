@@ -22,7 +22,7 @@ export function BybitDemoBadge() {
   const dot = st.ok && !st.error ? "bg-up live-dot" : st.ok ? "bg-warn" : "bg-down";
   return (
     <div className="relative">
-      <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 px-2 py-0.5 rounded border border-line text-[10px]"
+      <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 px-2 py-0.5 rounded border border-line text-[10px] max-md:w-full max-md:py-1"
         title="Демо-счёт Bybit повторяет сделки paper-счёта">
         <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />
         <span className="tracking-widest text-dim">BYBIT DEMO</span>
@@ -30,7 +30,7 @@ export function BybitDemoBadge() {
         {st.unrealized_pnl && <span className={`tabular-nums ${pnlClass(st.unrealized_pnl)}`}>{signed(st.unrealized_pnl)}</span>}
       </button>
       {open && (
-        <div className="absolute right-0 top-8 z-30 panel p-2 w-[420px] space-y-2 shadow-xl text-[11px]">
+        <div className="absolute right-0 top-8 z-30 panel p-2 w-[420px] space-y-2 shadow-xl text-[11px] max-md:left-0 max-md:right-auto max-md:w-full max-md:overflow-x-auto">
           <div className="flex justify-between text-dim">
             <span>Доступно: {st.available ? num(st.available) : "—"} USDT</span>
             <span>Масштаб к paper: ×{st.ratio ?? "—"}</span>

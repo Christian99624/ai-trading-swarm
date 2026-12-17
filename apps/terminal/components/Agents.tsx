@@ -217,7 +217,7 @@ export function DecisionTrace() {
   if (!id) return null;
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
-      <div className="panel w-[880px] max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+      <div className="panel w-[880px] max-w-[calc(100vw-12px)] max-h-[85vh] flex flex-col max-md:max-h-[92dvh]" onClick={(e) => e.stopPropagation()}>
         <div className="panel-title">
           Трейс решения {d && `· ${d.symbol} · ${new Date(d.ts).toLocaleString("en-GB")}`}
           <button className="ml-auto text-dim hover:text-text normal-case" onClick={() => setOpen(null)}>✕</button>
@@ -234,7 +234,7 @@ export function DecisionTrace() {
             </div>
             <div className="text-text">{d.summary}</div>
             {d.proposal && (
-              <div className="grid grid-cols-5 gap-2 tabular-nums bg-panel2 p-2 rounded">
+              <div className="grid grid-cols-5 gap-2 tabular-nums bg-panel2 p-2 rounded max-md:grid-cols-2">
                 <span>{d.proposal.side === "buy" ? "LONG" : "SHORT"} {num(d.proposal.qty, 4)}</span>
                 <span>вход {fmtPrice(d.proposal.entry)}</span>
                 <span className="text-down">SL {fmtPrice(d.proposal.stop_loss)}</span>

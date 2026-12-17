@@ -51,7 +51,7 @@ export function EventLog() {
   const log = useStore((s) => s.log);
   const tone = { up: "text-up", down: "text-down", warn: "text-warn", dim: "text-dim" } as const;
   return (
-    <div className="panel flex flex-col min-h-0 flex-1">
+    <div className="panel flex flex-col min-h-0 flex-1 max-md:flex-none max-md:h-80">
       <div className="panel-title">Журнал событий</div>
       <div className="overflow-auto flex-1 min-h-0 py-1">
         {log.length === 0 && <div className="px-2 text-dim text-[11px]">событий пока нет</div>}

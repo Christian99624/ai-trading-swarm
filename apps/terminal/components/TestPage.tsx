@@ -35,7 +35,7 @@ export function TestPage({ tf }: { tf: string }) {
 
   return (
     <div className="p-1.5 space-y-1.5 text-[11px]">
-      <div className="grid grid-cols-6 gap-1.5">
+      <div className="grid grid-cols-6 gap-1.5 max-md:grid-cols-3">
         <Kpi label="Таймфрейм" value={tf} cls="text-accent" sub="все стратегии пересчитаны на нём" />
         <Kpi label="Монеты" value={doc ? String(doc.symbols.length) : "—"}
           sub={doc?.symbols.map((s) => s.replace("USDT", "")).join(" ") ?? ""} />
@@ -53,7 +53,7 @@ export function TestPage({ tf }: { tf: string }) {
       ) : (
         <>
           <div className="panel p-2">
-            <div className="text-dim text-[10px] uppercase tracking-wider mb-1 flex gap-3">
+            <div className="text-dim text-[10px] uppercase tracking-wider mb-1 flex gap-3 max-md:flex-col max-md:gap-1">
               <span><span className="text-accent">◆</span> Profit factor OOS · стратегия × таймфрейм</span>
               <span className="normal-case tracking-normal">сортировка по Sharpe на {tf}; серым — меньше 30 сделок;
                 рамка — родной таймфрейм; лучший таймфрейм, выбранный по этой карте, — тоже подгонка</span>

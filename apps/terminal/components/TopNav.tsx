@@ -36,27 +36,29 @@ export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof 
   const closed = TEST_TFS.filter((t) => !tests.includes(t));
   const Tab = ({ v, children }: { v: View; children: React.ReactNode }) => (
     <button onClick={() => setView(v)} data-active={view === v}
-      className="topnav-tab">{children}</button>
+      className="topnav-tab shrink-0">{children}</button>
   );
   return (
-    <nav className="flex items-stretch h-8 border-b border-line bg-[#0d0d0f] text-[11px] px-1">
-      <Tab v="terminal">Терминал</Tab>
-      <Tab v="analysis">Анализ</Tab>
-      <Tab v="lab">Лаборатория</Tab>
-      <span className="w-px bg-line my-2 mx-1" />
-      {tests.map((tf) => (
-        <span key={tf} className="flex items-stretch">
-          <Tab v={`test:${tf}`}><span className="text-accent mr-1">◷</span>Тест {tf}</Tab>
-          <button title="закрыть вкладку" onClick={() => close(tf)}
-            className="px-1 -ml-2 text-[#4a4a52] hover:text-text">×</button>
-        </span>
-      ))}
-      <div className="relative flex items-stretch">
-        <button className="px-3 text-accent disabled:text-dim" disabled={!closed.length} onClick={() => setMenu((m) => !m)}>
+    <nav className="flex items-stretch h-8 border-b border-line bg-[#0d0d0f] text-[11px] px-1 max-md:h-10 max-md:text-[12px] max-md:px-0">
+      <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
+        <Tab v="terminal">Терминал</Tab>
+        <Tab v="analysis">Анализ</Tab>
+        <Tab v="lab">Лаборатория</Tab>
+        <span className="w-px bg-line my-2 mx-1 shrink-0" />
+        {tests.map((tf) => (
+          <span key={tf} className="flex items-stretch shrink-0">
+            <Tab v={`test:${tf}`}><span className="text-accent mr-1">◷</span>Тест {tf}</Tab>
+            <button title="закрыть вкладку" onClick={() => close(tf)}
+              className="px-1 -ml-2 text-[#4a4a52] hover:text-text max-md:px-2 max-md:-ml-1">×</button>
+          </span>
+        ))}
+      </div>
+      <div className="relative flex items-stretch shrink-0 max-md:border-l max-md:border-line">
+        <button className="px-3 text-accent disabled:text-dim whitespace-nowrap" disabled={!closed.length} onClick={() => setMenu((m) => !m)}>
           + тест
         </button>
         {menu && closed.length > 0 && (
-          <div className="absolute top-8 left-0 z-30 panel p-1 flex gap-1">
+          <div className="absolute top-8 left-0 z-30 panel p-1 flex gap-1 max-md:top-10 max-md:left-auto max-md:right-0 max-md:flex-wrap max-md:w-max max-md:max-w-[90vw]">
             {closed.map((tf) => (
               <button key={tf} className="btn bg-panel2 border border-line" onClick={() => { open(tf); setMenu(false); }}>
                 {tf}

@@ -167,7 +167,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
 
   return (
     <div className={`panel flex flex-col min-h-0 ${active ? "ring-1 ring-accent/60" : ""}`} onMouseDown={onActivate}>
-      <div className="flex items-center gap-2 px-2 py-1 border-b border-line text-[11px]">
+      <div className="flex items-center gap-2 px-2 py-1 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <span className={`w-1.5 h-1.5 rounded-full ${status === "ok" ? "bg-up live-dot" : "bg-dim"}`} />
         <select className="bg-transparent text-dim" value={cfg.venue}
           onChange={(e) => onChange({ ...cfg, venue: e.target.value as Venue })}>
@@ -181,7 +181,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
         <div className="flex gap-0.5">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
-              className={`px-1.5 rounded ${tf === cfg.tf ? "bg-accent/20 text-accent" : "text-dim hover:text-text"}`}>
+              className={`px-1.5 rounded max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "bg-accent/20 text-accent" : "text-dim hover:text-text"}`}>
               {tf}
             </button>
           ))}

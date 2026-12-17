@@ -42,14 +42,15 @@ export default function Terminal() {
   }, []);
 
   return (
-    <div className="h-screen flex flex-col">
+    <div className="h-dvh flex flex-col max-md:h-auto max-md:min-h-dvh">
       <Header />
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
       <TopNav {...nav} />
       {nav.view === "terminal" && (
-        <main className="flex-1 min-h-0 grid grid-cols-[1fr_300px] grid-rows-[1fr_220px] gap-1 p-1">
+        <main className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_300px] grid-rows-[minmax(0,1fr)_220px] gap-1 p-1
+          max-md:flex max-md:flex-col max-md:flex-none">
           <ChartGrid />
-          <aside className="row-span-2 flex flex-col gap-1 min-h-0 overflow-auto">
+          <aside className="row-span-2 flex flex-col gap-1 min-h-0 overflow-auto max-md:order-last max-md:overflow-visible">
             <ProposalsPanel />
             <OrderBookPanel />
             <AgentsPanel />

@@ -18,8 +18,8 @@ export function BottomTabs() {
   const count: Record<string, number> = { "Позиции": positions.length, "Ордера": openOrders.length };
 
   return (
-    <div className="panel flex flex-col min-h-0 h-full">
-      <div className="flex border-b border-line text-[11px]">
+    <div className="panel flex flex-col min-h-0 h-full max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]">
+      <div className="flex border-b border-line text-[11px] overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
         {TABS.map((t) => (
           <button key={t} className="tab" data-active={tab === t} onClick={() => setTab(t)}>
             {t}{count[t] ? ` (${count[t]})` : ""}
@@ -176,8 +176,8 @@ function RiskGauges() {
   const fmt = (n: string, name: string) => PCT.has(name) ? `${(Number(n) * 100).toFixed(2)}%`
     : ["gross_exposure", "net_exposure"].includes(name) ? `${Number(n).toFixed(2)}x` : n;
   return (
-    <div className="p-2 grid grid-cols-[1fr_260px] gap-4 max-w-5xl">
-      <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+    <div className="p-2 grid grid-cols-[1fr_260px] gap-4 max-w-5xl max-md:grid-cols-1">
+      <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 max-md:grid-cols-1">
         {o.gauges.map((g) => {
           const u = Math.min(1, g.utilisation);
           const color = u >= 1 ? "bg-down" : u >= 0.7 ? "bg-warn" : "bg-up";
@@ -222,12 +222,12 @@ function LimitsForm() {
   return (
     <div>
     <RiskGauges />
-    <div className="p-2 grid grid-cols-4 gap-2 max-w-4xl border-t border-line">
+    <div className="p-2 grid grid-cols-4 gap-2 max-w-4xl border-t border-line max-md:grid-cols-2">
       {Object.keys(LIMIT_LABELS).map((k) => (
         <label key={k}><span className="text-dim text-[10px]">{LIMIT_LABELS[k]}</span>
           <input className="input" value={limits[k] ?? ""} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} /></label>
       ))}
-      <div className="col-span-4 flex items-center gap-2">
+      <div className="col-span-4 flex items-center gap-2 max-md:col-span-2 max-md:flex-wrap">
         <button className="btn bg-accent text-black" onClick={async () => {
           try { setLimits(await api.putLimits(limits)); setMsg("сохранено, записано в аудит"); }
           catch (e) { setMsg((e as Error).message); }

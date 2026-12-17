@@ -76,14 +76,14 @@ export function AnalyticsPanel({ children }: { children?: React.ReactNode } = {}
   const e = sum?.equity;
   return (
     <div className="p-2 space-y-3 text-[11px]">
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-4 max-md:flex-wrap max-md:gap-2">
         <Seg items={PERIODS} value={days} onChange={setDays} />
         <Seg items={SOURCES} value={source} onChange={setSource} />
         <span className="text-dim">график и просадка по всему счёту, остальное по выбранным сделкам</span>
         {err && <span className="text-down">{err}</span>}
       </div>
 
-      <div className="grid grid-cols-5 xl:grid-cols-10 gap-2">
+      <div className="grid grid-cols-5 xl:grid-cols-10 gap-2 max-md:grid-cols-2">
         <Tile label="Чистый PnL" value={s ? signed(s.net_pnl) : "—"} cls={pnlClass(s?.net_pnl)} sub="USDT, после комиссий" />
         <Tile label="Доходность" value={pct(e?.return_pct, 2)} cls={pnlClass(e?.return_pct)} sub={`за ${e?.days ?? 0} дн.`} />
         <Tile label="Сделок" value={s ? String(s.trades) : "—"} sub={s ? `${s.wins} / ${s.losses} (+/−)` : ""} />
