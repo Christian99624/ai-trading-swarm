@@ -100,6 +100,8 @@ export interface DecisionDetail extends Omit<DecisionSummary, "steps"> {
 }
 
 export interface StrategyInfo {
+  source: "lab" | "agents"; symbols: string[] | null; timeframe: string | null; added_by: string | null;
+  verdict: "PASS" | "WATCH" | "REJECT" | null;
   code: string; name: string; enabled: boolean; disabled_reason: string | null; trades: number;
   winrate: number | null; avg_r: number | null; net_pnl: string | null;
 }
@@ -172,7 +174,20 @@ export interface LabResults {
   generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;
   equity0: number; risk_per_trade: number; costs: Record<string, number>; acceptance: Record<string, number>;
   strategies: LabStrategy[]; portfolios: LabPortfolio[]; timeframe?: string | null;
-  live: { strategies: string[]; symbols: string[]; mode: string; per_strategy?: Record<string, string[]> };
+  live: {
+    strategies: string[]; symbols: string[]; mode: string; per_strategy?: Record<string, string[]>; auto_add: boolean;
+    entries: Record<string, LabLive>; blocked: Record<string, string>; suggested: Record<string, string[]>;
+  };
+}
+/** Status of the lab service: one full run covers the main report and every "Тест <tf>". */
+export interface LabRun {
+  state: "never" | "running" | "ok" | "error"; available: boolean; requested: boolean; progress?: number;
+  step?: string | null; error?: string | null; trigger?: "user" | "schedule"; started_at?: string; finished_at?: string;
+  duration_s?: number; last_ok_at?: string; next_run_at?: string; added?: string[];
+}
+/** A lab strategy that trades: the set the agents read before every decision. */
+export interface LabLive {
+  code: string; enabled: boolean; symbols: string[]; timeframe: string; added_by: string; added_at: string | null;
 }
 export interface LabPaperTrade {
   strategy: string; symbol: string; side: string; opened_at: string; closed_at: string | null;

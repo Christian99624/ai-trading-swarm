@@ -3,6 +3,9 @@
 import { ColorType, LineSeries, createChart, type IChartApi, type UTCTimestamp } from "lightweight-charts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
+import { AutoAddSwitch, LabLiveDialog, RemoveLabDialog } from "@/components/LabLive";
+import { LabRunBar } from "@/components/LabRunBar";
 import { pnlClass, signed } from "@/lib/format";
 import type { LabPaperTrade, LabResults, LabStats, LabStrategy } from "@/lib/types";
 
@@ -43,7 +46,7 @@ function sourceOf(s: LabStrategy) {
   return "noah";
 }
 
-export function LabPanel({ tf }: { tf?: string } = {}) {
+export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } = {}) {
   const [doc, setDoc] = useState<LabResults | null>(null);
   const [paper, setPaper] = useState<LabPaperTrade[]>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -51,6 +54,9 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
   const [source, setSource] = useState<string>("all");
   const [sort, setSort] = useState<SortKey>("verdict");
   const [sel, setSel] = useState<string | null>(null);
+  const [adding, setAdding] = useState<LabStrategy | null>(null);
+  const [removing, setRemoving] = useState<LabStrategy | null>(null);
+  const reload = () => api.labResults(tf).then((d) => { setDoc(d); setErr(null); }).catch((e) => setErr((e as Error).message));
 
   useEffect(() => {
     setDoc(null);
@@ -65,7 +71,7 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
       .sort((a, b) => SORTS[sort](b) - SORTS[sort](a));
   }, [doc, verdict, source, sort]);
 
-  if (err) return <div className="p-3 text-down">{err}</div>;
+  if (err) return <div className="p-3 space-y-2 text-[11px]"><LabRunBar onDone={reload} /><div className="text-down">{err}</div></div>;
   if (!doc) return <div className="p-3 text-dim">загрузка…</div>;
   const chosen = doc.strategies.find((s) => s.code === sel) ?? null;
   const counts = { PASS: 0, WATCH: 0, REJECT: 0 } as Record<string, number>;
@@ -73,6 +79,7 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
 
   return (
     <div className="p-2 space-y-3 text-[11px]">
+      <LabRunBar onDone={() => { void reload(); onFresh?.(); }} />
       <div className="flex flex-wrap items-center gap-2">
         <Seg items={VERDICTS} value={verdict} onChange={setVerdict} />
         <Seg items={SOURCES} value={source} onChange={setSource} />
@@ -88,16 +95,17 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
       <div className="text-dim">
         Отбор только по out-of-sample (2024+): ≥ {doc.acceptance.min_trades} сделок, PF ≥ {doc.acceptance.min_profit_factor},
         Sharpe ≥ {doc.acceptance.min_sharpe}, просадка ≤ {pct(doc.acceptance.max_drawdown, 0)}. PASS дополнительно требует
-        прибыль in-sample и просадку ≤ 10% (лимит риска). Сейчас в paper:{" "}
+        прибыль in-sample и просадку ≤ 10% (лимит риска). Сейчас в торговле:{" "}
         <span className="text-text">{doc.live.strategies.map((c) => {
           const syms = doc.live.per_strategy?.[c];
           return syms ? `${c} (${syms.map((x) => x.replace("USDT", "")).join(" ")})` : c;
         }).join(", ") || "—"}</span>, режим {doc.live.mode}.
       </div>
+      <AutoAddSwitch on={doc.live.auto_add} onChange={reload} />
 
       <table className="grid-table">
         <thead><tr>
-          <th>Стратегия</th><th>Источник</th><th>TF</th>
+          <th>Торговля</th><th>Стратегия</th><th>Источник</th><th>TF</th>
           <Th k="verdict" sort={sort} setSort={setSort}>Вердикт</Th>
           <Th k="is_pf" sort={sort} setSort={setSort}>IS PF</Th><th>IS доход</th>
           <Th k="trades" sort={sort} setSort={setSort}>OOS сделок</Th><th>Винрейт</th>
@@ -111,6 +119,9 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
             return (
               <tr key={s.code} onClick={() => setSel(sel === s.code ? null : s.code)}
                 className={`cursor-pointer ${sel === s.code ? "bg-panel2" : ""}`}>
+                <td onClick={(e) => e.stopPropagation()}>
+                  <LiveButton s={s} live={doc.live} onAdd={() => setAdding(s)} onRemove={() => setRemoving(s)} />
+                </td>
                 <td>{s.name} <span className="text-dim">{s.code}</span></td>
                 <td className="text-dim">{sourceOf(s) === "variant" ? `улучш. ${s.variant_of}` : srcName(s.source)}</td>
                 <td className="text-dim">{s.timeframe}{tf && s.native_timeframe && s.native_timeframe !== tf
@@ -132,6 +143,13 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
         </tbody>
       </table>
 
+      {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict}
+        reasons={adding.verdict_reasons} timeframe={tf ?? adding.timeframe} all={Object.keys(adding.per_symbol)}
+        initial={doc.live.suggested[adding.code] ?? []} risk={doc.risk_per_trade}
+        perSymbol={adding.per_symbol} onClose={() => setAdding(null)}
+        onSave={(syms) => api.labAdd(adding.code, tf, syms)} onDone={reload} />}
+      {removing && <RemoveLabDialog code={removing.code} name={removing.name}
+        onClose={() => setRemoving(null)} onDone={reload} />}
       {chosen && <Detail s={chosen} oosStart={doc.oos_start} />}
 
       <div>
@@ -181,6 +199,29 @@ export function LabPanel({ tf }: { tf?: string } = {}) {
         )}
       </div>}
     </div>
+  );
+}
+
+function LiveButton({ s, live, onAdd, onRemove }: {
+  s: LabStrategy; live: LabResults["live"]; onAdd: () => void; onRemove: () => void;
+}) {
+  const e = live.entries[s.code];
+  if (e) {
+    return (
+      <span className="whitespace-nowrap">
+        <span className={e.enabled ? "text-up" : "text-warn"}
+          title={`${e.symbols.join(", ")} · ${e.timeframe}`}>{e.enabled ? "✓ в торговле" : "выключена"} {e.timeframe}</span>{" "}
+        <button className="btn bg-panel2 border border-line !py-0 !px-1.5" title="Убрать из торговли"
+          aria-label={`Убрать ${s.code} из торговли`} onClick={onRemove}>−</button>
+      </span>
+    );
+  }
+  const why = live.blocked[s.code];
+  return (
+    <span title={why ? `Добавить нельзя: ${why}` : "Добавить в торговлю"}>
+      <button className={`btn border border-line !py-0 !px-2 ${why ? "bg-panel2" : "bg-up/15 text-up"}`} disabled={!!why}
+        aria-label={`Добавить ${s.code} в торговлю`} onClick={onAdd}>+</button>
+    </span>
   );
 }
 
@@ -273,7 +314,7 @@ function Equity({ points, oosStart }: { points: [string, number][]; oosStart: st
     const c: IChartApi = createChart(box.current, {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
-        fontFamily: "JetBrains Mono, monospace", attributionLogo: false },
+        fontFamily: CHART_FONT, attributionLogo: false },
       grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
       rightPriceScale: { borderColor: "#25252a" }, timeScale: { borderColor: "#25252a" },
     });
@@ -287,7 +328,8 @@ function Equity({ points, oosStart }: { points: [string, number][]; oosStart: st
     c.addSeries(LineSeries, { color: "#ff7a1a", lineWidth: 2, priceLineVisible: false })
       .setData(oos.map(([d, v]) => ({ time: ts(d), value: v })));
     c.timeScale().fitContent();
-    return () => c.remove();
+    const cancelFont = applyChartFont(c);
+    return () => { cancelFont(); c.remove(); };
   }, [points, oosStart]);
   return <div ref={box} className="h-48 border border-line rounded" />;
 }

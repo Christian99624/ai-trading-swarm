@@ -69,6 +69,10 @@ export const useStore = create<State>((set, get) => ({
     } else if (kind === "decision_status") {
       set((s) => ({ decisions: s.decisions.map((x) => x.id === d.id ? { ...x, status: d.status,
         summary: d.note ? `${x.summary} | ${d.note}` : x.summary } : x) }));
+    } else if (kind === "lab_set") {
+      const what = d.action === "added" ? `добавлена в торговлю${d.auto ? " автоматически (PASS)" : ""}`
+        : d.action === "removed" ? "убрана из торговли" : "изменены монеты";
+      pushLog({ kind: "agent", tone: d.action === "added" ? "up" : "warn", text: `ЛАБОРАТОРИЯ ${d.code}: ${what}` });
     } else if (kind === "entry" || kind === "exit") {
       set((s) => ({ markersVersion: s.markersVersion + 1 }));
       const text = kind === "entry"

@@ -18,6 +18,7 @@ import {
 } from "lightweight-charts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/types";
@@ -56,7 +57,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     const chart = createChart(box.current, {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
-        fontFamily: "JetBrains Mono, monospace", attributionLogo: false },
+        fontFamily: CHART_FONT, attributionLogo: false },
       grid: { vertLines: { color: "#16161a" }, horzLines: { color: "#16161a" } },
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: "#25252a" },
@@ -71,7 +72,9 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     candleRef.current = candles;
     volRef.current = vol;
     markersRef.current = createSeriesMarkers(candles, []);
+    const cancelFont = applyChartFont(chart);
     return () => {
+      cancelFont();
       chart.remove();
       chartRef.current = null;
     };

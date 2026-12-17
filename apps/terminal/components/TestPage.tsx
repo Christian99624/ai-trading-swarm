@@ -20,11 +20,12 @@ export function TestPage({ tf }: { tf: string }) {
   const [matrix, setMatrix] = useState<LabMatrix | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    setDoc(null); setErr(null);
-    api.labResults(tf).then(setDoc).catch((e) => setErr((e as Error).message));
+  const load = () => {
+    api.labResults(tf).then((d) => { setDoc(d); setErr(null); }).catch((e) => setErr((e as Error).message));
     api.labMatrix().then(setMatrix).catch(() => setMatrix(null));
-  }, [tf]);
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setDoc(null); setErr(null); load(); }, [tf]);
 
   const counts = { PASS: 0, WATCH: 0, REJECT: 0 } as Record<string, number>;
   doc?.strategies.forEach((s) => { counts[s.verdict] += 1; });
@@ -63,7 +64,7 @@ export function TestPage({ tf }: { tf: string }) {
               ))}
             </div>
           </div>
-          <div className="panel min-w-0"><LabPanel tf={tf} /></div>
+          <div className="panel min-w-0"><LabPanel tf={tf} onFresh={load} /></div>
         </>
       )}
     </div>

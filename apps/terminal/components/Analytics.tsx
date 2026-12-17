@@ -5,6 +5,7 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
 import type { AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat } from "@/lib/types";
 
@@ -154,7 +155,7 @@ function Tile({ label, value, sub, cls = "" }: { label: string; value: string; s
 const CHART_OPTS = {
   autoSize: true,
   layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
-    fontFamily: "JetBrains Mono, monospace", attributionLogo: false },
+    fontFamily: CHART_FONT, attributionLogo: false },
   grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
   crosshair: { mode: CrosshairMode.Magnet },
   rightPriceScale: { borderColor: "#25252a" },
@@ -170,7 +171,8 @@ function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points:
     const c = createChart(box.current, CHART_OPTS);
     chart.current = c;
     setter.current = build(c);
-    return () => { c.remove(); chart.current = null; setter.current = null; };
+    const cancelFont = applyChartFont(c);
+    return () => { cancelFont(); c.remove(); chart.current = null; setter.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
