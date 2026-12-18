@@ -34,6 +34,8 @@ class LiveSignal:
     target_is_runner: bool = False  # True: the strategy exits by rule, the target only caps the trade
     qty: float | None = None
     reason: str = ""
+    order_kind: str = "market"  # "limit": rest a limit order at `entry` until `valid_until`, as the backtest fills it
+    valid_until: str | None = None  # close time of the bar the limit order is meant for
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -60,7 +62,15 @@ def evaluate(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Ti
     od = next((o for o in plan.orders if o.i == last), None)
     bar_time = df.index[last].isoformat()
     if od is None:
-        return LiveSignal(strategy.code, Signal.HOLD, bar_time=bar_time, reason="нет сигнала на закрытой свече")
+        lim = nearest_pending(strategy, data, float(df["close"].iat[last]))
+        if lim is None:
+            return LiveSignal(strategy.code, Signal.HOLD, bar_time=bar_time, reason="нет сигнала на закрытой свече")
+        side = Signal.LONG if lim.side > 0 else Signal.SHORT
+        qty = (equity * risk / abs(lim.price - lim.sl)) if equity > 0 and lim.price != lim.sl else None
+        until = df.index[last] + 2 * pd.Timedelta(seconds=TF_SECONDS[strategy.timeframe])
+        return LiveSignal(strategy.code, side, bar_time, float(lim.price), float(lim.sl), float(lim.tp), False, qty,
+                          f"{strategy.name}: лимит {side.value} {lim.price:.6g} до {until:%H:%M} UTC",
+                          order_kind="limit", valid_until=until.isoformat())
     close = float(df["close"].iat[last])
     entry = float(od.price) if od.price is not None else close
     sl = od.sl
@@ -74,6 +84,13 @@ def evaluate(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Ti
     kind = {"market": "по рынку", "stop": "стоп-ордер", "limit": "лимит"}[od.kind]
     return LiveSignal(strategy.code, side, bar_time, entry, sl, tp, runner, qty,
                       f"{strategy.name}: сигнал {side.value} ({kind}) на закрытии {df.index[last]:%Y-%m-%d %H:%M} UTC")
+
+
+def nearest_pending(strategy: LabStrategy, data: Data, close: float) -> Any:
+    """The resting limit order closest to the price: one order per symbol, the one the next bar reaches first."""
+    orders = [o for o in strategy.pending(data) if o.kind == "limit" and o.price and o.sl is not None
+              and o.tp is not None]
+    return min(orders, key=lambda o: abs(o.price - close) / close) if orders else None
 
 
 def drifted(sig: LiveSignal, price: float) -> bool:

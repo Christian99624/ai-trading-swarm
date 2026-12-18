@@ -23,6 +23,7 @@ b.add_argument("--horizon", type=int, default=Barriers.horizon)
 m = sub.add_parser("meta", help="ML filter over strategy signals: walk-forward report")
 m.add_argument("--symbols", nargs="*", default=SYMBOLS)
 m.add_argument("--out", default=None)
+m.add_argument("--export-live", action="store_true", help="also train the live filter model on all trades")
 a = p.parse_args()
 if a.cmd == "download-funding":
     files = dataset.download_funding(a.symbols, a.start, a.end)
@@ -30,6 +31,7 @@ if a.cmd == "download-funding":
 elif a.cmd == "meta":
     from swarm_core.ml import meta
 
-    meta.run(symbols=a.symbols, out=Path(a.out) if a.out else dataset.default_dir() / "meta" / "report.json")
+    meta.run(symbols=a.symbols, out=Path(a.out) if a.out else dataset.default_dir() / "meta" / "report.json",
+             export=a.export_live)
 else:
     dataset.build(a.symbols, a.tf, Path(a.out) if a.out else None, Barriers(a.tp_atr, a.sl_atr, a.horizon))

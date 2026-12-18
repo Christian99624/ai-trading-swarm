@@ -3,6 +3,8 @@
 Same contract as the paper engine (risk-token check, idempotency, kill switch, the same DB rows, order events
 and portfolio state), but the exchange is the source of truth:
 
+* Limit orders (Strategy Lab strategies that enter at a level, e.g. sa_msb_ob_cf) rest on Bybit until the end
+  of the bar they were placed for; ``check_limits`` books fills and cancels the rest. One per symbol.
 * Approved orders are sent to Bybit as market orders (``orderLinkId`` = our ``client_order_id``); the real fill
   price, quantity and fee come back from Bybit.
 * Stop-loss / take-profit live on the exchange (``/v5/position/trading-stop``) and are re-synced every loop from
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -45,6 +47,8 @@ EQUITY_BASIS = "usdt"  # portfolio equity = USDT equity of the unified account
 INFLIGHT_RECHECK_S = 10  # unconfirmed orders older than this are looked up on Bybit by the loop
 EXTERNAL_FILL_WAIT_S = 60  # wait this long for Bybit to list an exchange-side fill before using the mark
 MISMATCH_LOOPS = 2  # consecutive loops a position must differ before it is booked as an exchange-side change
+LIMIT_DEFAULT_TTL = timedelta(minutes=5)  # a limit order without expires_at rests one 5m bar
+LIMIT_LOST_AFTER = timedelta(minutes=2)  # past its time and still unknown to Bybit: it was never placed
 BACKUP_CROSS = Decimal("0.001")  # mark must be 0.1% beyond the stop before the backup close fires
 
 
@@ -93,6 +97,7 @@ class ExchangeExecutionService(ExecutionService):
         self.mismatch: dict[str, int] = {}
         self.pending_external: dict[str, datetime] = {}
         self.order_seq = 0  # bumped when an order starts and ends
+        self.resting: dict[str, tuple[str, datetime]] = {}  # limit orders on Bybit: coid -> (symbol, cancel at)
 
     # ---- bootstrap ------------------------------------------------------------------
 
@@ -154,8 +159,10 @@ class ExchangeExecutionService(ExecutionService):
         reason = None
         if order.venue.value != VENUE:
             reason = "this account trades on Bybit only (set AGENT_VENUE=bybit)"
-        elif order.type is not OrderType.MARKET:
-            reason = "only market orders are supported on the Bybit demo account"
+        elif order.type is OrderType.LIMIT and (order.price is None or order.reduce_only):
+            reason = "limit orders need a price and cannot be reduce-only"
+        elif order.type is OrderType.LIMIT and self.ex_pos.get(sym, {}).get("qty", Decimal(0)) != 0:
+            reason = "a position is already open on this symbol"
         elif inst is None:
             reason = "unknown instrument"
         if reason is None:
@@ -182,6 +189,9 @@ class ExchangeExecutionService(ExecutionService):
                 await self.ex.set_leverage(sym, self.cfg.bybit_demo_leverage)
                 self.leverage_set.add(sym)
             side = "Buy" if order.side is Side.BUY else "Sell"
+            if order.type is OrderType.LIMIT:
+                await self._place_limit(row, order, inst, side)
+                return
             try:
                 await self.ex.market(sym, side, qty, order.reduce_only, order.client_order_id,
                                      to_tick(order.stop_loss, inst.tick_size),
@@ -204,6 +214,78 @@ class ExchangeExecutionService(ExecutionService):
         await self._event(order.client_order_id, row.status, row.reject_reason, order=order, row=row)
         await self.publish_portfolio()
 
+    async def _place_limit(self, row: OrderRow, order: OrderRequest, inst: Any, side: str) -> None:
+        """One resting limit per symbol: a newer one replaces the older. Fills are booked by the loop."""
+        sym = order.symbol
+        for coid, (s2, _) in list(self.resting.items()):
+            if s2 == sym:
+                await self._cancel_limit(coid, sym, "replaced by a newer limit order")
+        try:
+            await self.ex.limit(sym, side, row.qty, to_tick(order.price, inst.tick_size), order.client_order_id,
+                                to_tick(order.stop_loss, inst.tick_size), to_tick(order.take_profit, inst.tick_size))
+        except BybitDemoError as e:
+            await self._set_status(row.id, "rejected", f"Bybit: {e.msg} ({e.code})")
+            await self._event(order.client_order_id, "rejected", f"Bybit: {e.msg} ({e.code})", order=order)
+            return
+        except Exception as e:  # ambiguous: track it anyway, the loop finds out and cancels it on time
+            log.warning("limit_send_ambiguous", coid=order.client_order_id, error=str(e))
+        until = order.expires_at or datetime.now(UTC) + LIMIT_DEFAULT_TTL
+        self.resting[order.client_order_id] = (sym, until)
+        log.info("limit_resting", coid=order.client_order_id, symbol=sym, price=str(order.price),
+                 until=until.isoformat())
+        await self._event(order.client_order_id, "new", "limit order resting on Bybit", order=order)
+
+    async def _cancel_limit(self, coid: str, sym: str, why: str) -> None:
+        try:
+            await self.ex.cancel(sym, coid)
+        except BybitDemoError as e:  # already filled or gone: the status check books what happened
+            log.info("limit_cancel_refused", coid=coid, error=str(e))
+        except Exception as e:
+            log.warning("limit_cancel_failed", coid=coid, error=str(e))
+            return
+        log.info("limit_cancel", coid=coid, symbol=sym, reason=why)
+
+    async def check_limits(self) -> None:
+        """Book filled limit orders, cancel the ones whose bar is over, and book those once Bybit confirms."""
+        now = datetime.now(UTC)
+        for coid, (sym, until) in list(self.resting.items()):
+            try:
+                info = await self.ex.order(sym, coid)
+            except Exception as e:
+                log.warning("limit_status_failed", coid=coid, error=str(e))
+                continue
+            if info is not None and info.get("orderStatus") in FINAL:
+                await self._book_limit(coid, info)
+            elif now >= until:
+                await self._cancel_limit(coid, sym, "its bar is over")
+                if now - until > LIMIT_LOST_AFTER and info is None:
+                    self.resting.pop(coid, None)  # never reached Bybit
+                    async with self.Session() as s:
+                        row = await s.scalar(select(OrderRow).where(OrderRow.client_order_id == coid))
+                        if row is not None and row.status == "new":
+                            row.status, row.reject_reason = "canceled", "limit order not found on Bybit"
+                            await s.commit()
+
+    async def _book_limit(self, coid: str, info: dict[str, Any]) -> None:
+        self.resting.pop(coid, None)
+        async with self.Session() as s:
+            row = await s.scalar(select(OrderRow).where(OrderRow.client_order_id == coid))
+        if row is None or row.status != "new":
+            return
+        order = OrderRequest(client_order_id=row.client_order_id, account_id=row.account_id, venue=row.venue,
+                             symbol=row.symbol, side=Side(row.side), type=OrderType.LIMIT, price=row.price,
+                             qty=row.qty, stop_loss=row.stop_loss, take_profit=row.take_profit,
+                             source=row.source, decision_id=row.decision_id)
+        self.busy.add(row.symbol)
+        self.order_seq += 1
+        try:
+            row = await self._finish(row, order, info, None)
+        finally:
+            self.busy.discard(row.symbol)
+            self.order_seq += 1
+        await self._event(coid, row.status, row.reject_reason, order=order, row=row)
+        await self.publish_portfolio()
+
     async def _finish(self, row: OrderRow, order: OrderRequest, info: dict[str, Any] | None,
                       close_reason: str | None) -> OrderRow:
         """Book Bybit's fill report for a persisted order row, then put SL/TP on the exchange."""
@@ -219,7 +301,8 @@ class ExchangeExecutionService(ExecutionService):
             if book and book.bids and book.asks:
                 mid = (book.bids[0].price + book.asks[0].price) / 2
                 slip = ((price - mid) / mid * 10_000 * order.side.sign).quantize(Decimal("0.01"))
-            fills = [SimFill(price=price, qty=filled, fee=_d(info.get("cumExecFee")), liquidity="taker",
+            liq = "maker" if order.type is OrderType.LIMIT else "taker"
+            fills = [SimFill(price=price, qty=filled, fee=_d(info.get("cumExecFee")), liquidity=liq,
                              slippage_bps=slip, ts=datetime.now(UTC))]
         async with self.lock:
             async with self.Session() as s:
@@ -229,6 +312,8 @@ class ExchangeExecutionService(ExecutionService):
                     db_row.status = "filled"
                 elif filled > 0:
                     db_row.status, db_row.reject_reason = "partially_filled", "remainder canceled by Bybit"
+                elif order.type is OrderType.LIMIT and info and info.get("orderStatus") == "Cancelled":
+                    db_row.status, db_row.reject_reason = "canceled", "limit order not filled in its bar"
                 else:
                     db_row.status = "rejected"
                     db_row.reject_reason = f"Bybit: {info.get('rejectReason') if info else 'no fill reported'}"
@@ -246,6 +331,11 @@ class ExchangeExecutionService(ExecutionService):
             rows = (await s.scalars(select(OrderRow).where(
                 OrderRow.account_id == self.account_id, OrderRow.status == "new"))).all()
         for row in rows:
+            if row.client_order_id in self.resting:
+                continue  # check_limits owns it
+            if row.type == OrderType.LIMIT.value:  # after a restart: watch it again, cancel it at once
+                self.resting[row.client_order_id] = (row.symbol, datetime.now(UTC))
+                continue
             if row.symbol in self.busy or row.created_at.timestamp() > cutoff:
                 continue
             order = OrderRequest(client_order_id=row.client_order_id, account_id=row.account_id, venue=row.venue,
@@ -473,6 +563,8 @@ class ExchangeExecutionService(ExecutionService):
                 seq = self.order_seq
                 await self.refresh_exchange()
                 await self.reconcile(seq)
+                if self.resting:
+                    await self.check_limits()
                 if n % 5 == 0:
                     await self.recover_inflight(min_age_s=INFLIGHT_RECHECK_S)
                 st = await self.publish_portfolio()

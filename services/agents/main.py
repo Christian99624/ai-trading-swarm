@@ -14,6 +14,7 @@ Run: python -m services.agents.main
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -55,6 +56,7 @@ from swarm_core.lab import live as lab_live
 from swarm_core.lab import live_set
 from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
 from swarm_core.log import setup_logging
+from swarm_core.ml import live_filter as ml_filter
 from swarm_core.news.feeds import FeedPoller
 from swarm_core.risk.state import get_kill_switch
 
@@ -62,7 +64,8 @@ log = structlog.get_logger("agents")
 GROUP = "agents"
 CONTEXT_BARS = 300
 LAB_RETRY_S = 60
-LAB_5M_DAYS = 10  # 5m history for lab strategies below 1h: 2880 bars, their warm-up is 300
+ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
+LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
 STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
 STRATEGIES = {
     "trend_pullback": "Откат по тренду к EMA21",
@@ -373,7 +376,8 @@ class AgentsService:
     async def lab_signals(self, symbol: str, now: datetime, equity: float, risk: float,
                           price: float | None = None, bars: list[Bar] | None = None) -> list[dict[str, Any]]:
         """Signals of the enabled lab strategies whose bar has just closed; each strategy bar fires once."""
-        live = {c: e["timeframe"] for c, e in (await self.lab_set()).items() if symbol in e["symbols"]}
+        entries = {c: e for c, e in (await self.lab_set()).items() if symbol in e["symbols"]}
+        live = {c: e["timeframe"] for c, e in entries.items()}
         import pandas as pd
 
         out = []
@@ -388,14 +392,35 @@ class AgentsService:
                 continue
             if sig.signal.value == "HOLD" or sig.bar_time is None:
                 continue
-            if price is not None and lab_live.drifted(sig, price):
+            limit = sig.order_kind == "limit"
+            if not limit and price is not None and lab_live.drifted(sig, price):
                 continue  # not marked as fired: it counts again if the price comes back while the bar is the last one
             fired = f"lab:fired:{code}:{self.venue}:{symbol}"
             if await self.bus.r.get(fired) == sig.bar_time.encode():
                 continue
+            d = sig.as_dict() | {"risk_mult": float(entries[code].get("risk_mult") or 1.0)}
+            if ml_filter.applies(code):
+                h1 = await self.lab_history(symbol, now, ml_filter.HISTORY_DAYS)
+                res = ml_filter.score(h1, pd.Timestamp(now), code, 1 if sig.signal.value == "LONG" else -1,
+                                      float(sig.entry), float(sig.stop_loss))
+                await self.ml_log(code, symbol, sig, res)
+                if not res.take:
+                    await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
+                    continue
+                d["ml_filter"] = res.as_dict()
+                d["reason"] = f"{sig.reason}; {res.reason}"
             await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
-            out.append(sig.as_dict())
+            out.append(d)
         return out
+
+    async def ml_log(self, code: str, symbol: str, sig: Any, res: Any) -> None:
+        """Every scored signal, taken or skipped: the record to compare the filter with what the market did."""
+        rec = {"ts": datetime.now(UTC).isoformat(), "strategy": code, "venue": self.venue, "symbol": symbol,
+               "side": sig.signal.value, "kind": sig.order_kind, "entry": sig.entry, "stop_loss": sig.stop_loss,
+               "take_profit": sig.take_profit, "bar_time": sig.bar_time} | res.as_dict()
+        log.info("ml_filter", **rec)
+        await self.bus.r.lpush(ML_FILTER_LOG, json.dumps(rec))
+        await self.bus.r.ltrim(ML_FILTER_LOG, 0, 4999)
 
     async def lab_exit(self, m: dict[str, Any], now: datetime, bars: list[Bar] | None = None) -> dict[str, Any]:
         import pandas as pd
@@ -458,6 +483,11 @@ class AgentsService:
                     s.add(AuditLogRow(actor="agent:strategy", action="strategy_disable",
                                       target=strat.data["strategy"], before={}, after={"reason": strat.rationale}))
                 await s.commit()
+            lab_sig = next((((o.data or {}).get("lab") or {}) for o in ops if o.agent == "entry"), {})
+            if proposal is not None and lab_sig.get("order_kind") == "limit" and lab_sig.get("valid_until"):
+                await self.bus.set_json(f"agents:limit:{proposal.client_order_id}",
+                                        {"price": str(proposal.entry), "valid_until": lab_sig["valid_until"]},
+                                        ex=3600)
             await self.bus.publish(S.AGENT_ACTIONS, self._decision_event(row, ops, d.votes, proposal),
                                    kind="decision", maxlen=20_000)
             log.info("decision", symbol=symbol, status=d.status, summary=d.summary)
@@ -515,8 +545,18 @@ class AgentsService:
             if acc is None:
                 log.error("no_account")
                 return
+            lim = await self.bus.get_json(f"agents:limit:{p.client_order_id}")
+            if lim is not None and datetime.fromisoformat(lim["valid_until"]) <= datetime.now(UTC):
+                lim, p.status = None, "expired"  # the bar the limit order was meant for is over
+                await s.execute(update(DecisionRow).where(DecisionRow.id == p.decision_id).values(status="expired"))
+                await s.commit()
+                await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
+                return
             order = OrderRequest(client_order_id=p.client_order_id, account_id=uuid.UUID(acc.decode()),
-                                 venue=p.venue, symbol=p.symbol, side=Side(p.side), type=OrderType.MARKET,
+                                 venue=p.venue, symbol=p.symbol, side=Side(p.side),
+                                 type=OrderType.LIMIT if lim else OrderType.MARKET,
+                                 price=Decimal(lim["price"]) if lim else None,
+                                 expires_at=datetime.fromisoformat(lim["valid_until"]) if lim else None,
                                  qty=p.qty, stop_loss=p.stop_loss, take_profit=p.take_profit,
                                  source="agent:orchestrator", decision_id=p.decision_id)
             p.status = "submitted"
@@ -567,6 +607,9 @@ class AgentsService:
                                                      "ts": datetime.now(UTC).isoformat()}, kind="entry")
         elif status == "rejected":
             await self._set_decision(meta["decision_id"], "rejected", f"Risk Engine: {ev.get('reason')}")
+            await self.bus.r.delete(f"agents:pending:{coid}")
+        elif status == "canceled":  # a limit order whose bar ended without a fill
+            await self._set_decision(meta["decision_id"], "expired", "лимитный ордер не исполнился")
             await self.bus.r.delete(f"agents:pending:{coid}")
 
     async def _set_decision(self, decision_id: str, status: str, note: str | None = None) -> None:

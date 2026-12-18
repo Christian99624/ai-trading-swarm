@@ -312,6 +312,7 @@ class GapFill(LabStrategy):
 
 class MSBOrderBlock(LabStrategy):
     code = "sa_msb_ob"
+    live_limits = True
     name = "Market structure break + order block (15m)"
     source = f"{REPO}/msb_ob/mes_msb_ob_backtest.py"
     license = LICENSE
@@ -332,11 +333,10 @@ class MSBOrderBlock(LabStrategy):
                   "'митигацией' и не торгуется, хотя лимитный ордер на ней исполнился бы и ушёл в стоп. В порте "
                   "такая сделка открывается."]
 
-    def plan(self, data: Data) -> Plan:
-        df = self.frame(data)
+    def _blocks(self, df: pd.DataFrame) -> tuple[Clock, np.ndarray, list[dict]]:
         ck = Clock(df)
         c15, pos = rth_15m(df, ck)
-        o, h, low, c, v = (c15[k].to_numpy(float) for k in ("open", "high", "low", "close", "volume"))
+        o, h, low, c = (c15[k].to_numpy(float) for k in ("open", "high", "low", "close"))
         n15 = len(c15)
         lb = 7
         ph = np.zeros(n15, bool)
@@ -375,11 +375,29 @@ class MSBOrderBlock(LabStrategy):
                 last_ph = None
             else:
                 last_pl = None
-        # touches on 5m bars, strictly after the 15m candle that created the block
+        return ck, pos, obs
+
+    @staticmethod
+    def _order(ob: dict, b: int, pt: float) -> Order | None:
+        if ob["bull"]:
+            entry, sl, side = ob["top"], ob["bottom"] - 2 * pt, 1
+        else:
+            entry, sl, side = ob["bottom"], ob["top"] + 2 * pt, -1
+        risk = abs(entry - sl)
+        if pt > 0 and 4 <= risk / pt <= 30:
+            return Order(i=int(b - 1), side=side, kind="limit", price=entry, sl=sl, tp=entry + side * risk, ttl=1)
+        return None
+
+    def _walk(self, df: pd.DataFrame, probe: bool) -> tuple[list[Order], list[dict], Clock]:
+        """Touches on 5m bars, strictly after the 15m candle that created the block. `probe`: the last row is a
+        placeholder for the bar that has not happened yet; the blocks still waiting at it are returned."""
+        ck, pos, obs = self._blocks(df)
         low5, h5 = df["low"].to_numpy(float), df["high"].to_numpy(float)
-        orders = []
+        orders: list[Order] = []
         active: list[dict] = []
         q = 0
+        n = len(df)
+        waiting: list[dict] = []
         for b in np.flatnonzero(pos >= 0):
             k = pos[b]
             while q < len(obs) and obs[q]["k"] < k:
@@ -389,23 +407,40 @@ class MSBOrderBlock(LabStrategy):
                     active.pop(0)
             if ck.minute[b] >= 950:
                 continue
+            if probe and b == n - 1:
+                waiting = [ob for ob in active if not ob.get("done")]
+                break
             pt = ck.pt[b]
             for ob in active:
                 if ob.get("done"):
                     continue
-                if ob["bull"] and low5[b] <= ob["top"]:
-                    entry, sl, side = ob["top"], ob["bottom"] - 2 * pt, 1
-                elif not ob["bull"] and h5[b] >= ob["bottom"]:
-                    entry, sl, side = ob["bottom"], ob["top"] + 2 * pt, -1
-                else:
+                if not ((ob["bull"] and low5[b] <= ob["top"]) or (not ob["bull"] and h5[b] >= ob["bottom"])):
                     continue
                 ob["done"] = True
-                risk = abs(entry - sl)
-                if pt > 0 and 4 <= risk / pt <= 30:
-                    orders.append(Order(i=int(b - 1), side=side, kind="limit", price=entry, sl=sl,
-                                        tp=entry + side * risk, ttl=1))
+                od = self._order(ob, b, pt)
+                if od is not None:
+                    orders.append(od)
+        return orders, waiting, ck
+
+    def plan(self, data: Data) -> Plan:
+        df = self.frame(data)
+        orders, _, ck = self._walk(df, probe=False)
         n = len(df)
         return Plan(orders=orders, exit_long=no_bars(n), exit_short=no_bars(n), flat=_flat_at(ck, 950))
+
+    def pending(self, data: Data) -> list[Order]:
+        """Limit orders to rest during the next 5m bar: every untouched block the backtest would still fill on it.
+        `Order.i` is the last closed bar."""
+        df = self.frame(data)
+        if df.empty:
+            return []
+        nxt = df.index[-1] + pd.Timedelta(minutes=5)
+        last = float(df["close"].iat[-1])
+        probe = pd.concat([df, pd.DataFrame({"open": [last], "high": [last], "low": [last], "close": [last],
+                                             "volume": [0.0]}, index=[nxt])])
+        _, waiting, ck = self._walk(probe, probe=True)
+        b = len(probe) - 1
+        return [od for ob in waiting if (od := self._order(ob, b, ck.pt[b])) is not None]
 
 
 class EmaMacdPullback(LabStrategy):

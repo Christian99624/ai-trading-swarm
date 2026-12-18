@@ -42,7 +42,7 @@ def blocker(cls: type[LabStrategy], timeframe: str | None = None) -> str | None:
         return "у стратегии нет стопа" + (f", добавьте вариант со стопом: {twin}" if twin in REGISTRY else "")
     if cls.exits.trailing:
         return "трейлинг-стоп стратегии в торговле не поддерживается"
-    if cls.code.startswith(("sa_", "smc_")):
+    if cls.code.startswith(("sa_", "smc_")) and not cls.live_limits:
         return "стратегия входит отложенными ордерами или двигает цель, в торговле это не поддерживается"
     if cls.code.endswith("_trend") and base_tf(tf) == "5m":  # daily SMA100 does not fit the 5m history
         return "дневному фильтру не хватает истории на этом таймфрейме"
@@ -82,7 +82,7 @@ def _entry(row: StrategyRow, cfg: Settings) -> dict[str, Any] | None:
         return None
     return {"code": code, "enabled": row.is_enabled, "symbols": p.get("symbols") or cfg.lab_symbols_for(code),
             "timeframe": p.get("timeframe") or REGISTRY[code].timeframe, "added_by": p.get("added_by", "seed"),
-            "added_at": p.get("added_at")}
+            "added_at": p.get("added_at"), "risk_mult": p.get("risk_mult")}
 
 
 async def entries(s: Any, cfg: Settings) -> dict[str, dict[str, Any]]:
@@ -113,7 +113,7 @@ def check_symbols(symbols: list[str], result: dict[str, Any], cfg: Settings) -> 
 
 
 async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timeframe: str | None, actor: str,
-              symbols: list[str] | None = None) -> dict[str, Any]:
+              symbols: list[str] | None = None, risk_mult: float | None = None) -> dict[str, Any]:
     cls = REGISTRY.get(code)
     if cls is None:
         raise LiveSetError("неизвестная стратегия")
@@ -130,6 +130,8 @@ async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timef
     before = {"params": row.params, "enabled": row.is_enabled}
     row.params = {"live": True, "symbols": syms, "timeframe": tf, "added_by": actor,
                   "added_at": datetime.now(UTC).isoformat()}
+    if risk_mult is not None:
+        row.params["risk_mult"] = risk_mult  # share of the account's risk per trade, e.g. 0.25 for a trial run
     row.is_enabled, row.disabled_reason = True, None
     s.add(AuditLogRow(actor=actor, action="lab_strategy_add", target=row.code, before=before,
                       after={"params": row.params, "verdict": result["verdict"]}))

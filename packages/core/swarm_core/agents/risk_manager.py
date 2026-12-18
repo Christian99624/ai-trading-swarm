@@ -44,7 +44,12 @@ class RiskManagerAgent(BaseAgent):
         bars = ctx.bars.get(ctx.timeframe, [])
         a = atr(bars)[-1] if bars else None
         stop_dist = float(abs(lv.entry - lv.stop_loss))
-        ok = check("rr", lv.rr >= MIN_RR, f"R:R {lv.rr:.2f} (мин {MIN_RR})")
+        lab_sig = (entry.data or {}).get("lab") or {}
+        if lab_sig.get("order_kind") == "limit":  # tested with its own 1R target; R:R is part of that test
+            check("rr", True, f"R:R {lv.rr:.2f} (цель стратегии из лаборатории)")
+            ok = True
+        else:
+            ok = check("rr", lv.rr >= MIN_RR, f"R:R {lv.rr:.2f} (мин {MIN_RR})")
         if (entry.strategy or "").startswith("lab:"):
             pct = abs(lv.entry - lv.stop_loss) / lv.entry
             ok &= check("stop_distance", LAB_MIN_STOP <= pct <= LAB_MAX_STOP,
@@ -70,6 +75,8 @@ class RiskManagerAgent(BaseAgent):
         risk = ctx.risk_per_trade
         if entry.strategy and not entry.strategy.startswith("lab:"):
             risk *= ctx.setup_risk_mult
+        elif lab_sig.get("risk_mult"):
+            risk *= Decimal(str(lab_sig["risk_mult"]))
         qty = position_size_for_risk(ctx.equity, risk, lv.entry, worst, ctx.instrument)
         ok &= check("size", qty >= ctx.instrument.min_qty,
                     f"размер {qty} при риске {risk * 100:.2f}% от {ctx.equity:.2f}")

@@ -39,6 +39,8 @@ FIRST_TEST = pd.Timestamp("2022-07-01", tz="UTC")  # the first quarter the model
 RETRAIN = pd.DateOffset(months=3)
 EMBARGO = pd.Timedelta(days=1)
 MIN_TRAIN = 150  # trades
+LIVE_FILTERED = ("sa_msb_ob_cf",)  # strategies whose live signals the filter gates (see docs/ml-rl-plan.md)
+LIVE_MODEL = Path(__file__).parent / "models" / "meta_filter.json"
 LGB_PARAMS = dict(n_estimators=150, learning_rate=0.03, num_leaves=7, min_child_samples=30, subsample=0.8,
                   subsample_freq=1, colsample_bytree=0.7, reg_lambda=5.0, verbose=-1)
 
@@ -88,6 +90,34 @@ def design(samples: list[Sample], feats: dict[str, pd.DataFrame], codes: tuple[s
     for c in codes:
         X[f"is_{c}"] = [int(s.code == c) for s in samples]
     return X
+
+
+def live_columns(X: pd.DataFrame) -> list[str]:
+    """Features the live services can compute from Bybit candles: Bybit klines carry no taker-buy volume, and
+    the agents do not keep a funding history. The walk-forward was re-run without them (docs)."""
+    return [c for c in X.columns if "buy_share" not in c and not c.startswith("funding")]
+
+
+def export_live(samples: list[Sample], X: pd.DataFrame, codes: tuple[str, ...], out: Path = LIVE_MODEL,
+                filtered: tuple[str, ...] = LIVE_FILTERED) -> dict[str, Any]:
+    """Final model on every trade, for the live filter (`ml/live_filter.py`, scored without LightGBM)."""
+    import lightgbm as lgb
+
+    cols = live_columns(X)
+    y = np.array([s.win for s in samples])
+    m = lgb.LGBMClassifier(**LGB_PARAMS, random_state=7)
+    m.fit(X[cols], y)
+    names = np.array([s.code for s in samples])
+    doc = {
+        "version": 1, "trained_at": pd.Timestamp.now(tz="UTC").isoformat(),
+        "trained_until": max(s.known_at for s in samples).isoformat(), "trades": len(samples),
+        "candidates": list(codes), "filtered": list(filtered), "columns": cols,
+        "thresholds": {c: float(y[names == c].mean()) for c in codes if (names == c).any()},
+        "model": m.booster_.dump_model(),
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(doc, separators=(",", ":")))
+    return doc
 
 
 def walk_forward(samples: list[Sample], X: pd.DataFrame, end: pd.Timestamp) -> MetaResult:
@@ -178,8 +208,8 @@ def compare(res: MetaResult, symbols: list[str], n_trials: int) -> dict[str, Any
     return out
 
 
-def run(codes: tuple[str, ...] = CANDIDATES, symbols: list[str] | None = None, out: Path | None = None
-        ) -> dict[str, Any]:
+def run(codes: tuple[str, ...] = CANDIDATES, symbols: list[str] | None = None, out: Path | None = None,
+        export: bool = False) -> dict[str, Any]:
     from swarm_core.lab import data as D
 
     symbols = symbols or R.SYMBOLS
@@ -188,7 +218,10 @@ def run(codes: tuple[str, ...] = CANDIDATES, symbols: list[str] | None = None, o
     feats = {s: F.build(frames[s], "5m", "1h", DS.load_funding(s)) for s in symbols}
     samples = trade_samples(codes, frames)
     X = design(samples, feats, codes)
-    res = walk_forward(samples, X, R.END)
+    if export:
+        doc = export_live(samples, X, codes)
+        print(f"live model: {LIVE_MODEL} ({doc['trades']} trades, filtered {doc['filtered']})")
+    res = walk_forward(samples, X[live_columns(X)] if export else X, R.END)
     report = {
         "generated_at": pd.Timestamp.now(tz="UTC").isoformat(), "symbols": symbols, "candidates": list(codes),
         "trades": len(samples), "first_test": FIRST_TEST.isoformat(), "retrain_months": 3,

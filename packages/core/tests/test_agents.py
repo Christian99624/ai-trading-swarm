@@ -453,3 +453,22 @@ async def test_feed_poller_backs_off_on_429_and_keeps_headlines():
         now["t"] += 1200
         items, failed = await p.poll(c)
         assert calls["n"] == n + 1 and not failed and p.state["coindesk"].backoff_s == 0
+
+
+async def test_lab_limit_signal_keeps_its_levels_and_quarter_risk(btc, now):
+    c = ctx_for(btc, now, bars_from([100.0 + 0.2 * math.sin(i) for i in range(70)], spread=0.2))
+    c.states["1h"] = state(Regime.RANGE)
+    sig = {"strategy": "sa_msb_ob_cf", "signal": "LONG", "entry": 99.0, "stop_loss": 98.0, "take_profit": 100.0,
+           "order_kind": "limit", "valid_until": now.isoformat(), "risk_mult": 0.25}
+    c.lab = {"signals": [sig]}
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.LONG and o.levels.entry == D("99") and o.levels.take_profit == D("100")
+    c.opinions["entry"] = o
+    r = await RiskManagerAgent().run(c)  # 1R target: R:R check waived for the tested limit strategy
+    assert r.stance is not Stance.BLOCK
+    c2 = ctx_for(btc, now, c.bars["5m"])
+    c2.states["1h"] = state(Regime.RANGE)
+    c2.opinions["entry"] = op("entry", Stance.LONG, levels=o.levels, strategy="lab:sa_msb_ob_cf",
+                              data={"lab": sig | {"risk_mult": 1.0}})
+    full = await RiskManagerAgent().run(c2)
+    assert D(r.data["qty"]) * 4 == pytest.approx(D(full.data["qty"]), rel=D("0.01"))

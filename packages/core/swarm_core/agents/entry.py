@@ -109,6 +109,12 @@ class EntryAgent(BaseAgent):
             if sig.get("signal") not in ("LONG", "SHORT") or sig.get("stop_loss") is None:
                 continue
             side = Stance.LONG if sig["signal"] == "LONG" else Stance.SHORT
+            tick = ctx.instrument.tick_size
+            if sig.get("order_kind") == "limit":  # rests at the strategy's own price, levels as tested
+                lv = Levels(entry=_q(sig["entry"], tick), stop_loss=_q(sig["stop_loss"], tick),
+                            take_profit=_q(sig["take_profit"], tick))
+                return self.opinion(side, 0.7, f"{sig.get('reason', '')}; R:R {lv.rr:.2f}", levels=lv,
+                                    strategy=f"lab:{sig['strategy']}", data={"lab": sig})
             entry = ctx.bars[ctx.timeframe][-1].close  # market order now; keep the strategy's stop distance
             dist = abs(sig["entry"] - sig["stop_loss"])
             stop = entry - dist if side is Stance.LONG else entry + dist
@@ -118,7 +124,6 @@ class EntryAgent(BaseAgent):
                 tp = entry + tdist if side is Stance.LONG else max(entry - tdist, entry * MIN_SHORT_TARGET)
             else:
                 tp = None
-            tick = ctx.instrument.tick_size
             lv = Levels(entry=_q(entry, tick), stop_loss=_q(stop, tick),
                         take_profit=_q(tp if tp is not None else entry, tick))
             why = sig.get("reason", "")

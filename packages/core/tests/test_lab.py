@@ -368,7 +368,8 @@ def test_every_addable_strategy_enters_at_market_with_a_stop(base):
         if live_set.blocker(cls):
             continue
         plan = cls().plan(Data(base, "5m"))
-        assert all(o.kind == "market" for o in plan.orders) and plan.tp_line is None, code
+        kinds = ("market", "limit") if cls.live_limits else ("market",)  # limits rest via `pending`
+        assert all(o.kind in kinds for o in plan.orders) and plan.tp_line is None, code
 
 
 def test_next_lab_run_is_three_in_the_morning_in_amsterdam():
