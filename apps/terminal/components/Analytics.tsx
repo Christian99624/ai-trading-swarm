@@ -1,5 +1,6 @@
 "use client";
 
+import { CoinLink } from "@/components/CoinLink";
 import {
   AreaSeries, ColorType, CrosshairMode, LineSeries, createChart, type IChartApi, type UTCTimestamp,
 } from "lightweight-charts";
@@ -223,7 +224,7 @@ function BestWorst({ rows }: { rows: Position[] }) {
       <tbody>
         {pick.map((t) => (
           <tr key={t.id}>
-            <td><b className="font-bold">{t.symbol.replace(/USDT$/, "")}</b> <span className={`text-[11px] font-bold ${t.side === "buy" ? "text-up" : "text-down"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</span></td>
+            <td><CoinLink symbol={t.symbol} venue={t.venue}>{t.symbol.replace(/USDT$/, "")}</CoinLink> <span className={`text-[11px] font-bold ${t.side === "buy" ? "text-up" : "text-down"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</span></td>
             <td><span className="chip">{t.source.replace(/^(lab|agents):/, "")}</span></td>
             <td className={`mono text-right font-bold ${pnlClass(pnl(t))}`}>{signed(pnl(t))}</td>
           </tr>
@@ -244,7 +245,7 @@ function TradesTable({ rows }: { rows: Position[] }) {
           {[...rows].sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? "")).slice(0, 200).map((t) => (
             <tr key={t.id}>
               <td className="text-dim mono">{new Date(t.closed_at ?? t.opened_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
-              <td className="font-bold">{t.symbol.replace(/USDT$/, "")}</td>
+              <td><CoinLink symbol={t.symbol} venue={t.venue}>{t.symbol.replace(/USDT$/, "")}</CoinLink></td>
               <td className={`font-bold text-[11px] ${t.side === "buy" ? "text-up" : "text-down"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</td>
               <td><span className="chip">{t.source.replace(/^(lab|agents):/, "")}</span></td>
               <td className="text-dim">{EXIT_NAMES[t.close_reason ?? ""] ?? t.close_reason ?? "—"}</td>

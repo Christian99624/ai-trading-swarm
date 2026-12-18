@@ -1,5 +1,6 @@
 "use client";
 
+import { CoinLink } from "@/components/CoinLink";
 import { useEffect, useState } from "react";
 import { AnalyticsPanel } from "@/components/Analytics";
 import { PageHero } from "@/components/Brand";
@@ -60,7 +61,7 @@ function OpenPositions() {
           const ch = ((m - e) / e) * (p.side === "buy" ? 1 : -1);
           return (
             <tr key={p.id}>
-              <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
+              <td><CoinLink symbol={p.symbol} venue={p.venue} /> <span className="text-dim">{p.venue}</span></td>
               <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
               <td><span className="chip">{strategyOf(p).replace(/^(lab|agents):/, "")}</span></td>
               <td><RangeBar p={p} /></td>

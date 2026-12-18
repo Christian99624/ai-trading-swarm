@@ -29,13 +29,31 @@ export function ChartGrid() {
   const mobile = useIsMobile();
   const [mCount, setMCount] = useState(1);
 
+  // A coin clicked elsewhere (Главная, positions, news) lands on a chart: the one already showing it, else the
+  // first. `seen` is the click time already shown, saved with the layout so a reload doesn't repeat it.
+  const [seen, setSeen] = useState(0);
+  const focus = useStore((s) => s.chartFocus);
+  function show(ps: PaneConfig[], n: number, f: NonNullable<typeof focus>): PaneConfig[] {
+    const at = ps.findIndex((p, i) => i < n && p.symbol === f.symbol && p.venue === f.venue);
+    setActive(at >= 0 ? at : 0);
+    setSeen(f.n);
+    select({ venue: f.venue, symbol: f.symbol });
+    return at >= 0 ? ps : ps.map((x, j) => (j === 0 ? { ...x, venue: f.venue, symbol: f.symbol } : x));
+  }
   useEffect(() => {
+    let ps = panes, c = count, s = 0;
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-      if (saved?.panes?.length === 8) { setPanes(saved.panes); setCount(saved.count ?? 4); }
+      if (saved?.panes?.length === 8) { ps = saved.panes; c = saved.count ?? 4; s = saved.seen ?? 0; }
     } catch { /* ignore */ }
+    const f = useStore.getState().chartFocus;
+    if (f && f.n > s) ps = show(ps, mobile ? 1 : c, f); else setSeen(s);
+    setPanes(ps); setCount(c);
   }, []);
-  useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ panes, count })); }, [panes, count]);
+  useEffect(() => {
+    if (focus && focus.n > seen) setPanes(show(panes, mobile ? mCount : count, focus));
+  }, [focus]);
+  useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ panes, count, seen })); }, [panes, count, seen]);
   useEffect(() => {
     const n = Number(localStorage.getItem(MOBILE_KEY));
     if (MOBILE_LAYOUTS[n]) setMCount(n);

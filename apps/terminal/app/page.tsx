@@ -8,6 +8,7 @@ import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
 import { HomePage } from "@/components/HomePage";
 import { LabPanel } from "@/components/Lab";
+import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
 import { SideNav, TEST_TFS, TopNav, useViews } from "@/components/TopNav";
 import { AgentsPanel, DecisionTrace, ProposalsPanel } from "@/components/Agents";
@@ -21,6 +22,8 @@ export default function Terminal() {
     useStore.getState();
   const error = useStore((s) => s.error);
   const nav = useViews();
+  const focus = useStore((s) => s.chartFocus);
+  useEffect(() => { if (focus) nav.setView("terminal"); }, [focus]);
 
   useEffect(() => {
     api.portfolio().then(setPortfolio).catch(() => {});
@@ -51,6 +54,7 @@ export default function Terminal() {
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
       <TopNav {...nav} />
       {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
+      {nav.view === "news" && <div className="flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
       {nav.view === "terminal" && (
         <main className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_320px] grid-rows-[minmax(0,1fr)_240px] gap-3 px-6 py-4
           max-md:flex max-md:flex-col max-md:flex-none">

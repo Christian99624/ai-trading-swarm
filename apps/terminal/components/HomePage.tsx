@@ -2,11 +2,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { StatusPill } from "@/components/Agents";
+import { CoinLink } from "@/components/CoinLink";
 import { PageHero } from "@/components/Brand";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
+import { reconcile } from "@/lib/reconcile";
 import { useStore } from "@/lib/store";
-import type { AnalyticsSummary, DecisionDetail, DecisionSummary, Stance } from "@/lib/types";
+import type { AnalyticsSummary, DecisionDetail, DecisionSummary, Position, Stance } from "@/lib/types";
 
 /** Agent codes as people read them on the path map. */
 const AGENT_NAME: Record<string, string> = {
@@ -55,9 +57,15 @@ export function HomePage() {
   // The live store keeps only the latest 200 decisions (mostly no_trade), so trades are fetched on their own
   // and merged with the live feed for freshness.
   const [fetched, setFetched] = useState<DecisionSummary[]>([]);
+  // Positions are the truth for open / closed: a decision's own status can lag (see lib/reconcile.ts).
+  const [book, setBook] = useState<{ open: Position[]; closed: Position[] }>({ open: [], closed: [] });
+  const livePositions = useStore((s) => s.positions);
   useEffect(() => {
-    const load = () => Promise.all(["submitted", "executed", "closed"].map((st) => api.decisions({ status: st, limit: 300 })))
-      .then((ls) => setFetched(ls.flat())).catch(() => {});
+    const load = () => {
+      Promise.all(["submitted", "executed", "closed"].map((st) => api.decisions({ status: st, limit: 300 })))
+        .then((ls) => setFetched(ls.flat())).catch(() => {});
+      Promise.all([api.positions(), api.trades(1000)]).then(([open, closed]) => setBook({ open, closed })).catch(() => {});
+    };
     load();
     const t = setInterval(load, 30_000);
     return () => clearInterval(t);
@@ -66,8 +74,9 @@ export function HomePage() {
     const by = new Map<string, DecisionSummary>();
     for (const d of fetched) by.set(d.id, d);
     for (const d of decisions) if (isTrade(d)) by.set(d.id, d);
-    return [...by.values()].sort((a, b) => b.ts.localeCompare(a.ts));
-  }, [fetched, decisions]);
+    const open = livePositions.length ? livePositions : book.open;
+    return reconcile([...by.values()], open, book.closed).filter(isTrade).sort((a, b) => b.ts.localeCompare(a.ts));
+  }, [fetched, decisions, book, livePositions]);
   const symbols = useMemo(() => [...new Set(trades.map((d) => d.symbol))].sort(), [trades]);
   const rows = trades.filter((d) => {
     if (new Date(d.ts).getTime() < since) return false;
@@ -114,7 +123,7 @@ export function HomePage() {
                       <td className="tabular-nums text-dim" title={d.id}>#{d.id.slice(0, 6)}</td>
                       <td className="!py-2">
                         <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#e8eefc] text-[10px] font-extrabold text-accent mr-2 align-[-5px]">{d.symbol[0]}</span>
-                        <b className="font-bold">{d.symbol}</b>{d.side && <span className={`ml-2 text-[11px] font-bold ${sideCls(d.side)}`}>{sideLabel(d.side)}</span>}
+                        <CoinLink symbol={d.symbol} venue={d.venue} />{d.side && <span className={`ml-2 text-[11px] font-bold ${sideCls(d.side)}`}>{sideLabel(d.side)}</span>}
                       </td>
                       <td>{d.strategy ? <span className="chip">{d.strategy}</span> : <span className="text-dim">—</span>}</td>
                       <td className="tabular-nums">{d.side ? `${yes}/${all}` : <span className="text-dim">—</span>}</td>
@@ -130,7 +139,7 @@ export function HomePage() {
           <div className="px-4 py-2.5 text-[11.5px] text-dim">отклонённые и пустые сигналы скрыты: они в «Анализ → Решения»</div>
         </section>
         <aside className="panel px-4 py-4 min-w-0 max-md:px-2">
-          {current ? <DecisionPath id={current} /> : <div className="text-dim">Путь решения: выбери сделку</div>}
+          {current ? <DecisionPath id={current} live={trades.find((t) => t.id === current)} /> : <div className="text-dim">Путь решения: выбери сделку</div>}
         </aside>
       </div>
       <StatusBar />
@@ -254,7 +263,7 @@ function Link({ split }: { split: boolean }) {
   );
 }
 
-function DecisionPath({ id }: { id: string }) {
+function DecisionPath({ id, live }: { id: string; live?: DecisionSummary }) {
   const [d, setD] = useState<DecisionDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const open = useStore((s) => s.setOpenDecision);
@@ -279,7 +288,7 @@ function DecisionPath({ id }: { id: string }) {
   return (
     <div>
       <div className="flex items-center gap-2 mb-3">
-        <span className="text-[13px] font-semibold text-[#6b7488] truncate">Путь решения · <b className="mono text-text">#{d.id.slice(0, 6)}</b> {d.symbol}</span>
+        <span className="text-[13px] font-semibold text-[#6b7488] truncate">Путь решения · <b className="mono text-text">#{d.id.slice(0, 6)}</b> <CoinLink symbol={d.symbol} venue={d.venue} /></span>
         <button className="ml-auto text-[12px] font-bold text-accent hover:underline whitespace-nowrap" onClick={() => open(d.id)}>Полный трейс →</button>
       </div>
       <div className="w-[56%] mx-auto max-md:w-full">
@@ -309,11 +318,11 @@ function DecisionPath({ id }: { id: string }) {
         <Node title="Исполнение" sub={d.venue === "bybit" ? "Bybit" : d.venue}
           rows={[
             ["Ордер", d.order?.status?.toUpperCase() ?? (d.status === "no_trade" ? "—" : d.status), d.order?.status === "filled" ? "text-up" : "text-text"],
-            d.realized_pnl ? ["PnL", `${signed(d.realized_pnl)}${d.r_multiple ? ` · ${signed(d.r_multiple, 2)}R` : ""}`, pnlClass(d.realized_pnl)]
+            (live?.realized_pnl ?? d.realized_pnl) ? ["PnL", `${signed((live?.realized_pnl ?? d.realized_pnl)!)}${d.r_multiple ? ` · ${signed(d.r_multiple, 2)}R` : ""}`, pnlClass(live?.realized_pnl ?? d.realized_pnl)]
               : ["Цена", d.order?.avg_price ? fmtPrice(d.order.avg_price) : "—"],
           ]} />
       </div>
-      <div className="mt-4 px-3 py-2.5 rounded-xl bg-[#f2f6ff] border border-[#c9d6f5] flex items-center gap-2 text-[12.5px] font-semibold"><StatusPill status={d.status} /><span className="truncate">{d.summary}</span></div>
+      <div className="mt-4 px-3 py-2.5 rounded-xl bg-[#f2f6ff] border border-[#c9d6f5] flex items-center gap-2 text-[12.5px] font-semibold"><StatusPill status={live?.status ?? d.status} /><span className="truncate">{d.summary}</span></div>
     </div>
   );
 }

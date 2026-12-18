@@ -28,6 +28,9 @@ interface State {
   decisions: DecisionSummary[];
   markersVersion: number;
   openDecision: string | null;
+  /** Set (to the click time) each time a coin is clicked anywhere: the terminal opens and the active chart shows that coin. */
+  chartFocus: { venue: Venue; symbol: string; n: number } | null;
+  openChart: (venue: Venue, symbol: string) => void;
   setOpenDecision: (id: string | null) => void;
   refreshAgents: () => Promise<void>;
   onAgentAction: (kind: string | undefined, data: any) => void;
@@ -46,6 +49,9 @@ export const useStore = create<State>((set, get) => ({
   portfolio: null, positions: [], orders: [], trades: [], instruments: [], venues: [], kill: null, log: [],
   selection: { venue: "bybit", symbol: "BTCUSDT" }, wsConnected: false, error: null,
   agents: [], agentSettings: null, proposals: [], decisions: [], markersVersion: 0, openDecision: null,
+  chartFocus: null,
+  openChart: (venue, symbol) => set((st) => ({
+    chartFocus: { venue, symbol, n: Math.max(Date.now(), (st.chartFocus?.n ?? 0) + 1) }, selection: { venue, symbol } })),
   setOpenDecision: (openDecision) => set({ openDecision }),
   refreshAgents: async () => {
     try {

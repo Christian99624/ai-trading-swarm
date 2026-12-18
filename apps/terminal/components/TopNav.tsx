@@ -5,7 +5,7 @@ import { SwarmMark } from "./Brand";
 import { useStore } from "@/lib/store";
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "home" | "terminal" | "analysis" | "lab" | `test:${string}`;
+export type View = "home" | "terminal" | "analysis" | "lab" | "news" | `test:${string}`;
 
 const KEY = "swarm.view.v2";
 const OLD_KEY = "swarm.view.v1";
@@ -49,6 +49,7 @@ export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof 
         <Tab v="terminal">Терминал</Tab>
         <Tab v="analysis">Анализ</Tab>
         <Tab v="lab">Лаборатория</Tab>
+        <Tab v="news">Новости</Tab>
         <span className="w-px bg-line my-2.5 mx-2 shrink-0" />
         {tests.map((tf) => (
           <span key={tf} className="flex items-stretch shrink-0">
@@ -103,6 +104,7 @@ export function SideNav({ view, setView, tests, open, close }: ReturnType<typeof
       <Item v="terminal" icon="◫">Терминал</Item>
       <Item v="analysis" icon="∿">Анализ</Item>
       <Item v="lab" icon="⚗">Лаборатория</Item>
+      <Item v="news" icon="✉">Новости</Item>
       <div className="nav-group">Тесты по таймфреймам</div>
       {tests.map((tf) => (
         <div key={tf} className="group relative">

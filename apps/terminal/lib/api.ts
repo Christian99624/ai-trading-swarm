@@ -45,7 +45,7 @@ export const api = {
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
-  trades: () => req<Position[]>("/trades"),
+  trades: (limit?: number) => req<Position[]>(`/trades${limit ? `?limit=${limit}` : ""}`),
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),
