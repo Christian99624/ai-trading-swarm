@@ -165,6 +165,16 @@ export interface LabStrategy {
   in_sample: LabStats; out_of_sample: LabStats; in_sample_before_costs: LabStats; out_of_sample_before_costs: LabStats;
   per_symbol: Record<string, { in_sample: LabStats; out_of_sample: LabStats }>;
   by_year: Record<string, LabStats>; equity: [string, number][]; recent_trades: LabTrade[];
+  verdict_basic?: "PASS" | "WATCH" | "REJECT"; verdict_reasons_basic?: string[]; validation?: LabValidation;
+}
+/** Overfitting checks (stage 1): walk-forward, Deflated Sharpe, PBO within the strategy's family of variants. */
+export interface LabValidation {
+  walk_forward?: { n_windows: number; n_traded: number; positive_share: number | null; median_return: number | null;
+    worst_return: number | null; windows: { test_start: string; test_end: string; return_pct: number }[] };
+  deflated?: { dsr: number | null; psr: number | null; sharpe_annual: number | null; bar_sharpe_annual: number;
+    n_trials: number };
+  pbo?: { pbo: number; family: string[]; n_candidates: number; degradation_slope: number | null };
+  cost_stress_net_pnl?: number;
 }
 export interface LabPortfolio {
   name: string; rule: string; members: string[]; risk_per_trade?: number;
@@ -174,6 +184,8 @@ export interface LabResults {
   generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;
   equity0: number; risk_per_trade: number; costs: Record<string, number>; acceptance: Record<string, number>;
   strategies: LabStrategy[]; portfolios: LabPortfolio[]; timeframe?: string | null;
+  validation?: { n_trials: number; lab_pbo: { pbo: number; n_candidates: number } | null;
+    thresholds: { max_pbo: number; min_dsr: number; min_wf_positive: number; cost_stress: number } };
   live: {
     strategies: string[]; symbols: string[]; mode: string; per_strategy?: Record<string, string[]>; auto_add: boolean;
     entries: Record<string, LabLive>; blocked: Record<string, string>; suggested: Record<string, string[]>;
