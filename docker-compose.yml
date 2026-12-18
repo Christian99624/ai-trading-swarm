@@ -75,6 +75,19 @@ services:
     cpu_shares: 128
     mem_limit: 4g
 
+  # ML/RL training (docs/ml-rl-plan.md). Not started by `make up`: `docker compose --profile ml run --rm ml-trainer`.
+  ml-trainer:
+    build: { context: ., dockerfile: infra/Dockerfile.ml }
+    profiles: ["ml"]
+    environment:
+      LAB_SOURCE: bybit
+      LAB_DATA_DIR: /lab
+      OMP_NUM_THREADS: "2"
+    volumes: ["labdata:/lab"]
+    cpus: 2.0
+    cpu_shares: 128
+    mem_limit: 4g
+
   terminal:
     build: { context: ., dockerfile: infra/Dockerfile.terminal }
     ports: ["127.0.0.1:3000:3000"]
