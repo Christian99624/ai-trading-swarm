@@ -1,0 +1,28 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from swarm_core.lab.runner import SYMBOLS
+from swarm_core.ml import dataset
+from swarm_core.ml.labels import Barriers
+
+p = argparse.ArgumentParser(prog="python -m swarm_core.ml")
+sub = p.add_subparsers(dest="cmd", required=True)
+f = sub.add_parser("download-funding")
+f.add_argument("--symbols", nargs="*", default=SYMBOLS)
+f.add_argument("--start", default="2021-01")
+f.add_argument("--end", default="2026-11")
+b = sub.add_parser("build")
+b.add_argument("--symbols", nargs="*", default=SYMBOLS)
+b.add_argument("--tf", default="1h")
+b.add_argument("--out")
+b.add_argument("--tp-atr", type=float, default=Barriers.tp_atr)
+b.add_argument("--sl-atr", type=float, default=Barriers.sl_atr)
+b.add_argument("--horizon", type=int, default=Barriers.horizon)
+a = p.parse_args()
+if a.cmd == "download-funding":
+    files = dataset.download_funding(a.symbols, a.start, a.end)
+    print(f"{len(files)} monthly funding archives")
+else:
+    dataset.build(a.symbols, a.tf, Path(a.out) if a.out else None, Barriers(a.tp_atr, a.sl_atr, a.horizon))
