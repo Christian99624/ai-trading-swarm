@@ -325,6 +325,11 @@ export function StrategiesTable() {
   const [edit, setEdit] = useState<StrategyInfo | null>(null);
   const [removing, setRemoving] = useState<StrategyInfo | null>(null);
   const [auto, setAuto] = useState<boolean | null>(null);
+  // Coins the lab tests (LAB_SYMBOLS on the server); the built-in list is only a fallback while it loads.
+  const [labCoins, setLabCoins] = useState<string[]>(LAB_COINS);
+  useEffect(() => {
+    void api.labResults().then((d) => { if (d.live?.symbols?.length) setLabCoins(d.live.symbols); }).catch(() => {});
+  }, []);
   const load = () => {
     void api.strategies().then(setRows).catch(() => {});
     void api.labLive().then((d) => setAuto(d.auto_add)).catch(() => {});
@@ -342,7 +347,7 @@ export function StrategiesTable() {
       <span className="text-dim">Добавить стратегию: вкладка «Лаборатория», кнопка «+»</span>
     </div>
     {edit && <LabLiveDialog code={lab(edit)} name={edit.name} verdict={edit.verdict} reasons={[]} editing
-      timeframe={edit.timeframe ?? ""} all={LAB_COINS} initial={edit.symbols ?? []} onClose={() => setEdit(null)}
+      timeframe={edit.timeframe ?? ""} all={[...new Set([...labCoins, ...(edit.symbols ?? [])])]} initial={edit.symbols ?? []} onClose={() => setEdit(null)}
       onSave={(s) => api.labSymbols(lab(edit), s)} onDone={load} />}
     {removing && <RemoveLabDialog code={lab(removing)} name={removing.name} onClose={() => setRemoving(null)} onDone={load} />}
     <table className="grid-table text-[11px]">

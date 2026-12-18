@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import type { LabStrategy } from "@/lib/types";
 
 /** Coins the lab tested (LAB_SYMBOLS on the server, which checks the choice again). */
+/** Fallback coin list until the server's LAB_SYMBOLS arrive from /lab/results. */
 export const LAB_COINS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"];
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
