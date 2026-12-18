@@ -11,7 +11,7 @@ import { LabPanel } from "@/components/Lab";
 import { TestPage } from "@/components/TestPage";
 import { SideNav, TEST_TFS, TopNav, useViews } from "@/components/TopNav";
 import { AgentsPanel, DecisionTrace, ProposalsPanel } from "@/components/Agents";
-import { EventLog, OrderBookPanel } from "@/components/Panels";
+import { EventLog, SideRail } from "@/components/Panels";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { hub } from "@/lib/ws";
@@ -52,28 +52,24 @@ export default function Terminal() {
       <TopNav {...nav} />
       {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
       {nav.view === "terminal" && (
-        <main className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_300px] grid-rows-[minmax(0,1fr)_220px] gap-3 p-3
+        <main className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_320px] grid-rows-[minmax(0,1fr)_240px] gap-3 px-6 py-4
           max-md:flex max-md:flex-col max-md:flex-none">
           <ChartGrid />
-          <aside className="row-span-2 flex flex-col gap-3 min-h-0 overflow-auto max-md:order-last max-md:overflow-visible">
-            <ProposalsPanel />
-            <OrderBookPanel />
-            <AgentsPanel />
-            <EventLog />
+          <aside className="row-span-2 min-h-0 max-md:order-last">
+            <SideRail proposals={<ProposalsPanel />} agents={<AgentsPanel />} log={<EventLog />} />
           </aside>
           <BottomTabs />
         </main>
       )}
       {nav.view === "analysis" && (
         <div className="flex-1 min-h-0 overflow-auto">
-          <PageHero index="II.01" crumb="АНАЛИЗ / СЧЁТ / РЕШЕНИЯ РОЯ" title="Анализ" tail=", счёт и решения роя" />
-          <div className="px-4 pb-6 max-md:px-0"><AnalysisPage /></div>
+          <AnalysisPage />
         </div>
       )}
       {nav.view === "lab" && (
         <div className="flex-1 min-h-0 overflow-auto">
           <PageHero index="III.01" crumb="ЛАБОРАТОРИЯ / БЭКТЕСТЫ / BYBIT" title="Лаборатория" tail=", проверка стратегий на истории" />
-          <div className="px-4 pb-6 max-md:px-0"><LabPanel /></div>
+          <div className="px-6 pb-6 max-md:px-2"><LabPanel /></div>
         </div>
       )}
       {nav.view.startsWith("test:") && (
@@ -81,7 +77,7 @@ export default function Terminal() {
           <PageHero index={`IV.${String(TEST_TFS.indexOf(nav.view.slice(5) as never) + 1).padStart(2, "0")}`}
             crumb={`ТЕСТЫ / ТАЙМФРЕЙМ ${nav.view.slice(5).toUpperCase()}`} title={`Тест ${nav.view.slice(5)}`}
             tail=", все стратегии на одном таймфрейме" />
-          <div className="px-4 pb-6 max-md:px-0"><TestPage tf={nav.view.slice(5)} /></div>
+          <div className="px-6 pb-6 max-md:px-2"><TestPage tf={nav.view.slice(5)} /></div>
         </div>
       )}
       </div>

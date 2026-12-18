@@ -100,12 +100,15 @@ export function RemoveLabDialog({ code, name, onDone, onClose }: {
 export function AutoAddSwitch({ on, onChange }: { on: boolean; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   return (
-    <label className="inline-flex items-center gap-2 cursor-pointer" title="Действует для новых прогонов лаборатории">
-      <input type="checkbox" checked={on} disabled={busy} onChange={async () => {
+    <label className="inline-flex items-center gap-2 cursor-pointer font-semibold" title="Действует для новых прогонов лаборатории">
+      <input type="checkbox" className="sr-only peer" checked={on} disabled={busy} onChange={async () => {
         setBusy(true);
         try { await api.labAutoAdd(!on); onChange(); } catch { /* the switch keeps its state */ } finally { setBusy(false); }
       }} />
-      Автоматически добавлять стратегии с вердиктом PASS
+      <span aria-hidden className={`relative w-8 h-[18px] rounded-full transition-colors ${on ? "bg-accent" : "bg-[#d5dae4]"}`}>
+        <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white shadow transition-all ${on ? "left-[16px]" : "left-[2px]"}`} />
+      </span>
+      Автодобавлять PASS
     </label>
   );
 }

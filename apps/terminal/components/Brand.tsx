@@ -16,11 +16,11 @@ export function PageHero({ crumb, title, tail, children }: {
   return (
     <div className="px-6 pt-5 pb-1 max-md:px-3 max-md:pt-3">
       <div className="text-[11px] text-dim font-semibold tracking-[.02em]">{crumb.toLowerCase().replace(/ \/ /g, " · ")}</div>
-      <div className="flex items-end justify-between gap-4 mt-1">
+      <div className="flex items-end justify-between gap-4 mt-1 max-md:flex-col max-md:items-start max-md:gap-2">
         <h1 className="text-[26px] font-extrabold tracking-[-0.03em] leading-tight max-md:text-[20px]">
-          {title}{tail && <span className="text-[#b5bccb] font-bold">{tail}</span>}
+          {title}{tail && <span className="text-[#b5bccb] font-bold max-md:hidden">{tail}</span>}
         </h1>
-        {children && <div className="flex items-end gap-6">{children}</div>}
+        {children && <div className="flex items-end gap-6 max-md:flex-wrap max-md:gap-2 max-md:max-w-full max-md:overflow-x-auto">{children}</div>}
       </div>
     </div>
   );

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { AnalyticsPanel } from "@/components/Analytics";
+import { PageHero } from "@/components/Brand";
 import { StatusPill } from "@/components/Agents";
 import { api } from "@/lib/api";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
@@ -15,22 +16,11 @@ const pct = (v: number | null | undefined, d = 0) => (v == null ? "—" : `${(v 
 /** Top-level "Анализ" page: account analytics plus live positions, strategies vs their backtest, decision feed. */
 export function AnalysisPage() {
   return (
-    <AnalyticsPanel>
-      <div className="grid grid-cols-1 xl:grid-cols-[1.3fr_1.1fr_0.9fr] gap-2">
-        <Box title="Открытые позиции" hint="стоп ▮  вход │  цена ●  тейк ▮"><OpenPositions /></Box>
-        <Box title="Стратегии в paper" hint="сравнение с бэктестом"><StrategiesVsBacktest /></Box>
-        <Box title="Решения агентов" hint="● live"><DecisionFeed /></Box>
-      </div>
-    </AnalyticsPanel>
-  );
-}
-
-function Box({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="panel min-w-0">
-      <div className="panel-title"><span>{title}</span>{hint && <span className="ml-auto text-dim normal-case tracking-normal">{hint}</span>}</div>
-      <div className="p-2 overflow-auto">{children}</div>
-    </div>
+    <AnalyticsPanel
+      hero={(controls) => (
+        <PageHero index="II.01" crumb="АНАЛИЗ / СЧЁТ BYBIT DEMO" title="Анализ" tail=" · как идёт торговля">{controls}</PageHero>
+      )}
+      positions={<OpenPositions />} strategies={<StrategiesVsBacktest />} decisions={<DecisionFeed />} />
   );
 }
 
@@ -58,7 +48,7 @@ export function RangeBar({ p }: { p: Position }) {
 function OpenPositions() {
   const positions = useStore((s) => s.positions);
   const decisions = useStore((s) => s.decisions);
-  if (!positions.length) return <div className="text-dim">открытых позиций нет</div>;
+  if (!positions.length) return <div className="px-4 pb-4 text-dim">открытых позиций нет</div>;
   const strategyOf = (p: Position) =>
     decisions.find((d) => d.symbol === p.symbol && d.status === "open")?.strategy ?? p.source;
   return (
@@ -72,7 +62,7 @@ function OpenPositions() {
             <tr key={p.id}>
               <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
               <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
-              <td><span className="border border-accent/60 text-accent px-1 rounded-sm text-[10px]">{strategyOf(p)}</span></td>
+              <td><span className="chip">{strategyOf(p).replace(/^(lab|agents):/, "")}</span></td>
               <td><RangeBar p={p} /></td>
               <td className={`tabular-nums ${pnlClass(ch)}`}>{signed(ch * 100)}%
                 <span className="text-dim"> {p.unrealized_pnl ? signed(p.unrealized_pnl) : ""}</span></td>
@@ -95,7 +85,7 @@ function StrategiesVsBacktest() {
     const t = setInterval(load, 60_000);
     return () => clearInterval(t);
   }, []);
-  if (!rows.length) return <div className="text-dim">сделок агентов пока нет</div>;
+  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок агентов пока нет</div>;
   return (
     <table className="grid-table">
       <thead><tr><th>Стратегия</th><th>Сделок</th><th>Винрейт</th><th>PF</th><th>PnL</th>
@@ -106,15 +96,14 @@ function StrategiesVsBacktest() {
           const bt = lab?.strategies.find((s) => s.code === code);
           return (
             <tr key={r.key}>
-              <td>{code} <span className="text-dim">{bt ? "лаборатория" : "агенты"}</span></td>
+              <td><b className="font-bold">{code}</b> <span className="text-dim">{bt ? "лаборатория" : "агенты"}</span></td>
               <td className="tabular-nums">{r.trades}</td>
               <td className="tabular-nums">{pct(r.win_rate)}</td>
               <td className="tabular-nums">{ratio(r.profit_factor)}</td>
               <td className={`tabular-nums ${pnlClass(r.net_pnl)}`}>{signed(r.net_pnl)}</td>
               <td className="tabular-nums text-dim">{ratio(bt?.out_of_sample.profit_factor)}</td>
               <td className="tabular-nums text-dim">{pct(bt?.out_of_sample.win_rate)}</td>
-              <td className={bt ? (bt.verdict === "PASS" ? "text-up" : bt.verdict === "WATCH" ? "text-accent" : "text-down") : "text-dim"}>
-                {bt?.verdict ?? "—"}</td>
+              <td>{bt ? <span className={`pill ${bt.verdict === "PASS" ? "pill-ok" : bt.verdict === "WATCH" ? "pill-wait" : "pill-no"}`}>{bt.verdict}</span> : <span className="text-dim">—</span>}</td>
             </tr>
           );
         })}
@@ -127,9 +116,9 @@ function StrategiesVsBacktest() {
 function DecisionFeed() {
   const decisions = useStore((s) => s.decisions);
   const open = useStore((s) => s.setOpenDecision);
-  if (!decisions.length) return <div className="text-dim">решений пока нет</div>;
+  if (!decisions.length) return <div className="px-4 pb-4 text-dim">решений пока нет</div>;
   return (
-    <div className="space-y-0.5 max-h-[300px] overflow-auto">
+    <div className="px-3 pb-3 space-y-0.5 max-h-[600px] overflow-auto">
       {decisions.slice(0, 60).map((d) => {
         const tone = d.side === "buy" || d.side === "long" ? "text-up" : d.side === "sell" || d.side === "short" ? "text-down" : "text-dim";
         return (

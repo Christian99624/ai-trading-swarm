@@ -86,3 +86,6 @@ table.grid-table tbody tr:hover td { background: #f8faff; }
   table.grid-table { display: block; overflow-x: auto; max-width: 100%; }
   .grid > * { min-width: 0; }
 }
+
+/* A panel shown inside another card (terminal side rail): no second frame. */
+.embed > .panel, .embed .panel { border: none; box-shadow: none; border-radius: 0; background: transparent; }

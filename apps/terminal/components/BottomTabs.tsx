@@ -19,10 +19,10 @@ export function BottomTabs() {
 
   return (
     <div className="panel flex flex-col min-h-0 h-full max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]">
-      <div className="flex border-b border-line text-[11px] overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
+      <div className="flex border-b border-line px-2 overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
         {TABS.map((t) => (
-          <button key={t} className="tab" data-active={tab === t} onClick={() => setTab(t)}>
-            {t}{count[t] ? ` (${count[t]})` : ""}
+          <button key={t} className="tab flex items-center gap-1.5" data-active={tab === t} onClick={() => setTab(t)}>
+            {t}{count[t] ? <span className={`text-[10.5px] rounded-full px-1.5 ${tab === t ? "bg-[#e8eefc] text-accent" : "bg-[#f2f4f8] text-dim"}`}>{count[t]}</span> : null}
           </button>
         ))}
       </div>
@@ -71,8 +71,8 @@ function PositionsTable({ rows }: { rows: Position[] }) {
       <tbody>
         {rows.map((p) => (
           <tr key={p.id}>
-            <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
-            <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
+            <td><b className="font-bold">{p.symbol}</b> <span className="text-dim">{p.venue}</span></td>
+            <td><span className={`pill ${p.side === "buy" ? "pill-ok" : "pill-no"}`}>{p.side === "buy" ? "LONG" : "SHORT"}</span></td>
             <td className="tabular-nums">{p.qty}</td>
             <td className="tabular-nums">{fmtPrice(p.avg_entry)}</td>
             <td className="tabular-nums">{fmtPrice(p.mark)}</td>
@@ -130,8 +130,8 @@ function TradesTable({ rows }: { rows: Position[] }) {
         {rows.map((p) => (
           <tr key={p.id}>
             <td className="text-dim">{p.closed_at ? time(p.closed_at) : ""}</td>
-            <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
-            <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
+            <td><b className="font-bold">{p.symbol}</b> <span className="text-dim">{p.venue}</span></td>
+            <td><span className={`pill ${p.side === "buy" ? "pill-ok" : "pill-no"}`}>{p.side === "buy" ? "LONG" : "SHORT"}</span></td>
             <td className="tabular-nums">{p.qty}</td>
             <td className="tabular-nums">{fmtPrice(p.avg_entry)}</td>
             <td className="tabular-nums">{fmtPrice(p.exit_price)}</td>

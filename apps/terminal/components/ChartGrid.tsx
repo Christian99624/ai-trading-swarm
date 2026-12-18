@@ -47,17 +47,21 @@ export function ChartGrid() {
   const pick = mobile ? setMCount : setCount;
 
   return (
-    <div className="flex flex-col min-h-0 h-full gap-1 max-md:h-auto">
-      <div className="flex items-center gap-1 text-[12px] font-bold text-[#4a5468] px-1">
-        <span className="mr-1">Графики</span>
-        {Object.keys(layouts).map((k) => (
-          <button key={k} onClick={() => pick(Number(k))}
-            className={`px-1.5 py-0.5 rounded border max-md:px-2.5 max-md:py-1 ${Number(k) === n ? "border-text text-text" : "border-line hover:text-text"}`}>
-            {k}
-          </button>
-        ))}
+    <div className="flex flex-col min-h-0 h-full gap-2 max-md:h-auto">
+      <div className="flex items-center gap-2 text-[12px] font-semibold text-dim px-1 pb-1">
+        <span className="text-[14px] font-extrabold text-text mr-2">Графики</span>
+        <span>Сетка</span>
+        <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px]">
+          {Object.keys(layouts).map((k) => (
+            <button key={k} onClick={() => pick(Number(k))}
+              className={`px-2.5 py-0.5 rounded-[7px] max-md:px-3 max-md:py-1 ${Number(k) === n ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
+              {k}
+            </button>
+          ))}
+        </div>
+        <span className="ml-auto max-md:hidden">клик по графику выбирает монету для стакана и ордеров</span>
       </div>
-      <div className={`grid gap-1 flex-1 min-h-0 max-md:flex-none ${layouts[n]}`}>
+      <div className={`grid gap-3 flex-1 min-h-0 max-md:flex-none ${layouts[n]}`}>
         {panes.slice(0, n).map((p, i) => (
           <ChartPane key={i} cfg={p} active={i === active}
             onActivate={() => { setActive(i); select({ venue: p.venue, symbol: p.symbol }); }}
