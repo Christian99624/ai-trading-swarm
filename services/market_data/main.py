@@ -25,6 +25,7 @@ from swarm_core.db.models import (
     FlowBarRow,
     InstrumentRow,
     LiquidationRow,
+    PositioningRow,
 )
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import (
@@ -41,6 +42,9 @@ from swarm_core.log import setup_logging
 log = structlog.get_logger("market_data")
 TRADE_BATCH = 500
 TRADE_FLUSH_S = 0.1
+POSITIONING_EVERY_S = 300
+POSITIONING_PAUSE_S = 0.5  # between symbols: the venues' data endpoints have their own, lower rate limits
+POSITIONING_BACKFILL = 500  # 5m periods (~41 h) on the first round
 
 ADAPTERS: dict[str, type[MarketDataAdapter]] = {"binance": BinanceFutures, "bybit": BybitLinear}
 
@@ -126,6 +130,31 @@ class MarketDataService:
                     log.info("backfill", venue=name, symbol=sym, tf=tf, n=len(candles))
                 except Exception as e:  # keep going: one bad symbol must not stop the feed
                     log.error("backfill_failed", venue=name, symbol=sym, tf=tf, error=str(e))
+
+    async def poll_positioning(self, name: str, adapter: MarketDataAdapter, symbols: list[str]) -> None:
+        """Long/short and taker ratios every 5 minutes; the first round fetches the last POSITIONING_BACKFILL
+        periods so a restart leaves no hole. Inputs for the ML filter (docs/ml-rl-plan.md)."""
+        limit = POSITIONING_BACKFILL
+        while True:
+            n = 0
+            for sym in symbols:
+                try:
+                    rows = await adapter.positioning(sym, limit)
+                except Exception as e:  # REST hiccup: the next round fetches a few periods back
+                    log.warning("positioning_failed", venue=name, symbol=sym, error=str(e)[:200])
+                    continue
+                if rows:
+                    async with self.Session() as s:
+                        await s.execute(insert(PositioningRow).values(
+                            [dict(venue=name, symbol=sym, ts=r["ts"], ls_account=r.get("ls_account"),
+                              ls_top_position=r.get("ls_top_position"), taker_buy_sell=r.get("taker_buy_sell"))
+                             for r in rows]).on_conflict_do_nothing())
+                        await s.commit()
+                    n += len(rows)
+                await asyncio.sleep(POSITIONING_PAUSE_S)
+            log.info("positioning", venue=name, rows=n, periods=limit)
+            limit = 3
+            await asyncio.sleep(POSITIONING_EVERY_S)
 
     async def on_event(self, ev) -> None:
         if isinstance(ev, OrderBook):
@@ -215,10 +244,12 @@ class MarketDataService:
         adapter = ADAPTERS[name]()
         await self.bootstrap(name, adapter, backfill=False)
         filler = asyncio.create_task(self.backfill(name, adapter, self.cfg.symbols))
+        poller = asyncio.create_task(self.poll_positioning(name, adapter, self.cfg.symbols))
         try:
             await self._stream(name, adapter)
         finally:
             filler.cancel()
+            poller.cancel()
 
     async def _stream(self, name: str, adapter: MarketDataAdapter) -> None:
         last_hb = 0.0

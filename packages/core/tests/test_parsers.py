@@ -172,3 +172,32 @@ async def test_market_data_streams_while_backfilling(monkeypatch):
     with pytest.raises(RuntimeError):
         await svc._run_venue_once("fake")
     assert seen == [0, 1, 2] and not filled  # live events did not wait for the history
+
+
+async def test_positioning_parsers():
+    import httpx
+    from swarm_core.adapters.binance.client import BinanceFutures
+    from swarm_core.adapters.bybit.client import BybitLinear
+
+    def bn_handler(req: httpx.Request) -> httpx.Response:
+        key = "buySellRatio" if "taker" in req.url.path else "longShortRatio"
+        val = {"globalLongShortAccountRatio": "1.5", "topLongShortPositionRatio": "0.9",
+               "takerlongshortRatio": "1.1"}[req.url.path.rsplit("/", 1)[1]]
+        return httpx.Response(200, json=[{"symbol": "BTCUSDT", key: val, "timestamp": 1700000100000},
+                                         {"symbol": "BTCUSDT", key: val, "timestamp": 1700000400000}])
+
+    bn = BinanceFutures(http=httpx.AsyncClient(base_url="https://fapi.binance.com",
+                                               transport=httpx.MockTransport(bn_handler)))
+    rows = await bn.positioning("BTCUSDT", 2)
+    assert len(rows) == 2 and rows[0]["ls_account"] == D("1.5") and rows[0]["ls_top_position"] == D("0.9")
+    assert rows[1]["taker_buy_sell"] == D("1.1") and rows[0]["ts"] < rows[1]["ts"]
+
+    def bb_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"retCode": 0, "result": {"list": [
+            {"symbol": "BTCUSDT", "buyRatio": "0.6", "sellRatio": "0.4", "timestamp": "1700000400000"},
+            {"symbol": "BTCUSDT", "buyRatio": "0.5", "sellRatio": "0.5", "timestamp": "1700000100000"}]}})
+
+    bb = BybitLinear(http=httpx.AsyncClient(base_url="https://api.bybit.com",
+                                            transport=httpx.MockTransport(bb_handler)))
+    rows = await bb.positioning("BTCUSDT", 2)
+    assert [r["ls_account"] for r in rows] == [D("1"), D("1.5")]

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import httpx
@@ -136,6 +136,19 @@ class BinanceFutures(MarketDataAdapter):
         finally:
             for t in tasks:
                 t.cancel()
+
+    async def positioning(self, symbol: str, limit: int = 3) -> list[dict]:
+        """Binance futures data endpoints (5m periods, last 30 days available)."""
+        rows: dict[int, dict] = {}
+        for path, key, field in (("/futures/data/globalLongShortAccountRatio", "longShortRatio", "ls_account"),
+                                 ("/futures/data/topLongShortPositionRatio", "longShortRatio", "ls_top_position"),
+                                 ("/futures/data/takerlongshortRatio", "buySellRatio", "taker_buy_sell")):
+            r = await self.http.get(path, params={"symbol": symbol, "period": "5m", "limit": limit})
+            r.raise_for_status()
+            for item in r.json():
+                ts = int(item["timestamp"])
+                rows.setdefault(ts, {"ts": datetime.fromtimestamp(ts / 1000, UTC)})[field] = Decimal(str(item[key]))
+        return [rows[k] for k in sorted(rows)]
 
     async def aclose(self) -> None:
         await self.http.aclose()

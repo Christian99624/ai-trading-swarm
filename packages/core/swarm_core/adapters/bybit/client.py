@@ -136,6 +136,16 @@ class BybitLinear(MarketDataAdapter):
             finally:
                 pinger.cancel()
 
+    async def positioning(self, symbol: str, limit: int = 3) -> list[dict]:
+        """Bybit account long/short ratio (buyRatio / sellRatio of accounts) per 5m period."""
+        out = []
+        for item in await self._get("/v5/market/account-ratio", {"category": "linear", "symbol": symbol,
+                                                                  "period": "5min", "limit": limit}):
+            buy, sell = Decimal(item["buyRatio"]), Decimal(item["sellRatio"])
+            out.append({"ts": datetime.fromtimestamp(int(item["timestamp"]) / 1000, UTC),
+                        "ls_account": (buy / sell).quantize(Decimal("1E-8")) if sell > 0 else None})
+        return sorted(out, key=lambda r: r["ts"])
+
     async def aclose(self) -> None:
         await self.http.aclose()
 
