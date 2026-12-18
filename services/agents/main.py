@@ -44,6 +44,7 @@ from swarm_core.db.models import (
     DecisionStepRow,
     FlowBarRow,
     LiquidationRow,
+    OrderRow,
     PositionRow,
     RiskLimitsRow,
     StrategyRow,
@@ -65,6 +66,9 @@ GROUP = "agents"
 CONTEXT_BARS = 300
 LAB_RETRY_S = 60
 LIMIT_MAX_DISTANCE = 0.009  # lab limit orders farther from the price are not sent (risk engine: 1% of mid)
+RECONCILE_EVERY = 40  # housekeeping rounds of 15 s: every 10 minutes
+RECONCILE_LOOKBACK = timedelta(days=14)
+STUCK_SUBMITTED = timedelta(hours=24)  # a submitted order with no order row and no position after this
 ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
 LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
 STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
@@ -79,6 +83,15 @@ STRATEGIES = {
 }
 NO_LLM = {"scalper", "risk_manager"}  # by design: these never call the LLM
 LAB_ADAPTERS: dict[str, type[MarketDataAdapter]] = {"binance": BinanceFutures, "bybit": BybitLinear}
+
+
+def pending_ttl(valid_until: str | None, now: datetime | None = None) -> int:
+    """Seconds to remember a sent order: an hour, or until an hour after a resting limit order's end (a 4h
+    strategy's limit rests up to 8 hours; a fill after the key expired would go unmanaged)."""
+    if valid_until is None:
+        return 3600
+    left = (datetime.fromisoformat(valid_until) - (now or datetime.now(UTC))).total_seconds()
+    return max(3600, int(left) + 3600)
 
 
 def _f(x: Decimal | None) -> float:
@@ -577,7 +590,7 @@ class AgentsService:
                 "decision_id": str(p.decision_id), "venue": p.venue, "symbol": p.symbol, "side": p.side,
                 "initial_stop": str(p.stop_loss), "take_profit": str(p.take_profit), "strategy": p.strategy_code,
                 "lab_timeframe": lab_tf,
-            }, ex=3600)
+            }, ex=pending_ttl(lim["valid_until"] if lim else None))
             await self.bus.publish(S.ORDER_REQUESTS, order, kind="order")
             await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
 
@@ -757,13 +770,67 @@ class AgentsService:
                 await self.bus.ack(stream, GROUP, msg_id)
 
     async def housekeeping(self) -> None:
+        n = 0
         while True:
             await asyncio.sleep(15)
             try:
                 await self.expire_proposals()
                 await self.manage_positions()
+                if n % RECONCILE_EVERY == 0:
+                    await self.reconcile_decisions()
             except Exception as e:
                 log.error("housekeeping_failed", error=str(e))
+            n += 1
+
+    async def reconcile_decisions(self, now: datetime | None = None) -> dict[str, int]:
+        """Bring decision statuses in line with positions and orders when an event was missed: a fill after the
+        pending key expired, a second decision on a coin that replaced the managed key, a limit order that ended
+        without its event. Positions carry the decision id of the order that opened them."""
+        now = now or datetime.now(UTC)
+        done = {"closed": 0, "adopted": 0, "expired": 0}
+        async with self.Session() as s:
+            rows = (await s.scalars(select(DecisionRow).where(
+                DecisionRow.status.in_(("submitted", "executed")), DecisionRow.closed_at.is_(None),
+                DecisionRow.ts >= now - RECONCILE_LOOKBACK))).all()
+            for d in rows:
+                prow = await s.scalar(select(PositionRow).where(PositionRow.decision_id == d.id)
+                                      .order_by(desc(PositionRow.opened_at)).limit(1))
+                order = await s.scalar(select(OrderRow).where(OrderRow.client_order_id == d.client_order_id)) \
+                    if d.client_order_id else None
+                key = S.managed_key(d.venue, d.symbol)
+                m = await self.bus.get_json(key)
+                mine = m is not None and m.get("decision_id") == str(d.id)
+                if prow is not None and prow.closed_at is not None and not mine:
+                    stop = order.stop_loss if order is not None else None
+                    net = prow.realized_pnl - prow.fees
+                    risk = abs(prow.avg_entry - stop) * prow.qty if stop is not None else Decimal(0)
+                    d.status, d.closed_at, d.realized_pnl = "closed", prow.closed_at, net
+                    d.r_multiple = (net / risk).quantize(Decimal("0.0001")) if risk else None
+                    done["closed"] += 1
+                elif prow is not None and prow.closed_at is None and m is None:
+                    # filled while nobody was listening: manage it like any agent position
+                    lab_tf = None
+                    if (d.strategy_code or "").startswith("lab:"):
+                        live = await live_set.entries(s, self.cfg)
+                        lab_tf = live.get(d.strategy_code.removeprefix("lab:"), {}).get("timeframe")
+                    stop = order.stop_loss if order is not None and order.stop_loss is not None else prow.stop_loss
+                    await self.bus.set_json(key, {
+                        "decision_id": str(d.id), "venue": d.venue, "symbol": d.symbol, "side": prow.side,
+                        "initial_stop": str(stop), "stop_loss": str(prow.stop_loss or stop),
+                        "take_profit": str(prow.take_profit), "strategy": d.strategy_code, "lab_timeframe": lab_tf,
+                        "entry": str(prow.avg_entry), "opened_at": prow.opened_at.isoformat(),
+                        "client_order_id": d.client_order_id})
+                    d.status = "executed"
+                    done["adopted"] += 1
+                elif prow is None and d.status == "submitted" and (
+                        (order is not None and order.status in ("rejected", "canceled", "expired"))
+                        or (order is None and now - d.ts > STUCK_SUBMITTED)):
+                    d.status = "rejected" if order is not None and order.status == "rejected" else "expired"
+                    done["expired"] += 1
+            await s.commit()
+        if any(done.values()):
+            log.info("decisions_reconciled", **done)
+        return done
 
     async def news_loop(self) -> None:
         poller = FeedPoller()

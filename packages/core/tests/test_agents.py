@@ -476,3 +476,93 @@ async def test_lab_limit_signal_keeps_its_levels_and_quarter_risk(btc, now):
                               data={"lab": sig | {"risk_mult": 1.0}})
     full = await RiskManagerAgent().run(c2)
     assert D(r.data["qty"]) * 4 == pytest.approx(D(full.data["qty"]), rel=D("0.01"))
+
+
+# ---- decision bookkeeping when an event was missed ------------------------------------------------
+
+def test_pending_ttl_covers_a_long_resting_limit():
+    from datetime import UTC, datetime, timedelta
+
+    from services.agents.main import pending_ttl
+
+    now = datetime(2026, 12, 18, 12, tzinfo=UTC)
+    assert pending_ttl(None, now) == 3600
+    assert pending_ttl((now - timedelta(minutes=5)).isoformat(), now) == 3600  # already over
+    assert pending_ttl((now + timedelta(hours=8)).isoformat(), now) == 9 * 3600
+
+
+class _Sess:
+    def __init__(self, decisions, positions, orders):
+        self.d, self.p, self.o = decisions, positions, orders
+        self.committed = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def scalars(self, q):
+        rows = self.d
+
+        class R:
+            def all(self):
+                return rows
+        return R()
+
+    async def scalar(self, q):
+        ent = q.column_descriptions[0]["entity"].__name__
+        crit = str(q.compile(compile_kwargs={"literal_binds": True}))
+        if ent == "PositionRow":
+            return next((p for p in self.p if str(p.decision_id).replace("-", "") in crit.replace("-", "")), None)
+        return next((o for o in self.o if f"'{o.client_order_id}'" in crit), None)
+
+    async def commit(self):
+        self.committed = True
+
+
+async def test_reconcile_books_missed_closes_adopts_fills_and_expires_limits():
+    import uuid
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal as D
+
+    from swarm_core.db.models import DecisionRow, OrderRow, PositionRow
+
+    from services.agents.main import AgentsService
+
+    now = datetime(2026, 12, 18, 12, tzinfo=UTC)
+
+    def dec(coid, status, sym):
+        return DecisionRow(id=uuid.uuid4(), ts=now - timedelta(hours=3), venue="bybit", symbol=sym, timeframe="5m",
+                           trigger_type="candle", status=status, client_order_id=coid, strategy_code="breakout")
+
+    closed, filled, unfilled = dec("c1", "executed", "BTCUSDT"), dec("c2", "submitted", "ETHUSDT"), \
+        dec("c3", "submitted", "SOLUSDT")
+    pos = [PositionRow(decision_id=closed.id, venue="bybit", symbol="BTCUSDT", side="buy", qty=D("2"),
+                       avg_entry=D("100"), stop_loss=D("100"), realized_pnl=D("12"), fees=D("2"),
+                       opened_at=now - timedelta(hours=2), closed_at=now - timedelta(hours=1)),
+           PositionRow(decision_id=filled.id, venue="bybit", symbol="ETHUSDT", side="sell", qty=D("1"),
+                       avg_entry=D("50"), stop_loss=D("52"), take_profit=D("44"), realized_pnl=D("0"), fees=D("0"),
+                       opened_at=now - timedelta(hours=2))]
+    orders = [OrderRow(client_order_id="c1", stop_loss=D("95"), status="filled"),
+              OrderRow(client_order_id="c2", stop_loss=D("52"), status="filled"),
+              OrderRow(client_order_id="c3", stop_loss=D("10"), status="canceled")]
+    svc = AgentsService.__new__(AgentsService)
+    sess = _Sess([closed, filled, unfilled], pos, orders)
+    svc.Session = lambda: sess
+    store = {"agents:managed:bybit:BTCUSDT": None}
+
+    class Bus:
+        async def get_json(self, k):
+            return store.get(k)
+
+        async def set_json(self, k, v, ex=None):
+            store[k] = v
+    svc.bus = Bus()
+    done = await svc.reconcile_decisions(now)
+    assert done == {"closed": 1, "adopted": 1, "expired": 1} and sess.committed
+    # BTC: closed while the managed key held another decision -> booked from the position, R on the first stop
+    assert closed.status == "closed" and closed.realized_pnl == D("10") and closed.r_multiple == D("1")
+    m = store["agents:managed:bybit:ETHUSDT"]  # ETH: filled after the pending key expired -> managed now
+    assert filled.status == "executed" and m["decision_id"] == str(filled.id) and m["initial_stop"] == "52"
+    assert unfilled.status == "expired"  # SOL: the limit ended without a fill
