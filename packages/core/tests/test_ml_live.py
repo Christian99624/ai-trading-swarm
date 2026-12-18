@@ -165,3 +165,24 @@ async def test_exchange_limit_rests_replaces_and_expires(monkeypatch):
     assert ("a", "Cancelled") in booked and ("cancel", "BTCUSDT", "b") in svc.ex.calls
     await svc.check_limits()
     assert ("b", "Cancelled") in booked and not svc.resting
+
+
+def test_ml_strategy_scores_do_not_see_the_future(monkeypatch):
+    pytest.importorskip("lightgbm")
+    from swarm_core.ml import strategies as MS
+
+    monkeypatch.setattr(MS, "MIN_TRAIN_ROWS", 24 * 15)
+    monkeypatch.setattr(MS, "TRAIN_DAYS", 40)
+    monkeypatch.setattr(MS, "RETRAIN_DAYS", 20)
+    monkeypatch.setattr(MS, "DI_SAMPLE", 300)
+    monkeypatch.setattr(MS, "PARAMS", {**MS.PARAMS, "n_estimators": 10, "min_child_samples": 20})
+    base = walk_5m(days=240, start="2025-01-01")
+    s = MS.MLStrategyDI()
+    full = s.scores(Data(base, "5m"))
+    assert full["p_long"].notna().sum() > 24 * 30 and full["di"].notna().any()
+    cut = full.index[-24 * 25]  # inside a retrain period, its model was fit before `cut`
+    part = s.scores(Data(base[base.index < cut + pd.Timedelta(hours=1)], "5m"))
+    a, b = full.loc[:cut], part.loc[:cut]
+    assert np.allclose(a[["p_long", "p_short"]].to_numpy(), b[["p_long", "p_short"]].to_numpy(), equal_nan=True)
+    plan = s.plan(Data(base, "5m"))
+    assert all(o.sl is not None and o.tp is not None for o in plan.orders)
