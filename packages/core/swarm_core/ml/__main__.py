@@ -20,9 +20,16 @@ b.add_argument("--out")
 b.add_argument("--tp-atr", type=float, default=Barriers.tp_atr)
 b.add_argument("--sl-atr", type=float, default=Barriers.sl_atr)
 b.add_argument("--horizon", type=int, default=Barriers.horizon)
+m = sub.add_parser("meta", help="ML filter over strategy signals: walk-forward report")
+m.add_argument("--symbols", nargs="*", default=SYMBOLS)
+m.add_argument("--out", default=None)
 a = p.parse_args()
 if a.cmd == "download-funding":
     files = dataset.download_funding(a.symbols, a.start, a.end)
     print(f"{len(files)} monthly funding archives")
+elif a.cmd == "meta":
+    from swarm_core.ml import meta
+
+    meta.run(symbols=a.symbols, out=Path(a.out) if a.out else dataset.default_dir() / "meta" / "report.json")
 else:
     dataset.build(a.symbols, a.tf, Path(a.out) if a.out else None, Barriers(a.tp_atr, a.sl_atr, a.horizon))

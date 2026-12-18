@@ -94,3 +94,33 @@ def test_atr_labels_cover_both_sides(base):
     assert set(y.unique()) <= {-1, 0, 1} and len(y) > 0.9 * len(rows)
     assert (lab["t1_long"].dropna() > lab["t1_long"].dropna().index).all()
     assert lab["y_long"].iloc[-1] != lab["y_long"].iloc[-1]  # last bar: no label (NaN)
+
+
+def test_meta_walk_forward_scores_only_with_past_outcomes(monkeypatch):
+    from swarm_core.lab.engine import TradeRec
+    from swarm_core.ml import meta as M
+
+    rng = np.random.default_rng(4)
+    t = pd.date_range("2021-06-01", "2024-06-01", freq="12h", tz="UTC")
+    samples = []
+    for ts in t:
+        tr = TradeRec("BTCUSDT", 1, ts, ts, ts + pd.Timedelta(days=20), 100.0, 101.0, 99.0, 102.0, "tp", 0.0, 0.0, 5)
+        samples.append(M.Sample("x", tr, ts + pd.Timedelta(days=20), int(rng.random() < 0.5)))
+    X = pd.DataFrame({"f": rng.normal(size=len(samples))})
+    seen = []
+    import lightgbm as lgb
+
+    real_fit = lgb.LGBMClassifier.fit
+
+    def spy(self, Xt, yt, *a, **kw):
+        seen.append(Xt.index.max())
+        return real_fit(self, Xt, yt, *a, **kw)
+
+    monkeypatch.setattr(lgb.LGBMClassifier, "fit", spy)
+    res = M.walk_forward(samples, X, pd.Timestamp("2024-06-01", tz="UTC"))
+    assert seen
+    first = np.flatnonzero(~np.isnan(res.proba))[0]
+    # the newest training row's outcome was known a day before the first scored signal
+    assert samples[seen[0]].known_at <= samples[first].trade.signal_time - M.EMBARGO
+    assert np.isnan(res.proba[: first]).all()
+    assert (res.base[~np.isnan(res.base)] > 0).all()
