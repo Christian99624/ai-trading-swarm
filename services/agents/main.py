@@ -64,6 +64,7 @@ log = structlog.get_logger("agents")
 GROUP = "agents"
 CONTEXT_BARS = 300
 LAB_RETRY_S = 60
+LIMIT_MAX_DISTANCE = 0.009  # lab limit orders farther from the price are not sent (risk engine: 1% of mid)
 ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
 LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
 STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
@@ -395,6 +396,8 @@ class AgentsService:
             limit = sig.order_kind == "limit"
             if not limit and price is not None and lab_live.drifted(sig, price):
                 continue  # not marked as fired: it counts again if the price comes back while the bar is the last one
+            if limit and price is not None and abs(float(sig.entry) - price) / price > LIMIT_MAX_DISTANCE:
+                continue  # cannot fill within one 5m bar, and the Risk Engine refuses limits over 1% from the market
             fired = f"lab:fired:{code}:{self.venue}:{symbol}"
             if await self.bus.r.get(fired) == sig.bar_time.encode():
                 continue
