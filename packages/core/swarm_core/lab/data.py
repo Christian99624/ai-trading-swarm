@@ -62,9 +62,9 @@ async def update_bybit(adapter: Any, symbol: str, tf: str, end: pd.Timestamp, ro
     step = pd.Timedelta(RULES[tf])
     if path.exists():
         df = pd.read_pickle(path)
-    elif tf == "5m":
+    elif tf == "5m" and (root / f"bybit-{symbol}-5m.csv.gz").exists():
         df = _load_bybit(symbol, root)
-    else:
+    else:  # a new coin: everything from default_start
         df = pd.DataFrame(columns=["open", "high", "low", "close", "volume", "buy_volume"], dtype=float,
                           index=pd.DatetimeIndex([], tz="UTC"))
     cursor = df.index[-1] if len(df) else default_start

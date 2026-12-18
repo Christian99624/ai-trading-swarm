@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import structlog
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from swarm_core.adapters.base import MarketDataAdapter
 from swarm_core.adapters.binance.client import BinanceFutures
@@ -27,6 +28,7 @@ from swarm_core.db.models import (
 )
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import (
+    TIMEFRAMES,
     Candle,
     DerivativesSnapshot,
     Liquidation,
@@ -83,7 +85,7 @@ class MarketDataService:
                 await s.execute(stmt)
             await s.commit()
 
-    async def bootstrap(self, name: str, adapter: MarketDataAdapter) -> None:
+    async def bootstrap(self, name: str, adapter: MarketDataAdapter, backfill: bool = True) -> None:
         insts = await adapter.instruments(self.cfg.symbols)
         async with self.Session() as s:
             for i in insts:
@@ -101,12 +103,25 @@ class MarketDataService:
         for i in insts:
             await self.bus.set_json(f"md:instrument:{i.venue.value}:{i.symbol}", i)
         log.info("instruments_loaded", venue=name, count=len(insts))
+        if backfill:
+            await self.backfill(name, adapter, [i.symbol for i in insts])
 
+    async def backfill(self, name: str, adapter: MarketDataAdapter, symbols: list[str]) -> None:
+        """REST history of the last days. Runs beside the live stream, which never waits for it."""
         start = datetime.now(UTC) - timedelta(days=self.cfg.backfill_days)
-        for sym in [i.symbol for i in insts]:
+        async with self.Session() as s:
+            rows = (await s.execute(
+                select(CandleRow.symbol, CandleRow.timeframe, func.max(CandleRow.ts))
+                .where(CandleRow.venue == name, CandleRow.ts >= start)
+                .group_by(CandleRow.symbol, CandleRow.timeframe))).all()
+        have = {(sym, tf): ts for sym, tf, ts in rows}
+        for sym in symbols:
             for tf in self.cfg.timeframes:
+                last = have.get((sym, tf))
+                # only what is missing since the last stored bar (a couple of bars back, in case it was forming)
+                since = max(start, last - timedelta(seconds=2 * TIMEFRAMES[tf])) if last else start
                 try:
-                    candles = await adapter.candles(sym, tf, start)
+                    candles = await adapter.candles(sym, tf, since)
                     await self.upsert_candles(candles)
                     log.info("backfill", venue=name, symbol=sym, tf=tf, n=len(candles))
                 except Exception as e:  # keep going: one bad symbol must not stop the feed
@@ -198,7 +213,14 @@ class MarketDataService:
 
     async def _run_venue_once(self, name: str) -> None:
         adapter = ADAPTERS[name]()
-        await self.bootstrap(name, adapter)
+        await self.bootstrap(name, adapter, backfill=False)
+        filler = asyncio.create_task(self.backfill(name, adapter, self.cfg.symbols))
+        try:
+            await self._stream(name, adapter)
+        finally:
+            filler.cancel()
+
+    async def _stream(self, name: str, adapter: MarketDataAdapter) -> None:
         last_hb = 0.0
         async for ev in adapter.stream(self.cfg.symbols, self.cfg.timeframes):
             try:

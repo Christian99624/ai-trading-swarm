@@ -2,6 +2,7 @@
 
 from decimal import Decimal as D
 
+import pytest
 from swarm_core.adapters.binance import parse as bn
 from swarm_core.adapters.bybit import parse as bb
 from swarm_core.domain.models import Side
@@ -131,3 +132,43 @@ async def test_market_data_batches_trades(monkeypatch):
     svc.bus = type("B", (), {"r": R()})()
     await svc.flush_trades()
     assert sent == [(S.MD_TRADES, "trade")] * 3 and svc._trades == []
+
+
+async def test_market_data_streams_while_backfilling(monkeypatch):
+    import asyncio
+
+    from services.market_data import main as M
+
+    seen, filled = [], []
+
+    class Fake:
+        async def stream(self, symbols, tfs):
+            for i in range(3):
+                yield i
+            raise RuntimeError("stop")
+
+    async def bootstrap(name, adapter, backfill=True):
+        assert backfill is False
+
+    async def backfill(name, adapter, symbols):
+        await asyncio.sleep(5)
+        filled.append(1)
+
+    async def on_event(ev):
+        seen.append(ev)
+
+    svc = M.MarketDataService.__new__(M.MarketDataService)
+    svc.cfg = type("C", (), {"symbols": ["BTCUSDT"], "timeframes": ["1m"]})()
+
+    class R:
+        async def set(self, *a, **k):
+            return None
+
+    svc.bus = type("B", (), {"r": R()})()
+    monkeypatch.setitem(M.ADAPTERS, "fake", Fake)
+    monkeypatch.setattr(svc, "bootstrap", bootstrap)
+    monkeypatch.setattr(svc, "backfill", backfill)
+    monkeypatch.setattr(svc, "on_event", on_event)
+    with pytest.raises(RuntimeError):
+        await svc._run_venue_once("fake")
+    assert seen == [0, 1, 2] and not filled  # live events did not wait for the history

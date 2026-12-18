@@ -18,6 +18,7 @@ from typing import Any
 
 import pandas as pd
 from swarm_core.adapters.bybit.client import BybitLinear
+from swarm_core.config.settings import get_settings
 from swarm_core.lab import data as D
 from swarm_core.lab import runner as R
 from swarm_core.lab.strategies import ALL, REGISTRY
@@ -115,9 +116,10 @@ async def download(symbols: list[str], end: pd.Timestamp) -> None:
     ad = BybitLinear()
     try:
         for k, tf in enumerate(("5m", "3m")):
-            for i, s in enumerate(symbols):
+            for i, s in enumerate(symbols if tf == "5m" else [x for x in symbols if x in R.SYMBOLS] or symbols):
                 say(DOWNLOAD_PCT * (k * len(symbols) + i) / (2 * len(symbols)), f"свечи {s} {tf}")
-                start = None if tf == "5m" else D.load(s, "5m").index[0]
+                # a coin without history starts where the lab period needs it (Bybit returns from the listing)
+                start = (R.START - pd.Timedelta(days=400)) if tf == "5m" else D.load(s, "5m").index[0]
                 await D.update_bybit(ad, s, tf, end, default_start=start)
     finally:
         await ad.http.aclose()
@@ -125,12 +127,14 @@ async def download(symbols: list[str], end: pd.Timestamp) -> None:
 
 def main() -> None:
     out = Path(os.environ["LAB_RESULTS_DIR"])
-    symbols = R.SYMBOLS
+    symbols = get_settings().lab_symbols  # LAB_SYMBOLS: the coins lab strategies may trade
     end = pd.Timestamp.now(tz="UTC").floor("D")
     R.END = end
     asyncio.run(download(symbols, end))
     stage([None, *TFS], "5m", end, DOWNLOAD_PCT, DOWNLOAD_PCT + MAIN_PCT, out, symbols)
-    stage(["3m"], "3m", end, DOWNLOAD_PCT + MAIN_PCT, 99, out, symbols)
+    # 3m candles of every coin do not fit the container's memory: the 3m test stays on the first lab coins
+    small = [s for s in symbols if s in R.SYMBOLS] or symbols[: len(R.SYMBOLS)]
+    stage(["3m"], "3m", end, DOWNLOAD_PCT + MAIN_PCT, 99, out, small)
     say(99, "готово")
 
 
