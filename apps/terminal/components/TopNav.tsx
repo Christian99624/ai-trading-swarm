@@ -3,17 +3,19 @@
 import { useEffect, useState } from "react";
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "terminal" | "analysis" | "lab" | `test:${string}`;
+export type View = "home" | "terminal" | "analysis" | "lab" | `test:${string}`;
 
-const KEY = "swarm.view.v1";
+const KEY = "swarm.view.v2";
+const OLD_KEY = "swarm.view.v1";
 
 /** Top-level page and the open timeframe-test tabs, kept across reloads. */
 export function useViews() {
-  const [view, setView] = useState<View>("terminal");
+  const [view, setView] = useState<View>("home");
   const [tests, setTests] = useState<string[]>([...TEST_TFS]);
   useEffect(() => {
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) ?? "null");
+      // v2 added "Главная" as the start page: carry the open test tabs over, start on the new page once
+      const s = JSON.parse(localStorage.getItem(KEY) ?? "null") ?? { tests: JSON.parse(localStorage.getItem(OLD_KEY) ?? "null")?.tests };
       if (s?.view) setView(s.view);
       if (Array.isArray(s?.tests)) setTests(s.tests.filter((t: string) => (TEST_TFS as readonly string[]).includes(t)));
     } catch { /* first visit */ }
@@ -41,6 +43,7 @@ export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof 
   return (
     <nav className="flex items-stretch h-10 border-b border-line bg-bg text-[11px] px-2 max-md:h-10 max-md:text-[12px] max-md:px-0">
       <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
+        <Tab v="home">Главная</Tab>
         <Tab v="terminal">Терминал</Tab>
         <Tab v="analysis">Анализ</Tab>
         <Tab v="lab">Лаборатория</Tab>

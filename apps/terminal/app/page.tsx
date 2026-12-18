@@ -6,6 +6,7 @@ import { ChartGrid } from "@/components/ChartGrid";
 import { Header } from "@/components/Header";
 import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
+import { HomePage } from "@/components/HomePage";
 import { LabPanel } from "@/components/Lab";
 import { TestPage } from "@/components/TestPage";
 import { TEST_TFS, TopNav, useViews } from "@/components/TopNav";
@@ -47,6 +48,7 @@ export default function Terminal() {
       <Header />
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
       <TopNav {...nav} />
+      {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
       {nav.view === "terminal" && (
         <main className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_300px] grid-rows-[minmax(0,1fr)_220px] gap-1.5 p-1.5
           max-md:flex max-md:flex-col max-md:flex-none">
