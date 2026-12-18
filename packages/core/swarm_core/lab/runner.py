@@ -31,6 +31,7 @@ EQUITY0 = 10_000.0
 RESULTS_PATH = Path(__file__).with_name("results.json")  # shipped with the package, served by the gateway
 WF_TRAIN = pd.DateOffset(months=12)  # rule strategies fit nothing; the window only sets where tests start
 WF_TEST = pd.DateOffset(months=3)
+SLIP_PER_FEE = Costs().slippage / Costs().taker
 FAMILY_SUFFIXES = ("_trend", "_stop", "_cf")  # variants.py: one family = an original and its variants
 TEST_TFS = ("3m", "5m", "15m", "30m", "1h", "4h")  # "Тест <tf>" tabs: every strategy re-run on one timeframe
 
@@ -105,8 +106,9 @@ def summarize(run: Run, symbols: list[str]) -> dict[str, Any]:
     wf = V.walk_forward_report(daily, V.walk_forward_windows(START, END, WF_TRAIN, WF_TEST))
     validation = {
         "walk_forward": wf,
-        # costs x COST_STRESS: the zero-cost run gives what fees and slippage took out
-        "cost_stress_net_pnl": st_oos["net_pnl"] - (V.COST_STRESS - 1) * (g_oos["net_pnl"] - st_oos["net_pnl"]),
+        # costs x COST_STRESS on the same trades: fees as charged plus slippage, which sits inside the fill prices
+        # (two taker fills: 2 x slippage against 2 x taker fee)
+        "cost_stress_net_pnl": st_oos["net_pnl"] - (V.COST_STRESS - 1) * st_oos["fees"] * (1 + SLIP_PER_FEE),
     }
     return {
         **s.meta(),
@@ -251,7 +253,6 @@ def validate(results: list[dict[str, Any]]) -> dict[str, Any]:
     matrix = pd.DataFrame(series).fillna(0.0)
     oos = matrix[matrix.index >= OOS_START]
     active = [c for c in oos if oos[c].std() > 0]
-    trial_sr = [float(oos[c].mean() / oos[c].std()) for c in active]
     fams: dict[str, list[str]] = {}
     for c in matrix:
         fams.setdefault(family(c), []).append(c)
@@ -261,7 +262,9 @@ def validate(results: list[dict[str, Any]]) -> dict[str, Any]:
         if c not in series:
             continue
         val = r.setdefault("validation", {})
-        val["deflated"] = V.deflated_sharpe(oos[c].to_numpy(), n_trials=len(results), trial_sharpes=trial_sr)
+        # The bar uses the noise variance of a Sharpe estimate (1/T), not the spread of the trials' Sharpes: the
+        # trials here are different strategies, and real differences between them (some blow up) are not luck.
+        val["deflated"] = V.deflated_sharpe(oos[c].to_numpy(), n_trials=len(results))
         f = family(c)
         if f in fam_pbo:
             val["pbo"] = {**fam_pbo[f], "family": fams[f]}
