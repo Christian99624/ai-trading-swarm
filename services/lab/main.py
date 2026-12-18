@@ -20,7 +20,7 @@ from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.session import make_engine, make_sessionmaker
-from swarm_core.lab import live_set, run_state
+from swarm_core.lab import live_set, monitor, run_state
 from swarm_core.log import setup_logging
 
 log = structlog.get_logger("lab")
@@ -28,6 +28,7 @@ ZONE = ZoneInfo("Europe/Amsterdam")
 HOUR = 3
 TIMEOUT_S = 5 * 3600
 POLL_S = 2
+MONITOR_S = 1800  # how often live lab strategies are compared with their lab test
 JOB = ["-m", "services.lab.job"]
 
 
@@ -59,6 +60,20 @@ class LabService:
             with contextlib.suppress(Exception):
                 await self.bus.r.set(run_state.ALIVE, "1", ex=60)
             await asyncio.sleep(15)
+
+    async def watch_live(self) -> None:
+        """Pause live lab strategies that trade clearly worse on the demo than in the lab (swarm_core.lab.monitor)."""
+        while True:
+            try:
+                async with self.Session() as s:
+                    paused = await monitor.check(s, self.cfg, self.load)
+                    await s.commit()
+                for p in paused:
+                    log.warning("lab_strategy_paused", **p)
+                    await self.bus.publish(S.AGENT_ACTIONS, {"action": "paused", "auto": True, **p}, kind="lab_monitor")
+            except Exception as e:
+                log.error("lab_monitor_failed", error=str(e))
+            await asyncio.sleep(MONITOR_S)
 
     async def add_passed(self) -> list[dict[str, Any]]:
         async with self.Session() as s:
@@ -128,6 +143,7 @@ class LabService:
         due = next_run(datetime.now(UTC))
         await self.put(next_run_at=due.isoformat())
         beat = asyncio.create_task(self.beat())
+        watch = asyncio.create_task(self.watch_live())
         log.info("lab_ready", next_run=due.isoformat())
         try:
             while True:
@@ -148,6 +164,7 @@ class LabService:
                 await asyncio.sleep(POLL_S)
         finally:
             beat.cancel()
+            watch.cancel()
 
 
 def main() -> None:
