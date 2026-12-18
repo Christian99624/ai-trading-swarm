@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     # Entry Agent setups risk this share of risk_per_trade: at 1% their 2021-2026 backtest draws down ~30%,
     # above the 10% platform limit. Strategy Lab trades keep the full risk_per_trade.
     setup_risk_mult: Decimal = Decimal("0.25")
+    # setups that lose in the 2021-2026 test even with the ML filter (PF 0.5-0.7): minimum risk, 0.1% at 1%
+    setup_risk: dict[str, Decimal] = Field(default={"breakout": Decimal("0.1"), "range_reversion": Decimal("0.1"),
+                                                    "vwap_reversion": Decimal("0.1")})
     consensus_threshold: float = 0.45
     proposal_ttl_s: int = 120
     news_poll_s: int = 120

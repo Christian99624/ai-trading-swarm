@@ -227,7 +227,8 @@ class AgentsService:
             equity=Decimal(pf["equity"]) if pf else Decimal(0), positions=positions, peer_closes=peers,
             news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
             strategy_stats=stats, memory=memory, recent_stops=stops,
-            setup_risk_mult=self.cfg.setup_risk_mult, htf=await self.htf_trend(symbol, now),
+            setup_risk_mult=self.cfg.setup_risk_mult, setup_risk=self.cfg.setup_risk,
+            htf=await self.htf_trend(symbol, now),
         )
 
     async def derivatives(self, symbol: str) -> dict[str, Any] | None:

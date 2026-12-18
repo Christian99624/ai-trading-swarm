@@ -116,6 +116,10 @@ async def test_entry_trend_pullback_long(btc, now):
     c.setup_risk_mult = D("0.25")
     rm = await RiskManagerAgent().run(c)
     assert rm.stance is Stance.INFO and rm.data["risk_usd"] == "25.00"
+    c.setup_risk = {"trend_pullback": D("0.1")}  # a weak setup trades at the minimum risk
+    assert (await RiskManagerAgent().run(c)).data["risk_usd"] == "10.00"
+    c.setup_risk = {"breakout": D("0.1")}  # other setups keep the common share
+    assert (await RiskManagerAgent().run(c)).data["risk_usd"] == "25.00"
     # 2026-12-16: lagging 1h/15m trend while a faster or a slower timeframe already disagrees
     for bad in (ctx(m5=Regime.TREND_DOWN), ctx(htf=HTF_DOWN), ctx(htf=None), ctx(m15_fast=135.0)):
         assert (await EntryAgent().run(bad)).strategy != "trend_pullback"

@@ -74,7 +74,7 @@ class RiskManagerAgent(BaseAgent):
         worst = lv.stop_loss - cost if long else lv.stop_loss + cost
         risk = ctx.risk_per_trade
         if entry.strategy and not entry.strategy.startswith("lab:"):
-            risk *= ctx.setup_risk_mult
+            risk *= ctx.setup_risk.get(entry.strategy, ctx.setup_risk_mult)
         elif lab_sig.get("risk_mult"):
             risk *= Decimal(str(lab_sig["risk_mult"]))
         qty = position_size_for_risk(ctx.equity, risk, lv.entry, worst, ctx.instrument)
