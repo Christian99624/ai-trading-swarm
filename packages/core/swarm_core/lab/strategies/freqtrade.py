@@ -271,6 +271,7 @@ class FtMultiMa(LabStrategy):
 
 class FtBinHV45(LabStrategy):
     code = "ft_binhv45"
+    limit_entry = True
     name = "BinHV45 (Bollinger 40 dip)"
     source = f"{REPO}/user_data/strategies/berlinguyinca/BinHV45.py"
     license = LICENSE
@@ -326,6 +327,7 @@ class FtClucMay72018(LabStrategy):
 
 class FtAdxSma(LabStrategy):
     code = "ft_adxsma"
+    limit_entry = True
     name = "FAdxSmaStrategy (ADX + SMA 12/48, futures)"
     source = f"{REPO}/user_data/strategies/futures/FAdxSmaStrategy.py"
     license = LICENSE

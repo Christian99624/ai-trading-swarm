@@ -192,6 +192,10 @@ class ExchangeExecutionService(ExecutionService):
             if order.type is OrderType.LIMIT:
                 await self._place_limit(row, order, inst, side)
                 return
+            if not order.reduce_only:  # a resting limit must not fill on top of the position this order opens
+                for coid, (s2, _) in list(self.resting.items()):
+                    if s2 == sym:
+                        await self._cancel_limit(coid, sym, "a market order opens a position on this symbol")
             try:
                 await self.ex.market(sym, side, qty, order.reduce_only, order.client_order_id,
                                      to_tick(order.stop_loss, inst.tick_size),
@@ -256,6 +260,9 @@ class ExchangeExecutionService(ExecutionService):
                 continue
             if info is not None and info.get("orderStatus") in FINAL:
                 await self._book_limit(coid, info)
+            elif (info is not None and info.get("orderStatus") == "New"
+                  and self.ex_pos.get(sym, {}).get("qty", Decimal(0)) != 0):
+                await self._cancel_limit(coid, sym, "a position opened on this symbol")
             elif now >= until:
                 await self._cancel_limit(coid, sym, "its bar is over")
                 if now - until > LIMIT_LOST_AFTER and info is None:

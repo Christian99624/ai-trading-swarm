@@ -81,6 +81,11 @@ def evaluate(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Ti
         tp, runner = entry + od.side * RUNNER_R * abs(entry - sl), True
     qty = (equity * risk / abs(entry - sl)) if (sl is not None and equity > 0 and entry != sl) else None
     side = Signal.LONG if od.side > 0 else Signal.SHORT
+    if od.kind == "market" and strategy.limit_entry:
+        until = df.index[last] + 2 * pd.Timedelta(seconds=TF_SECONDS[strategy.timeframe])
+        return LiveSignal(strategy.code, side, bar_time, entry, sl, tp, runner, qty,
+                          f"{strategy.name}: сигнал {side.value} (лимит по закрытию {entry:.6g} до {until:%H:%M} UTC)",
+                          order_kind="limit", valid_until=until.isoformat())
     kind = {"market": "по рынку", "stop": "стоп-ордер", "limit": "лимит"}[od.kind]
     return LiveSignal(strategy.code, side, bar_time, entry, sl, tp, runner, qty,
                       f"{strategy.name}: сигнал {side.value} ({kind}) на закрытии {df.index[last]:%Y-%m-%d %H:%M} UTC")

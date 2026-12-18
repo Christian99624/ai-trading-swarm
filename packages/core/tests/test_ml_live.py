@@ -130,7 +130,7 @@ async def test_exchange_limit_rests_replaces_and_expires(monkeypatch):
     from services.execution.exchange import ExchangeExecutionService
 
     svc = ExchangeExecutionService.__new__(ExchangeExecutionService)
-    svc.ex, svc.resting, svc.busy = FakeEx(), {}, set()
+    svc.ex, svc.resting, svc.busy, svc.ex_pos = FakeEx(), {}, set(), {}
     booked, events = [], []
 
     async def book(coid, info):
@@ -186,3 +186,28 @@ def test_ml_strategy_scores_do_not_see_the_future(monkeypatch):
     assert np.allclose(a[["p_long", "p_short"]].to_numpy(), b[["p_long", "p_short"]].to_numpy(), equal_nan=True)
     plan = s.plan(Data(base, "5m"))
     assert all(o.sl is not None and o.tp is not None for o in plan.orders)
+
+
+def test_market_entry_goes_live_as_limit_at_signal_close():
+    s = REGISTRY["js_dual_thrust"]()
+    assert s.limit_entry and REGISTRY["ft_binhv45_trend"].limit_entry and not REGISTRY["sa_orb"].limit_entry
+    base = walk_5m(days=60)
+    h4 = s.frame(Data(base, "5m"))
+    od = s.plan(Data(base, "5m")).orders[-1]
+    assert od.kind == "market"
+    now = h4.index[od.i] + pd.Timedelta(hours=4)
+    sig = lab_live.evaluate(s, base[base.index < now], "5m", now, 10_000, 0.01)
+    assert sig.order_kind == "limit" and sig.entry == pytest.approx(float(h4["close"].iat[od.i]))
+    assert pd.Timestamp(sig.valid_until) == now + pd.Timedelta(hours=4)  # rests for the next bar only
+
+
+async def test_exchange_cancels_resting_limit_once_a_position_is_open(monkeypatch):
+    from services.execution.exchange import ExchangeExecutionService
+
+    svc = ExchangeExecutionService.__new__(ExchangeExecutionService)
+    svc.ex, svc.busy = FakeEx(), set()
+    svc.ex.status["a"] = {"orderStatus": "New", "cumExecQty": "0"}
+    svc.resting = {"a": ("BTCUSDT", datetime.now(UTC) + timedelta(minutes=5))}
+    svc.ex_pos = {"BTCUSDT": {"qty": D("0.5")}}
+    await svc.check_limits()
+    assert ("cancel", "BTCUSDT", "a") in svc.ex.calls
