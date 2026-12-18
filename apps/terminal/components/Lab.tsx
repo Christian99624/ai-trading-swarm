@@ -97,7 +97,12 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
       <div className="text-dim">
         Отбор только по out-of-sample (2024+): ≥ {doc.acceptance.min_trades} сделок, PF ≥ {doc.acceptance.min_profit_factor},
         Sharpe ≥ {doc.acceptance.min_sharpe}, просадка ≤ {pct(doc.acceptance.max_drawdown, 0)}. PASS дополнительно требует
-        прибыль in-sample и просадку ≤ 10% (лимит риска). Сейчас в торговле:{" "}
+        прибыль in-sample и просадку ≤ 10% (лимит риска)
+        {doc.validation && <>, а также проверку на переобучение: walk-forward в плюсе ≥ {pct(doc.validation.thresholds.min_wf_positive, 0)} окон,
+          Deflated Sharpe ≥ {doc.validation.thresholds.min_dsr} с учётом {doc.validation.n_trials} проверенных вариантов,
+          PBO ≤ {pct(doc.validation.thresholds.max_pbo, 0)}, прибыль при издержках ×{doc.validation.thresholds.cost_stress}
+          {doc.validation.lab_pbo && <> (PBO всей лаборатории: {pct(doc.validation.lab_pbo.pbo, 0)})</>}</>}
+        . Сейчас в торговле:{" "}
         <span className="text-text">{doc.live.strategies.map((c) => {
           const syms = doc.live.per_strategy?.[c];
           return syms ? `${c} (${syms.map((x) => x.replace("USDT", "")).join(" ")})` : c;
@@ -114,6 +119,9 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
           <Th k="oos_pf" sort={sort} setSort={setSort}>PF</Th><Th k="oos_ret" sort={sort} setSort={setSort}>Доход</Th>
           <Th k="oos_dd" sort={sort} setSort={setSort}>Макс. DD</Th><Th k="oos_sharpe" sort={sort} setSort={setSort}>Sharpe</Th>
           <th title="средний выигрыш / средний проигрыш">R:R</th><th title="PF без комиссий и проскальзывания">PF до издержек</th>
+          <th title="доля 3-месячных окон walk-forward в плюсе">WF+</th>
+          <th title="Deflated Sharpe: вероятность, что Sharpe не случайность среди всех проверенных вариантов">DSR</th>
+          <th title="вероятность переобучения внутри семейства вариантов (меньше — лучше)">PBO</th>
         </tr></thead>
         <tbody>
           {rows.map((s) => {
@@ -139,6 +147,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
                 <td className="tabular-nums">{ratio(o.sharpe)}</td>
                 <td className="tabular-nums">{ratio(o.avg_rr)}</td>
                 <td className="tabular-nums text-dim">{ratio(s.out_of_sample_before_costs.profit_factor)}</td>
+                <ValCells s={s} th={doc.validation?.thresholds} />
               </tr>
             );
           })}
@@ -363,4 +372,26 @@ function Seg({ items, value, onChange }: {
 
 function Title({ children }: { children: React.ReactNode }) {
   return <div className="text-dim text-[10.5px] mb-1">{children}</div>;
+}
+
+function ValCells({ s, th }: { s: LabStrategy; th?: { max_pbo: number; min_dsr: number; min_wf_positive: number } }) {
+  const v = s.validation;
+  if (!v || !th) return <><td className="text-dim">—</td><td className="text-dim">—</td><td className="text-dim">—</td></>;
+  const wf = v.walk_forward?.positive_share ?? null;
+  const dsr = v.deflated?.dsr ?? null;
+  const pbo = v.pbo?.pbo ?? null;
+  const cls = (ok: boolean | null) => (ok === null ? "text-dim" : ok ? "text-up" : "text-down");
+  return (
+    <>
+      <td className={`tabular-nums ${cls(wf === null ? null : wf >= th.min_wf_positive)}`}
+        title={v.walk_forward ? `${v.walk_forward.n_traded} из ${v.walk_forward.n_windows} окон со сделками` : ""}>
+        {wf === null ? "—" : pct(wf, 0)}</td>
+      <td className={`tabular-nums ${cls(dsr === null ? null : dsr >= th.min_dsr)}`}
+        title={v.deflated ? `Sharpe ${ratio(v.deflated.sharpe_annual)} против планки ${ratio(v.deflated.bar_sharpe_annual)} из ${v.deflated.n_trials} попыток` : ""}>
+        {dsr === null ? "—" : ratio(dsr)}</td>
+      <td className={`tabular-nums ${cls(pbo === null ? null : pbo <= th.max_pbo)}`}
+        title={v.pbo ? `семейство: ${v.pbo.family.join(", ")}` : "у стратегии нет вариантов"}>
+        {pbo === null ? "—" : pct(pbo, 0)}</td>
+    </>
+  );
 }

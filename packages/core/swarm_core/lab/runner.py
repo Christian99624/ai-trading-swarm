@@ -17,6 +17,7 @@ from typing import Any
 import pandas as pd
 
 from swarm_core.lab import data as D
+from swarm_core.lab import validation as V
 from swarm_core.lab.base import Data, LabStrategy
 from swarm_core.lab.engine import Costs, TradeRec, simulate
 from swarm_core.lab.metrics import MAX_DD, MIN_PF, MIN_SHARPE, MIN_TRADES, equity_curve, size_trades, stats, verdict
@@ -28,6 +29,9 @@ OOS_START = pd.Timestamp("2024-01-01", tz="UTC")
 END = pd.Timestamp("2026-12-01", tz="UTC")
 EQUITY0 = 10_000.0
 RESULTS_PATH = Path(__file__).with_name("results.json")  # shipped with the package, served by the gateway
+WF_TRAIN = pd.DateOffset(months=12)  # rule strategies fit nothing; the window only sets where tests start
+WF_TEST = pd.DateOffset(months=3)
+FAMILY_SUFFIXES = ("_trend", "_stop", "_cf")  # variants.py: one family = an original and its variants
 TEST_TFS = ("3m", "5m", "15m", "30m", "1h", "4h")  # "Тест <tf>" tabs: every strategy re-run on one timeframe
 
 
@@ -97,10 +101,19 @@ def summarize(run: Run, symbols: list[str]) -> dict[str, Any]:
         ty = [t for t in ins + oos if a <= t.entry_time < b]
         by_year[str(y)] = _short(stats(size_trades(ty, s.sizing, EQUITY0, n_symbols=ns), EQUITY0, a, b))
     last = sorted(ins + oos, key=lambda t: t.entry_time)[-20:]
+    daily = ec.pct_change().fillna(0.0)
+    wf = V.walk_forward_report(daily, V.walk_forward_windows(START, END, WF_TRAIN, WF_TEST))
+    validation = {
+        "walk_forward": wf,
+        # costs x COST_STRESS: the zero-cost run gives what fees and slippage took out
+        "cost_stress_net_pnl": st_oos["net_pnl"] - (V.COST_STRESS - 1) * (g_oos["net_pnl"] - st_oos["net_pnl"]),
+    }
     return {
         **s.meta(),
         "verdict": v,
         "verdict_reasons": why,
+        "validation": validation,
+        "_daily": [daily.index[0].isoformat(), [round(float(x), 8) for x in daily.to_numpy()]],
         "in_sample": st_in,
         "out_of_sample": st_oos,
         "in_sample_before_costs": _short(g_in),
@@ -213,10 +226,70 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
     return doc
 
 
+def family(code: str) -> str:
+    changed = True
+    while changed:
+        changed = False
+        for suf in FAMILY_SUFFIXES:
+            if code.endswith(suf):
+                code, changed = code[: -len(suf)], True
+    return code
+
+
+def validate(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Cross-strategy overfitting checks (stage 1): Deflated Sharpe against everything tried in this run, PBO
+    inside each family of variants and for the whole lab, then the stricter verdict. Uses and drops `_daily`."""
+    series: dict[str, pd.Series] = {}
+    for r in results:
+        d = r.pop("_daily", None)
+        if d:
+            t0 = pd.Timestamp(d[0])
+            t0 = t0.tz_localize("UTC") if t0.tz is None else t0
+            series[r["code"]] = pd.Series(d[1], index=pd.date_range(t0, periods=len(d[1]), freq="D"))
+    if not series:
+        return {}
+    matrix = pd.DataFrame(series).fillna(0.0)
+    oos = matrix[matrix.index >= OOS_START]
+    active = [c for c in oos if oos[c].std() > 0]
+    trial_sr = [float(oos[c].mean() / oos[c].std()) for c in active]
+    fams: dict[str, list[str]] = {}
+    for c in matrix:
+        fams.setdefault(family(c), []).append(c)
+    fam_pbo = {f: V.pbo_cscv(matrix[m]) for f, m in fams.items() if len(m) > 1}
+    for r in results:
+        c = r["code"]
+        if c not in series:
+            continue
+        val = r.setdefault("validation", {})
+        val["deflated"] = V.deflated_sharpe(oos[c].to_numpy(), n_trials=len(results), trial_sharpes=trial_sr)
+        f = family(c)
+        if f in fam_pbo:
+            val["pbo"] = {**fam_pbo[f], "family": fams[f]}
+        r["verdict_basic"], r["verdict_reasons_basic"] = r["verdict"], r["verdict_reasons"]
+        v, why = V.robust_verdict(r["verdict"], val)
+        r["verdict"] = v
+        if r["verdict_basic"] == "REJECT":
+            r["verdict_reasons"] = r["verdict_reasons_basic"] + why
+        elif v != r["verdict_basic"]:
+            r["verdict_reasons"] = why
+    lab = V.pbo_cscv(matrix[active]) if len(active) > 1 else None
+    return {
+        "n_trials": len(results),
+        "lab_pbo": lab,  # "take the best backtest of this lab" as a selection rule
+        "thresholds": {"max_pbo": V.MAX_PBO, "min_dsr": V.MIN_DSR, "min_wf_positive": V.MIN_WF_POSITIVE,
+                       "cost_stress": V.COST_STRESS},
+        "walk_forward": {"train_months": 12, "test_months": 3},
+    }
+
+
 def document(results: list[dict[str, Any]], portfolios: list[dict[str, Any]], symbols: list[str],
              tf: str | None) -> dict[str, Any]:
     base_tf = "3m" if tf == "3m" else "5m"
+    # copies: a timeframe test reuses the main report's rows, which must keep their daily returns
+    results = [{**r, "validation": dict(r.get("validation") or {})} for r in results]
+    validation = validate(results)
     return _clean({
+        "validation": validation,
         "generated_at": pd.Timestamp.now(tz="UTC").isoformat(),
         "timeframe": tf, "symbols": symbols,
         "venue": (f"Bybit USDT perpetuals (V5 kline, {base_tf})" if D.source() == "bybit"

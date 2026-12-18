@@ -94,3 +94,33 @@ def test_robust_verdict_downgrades_pass():
     assert v == "WATCH" and any("PBO" in w for w in why)
     assert V.robust_verdict("REJECT", ok)[0] == "REJECT"
     assert V.robust_verdict("WATCH", {**ok, "cost_stress_net_pnl": -5.0})[0] == "WATCH"
+
+
+def _row(code, daily, verdict="PASS"):
+    return {"code": code, "verdict": verdict, "verdict_reasons": ["ok"],
+            "validation": {"walk_forward": {"positive_share": 0.8}, "cost_stress_net_pnl": 1.0},
+            "_daily": ["2021-01-01", list(daily)]}
+
+
+def test_family_strips_variant_suffixes():
+    from swarm_core.lab.runner import family
+
+    assert family("js_donchian_stop_trend") == "js_donchian"
+    assert family("sa_orb_cf") == "sa_orb"
+    assert family("ft_binhv45") == "ft_binhv45"
+
+
+def test_validate_downgrades_lucky_variants_and_keeps_inputs(monkeypatch):
+    from swarm_core.lab import runner
+
+    rng = np.random.default_rng(5)
+    n = 2000
+    rows = [_row(f"x_noise{i}", rng.normal(0, 0.01, n)) for i in range(3)]
+    rows += [_row("fam", rng.normal(0, 0.01, n)), _row("fam_stop", rng.normal(0, 0.01, n))]
+    doc = runner.document(rows, [], ["BTCUSDT"], None)
+    assert "_daily" in rows[0]  # the caller's rows are untouched
+    out = {r["code"]: r for r in doc["strategies"]}
+    assert all("_daily" not in r for r in out.values())
+    assert out["fam"]["validation"]["pbo"]["family"] == ["fam", "fam_stop"]
+    assert all(r["verdict"] == "WATCH" and r["verdict_basic"] == "PASS" for r in out.values())  # noise: DSR fails
+    assert doc["validation"]["n_trials"] == 5 and doc["validation"]["lab_pbo"]["n_candidates"] == 5
