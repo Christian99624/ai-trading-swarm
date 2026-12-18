@@ -90,7 +90,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
           комиссия {pct(doc.costs.taker, 2)} + проскальзывание {pct(doc.costs.slippage, 2)} · риск {pct(doc.risk_per_trade, 0)}
         </span>
         <span className="ml-auto">
-          <span className="text-up">PASS {counts.PASS}</span> · <span className="text-accent">WATCH {counts.WATCH}</span> ·{" "}
+          <span className="text-up">PASS {counts.PASS}</span> · <span className="text-text">WATCH {counts.WATCH}</span> ·{" "}
           <span className="text-down">REJECT {counts.REJECT}</span>
         </span>
       </div>
@@ -349,7 +349,7 @@ function Th({ k, sort, setSort, children }: {
   k: SortKey; sort: SortKey; setSort: (k: SortKey) => void; children: React.ReactNode;
 }) {
   return (
-    <th className={`cursor-pointer ${sort === k ? "text-accent" : ""}`} onClick={() => setSort(k)}>
+    <th className={`cursor-pointer ${sort === k ? "text-text" : ""}`} onClick={() => setSort(k)}>
       {children}{sort === k ? " ↓" : ""}
     </th>
   );
