@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
-// JetBrains Mono ships with the app (latin + cyrillic): most devices do not have it installed
-import "@fontsource/jetbrains-mono/400.css";
-import "@fontsource/jetbrains-mono/500.css";
-import "@fontsource/jetbrains-mono/600.css";
-import "@fontsource/jetbrains-mono/700.css";
+// Fonts ship with the app (latin + cyrillic): Roboto for text, Roboto Mono for numbers and code
+import "@fontsource/roboto/300.css";
+import "@fontsource/roboto/400.css";
+import "@fontsource/roboto/500.css";
+import "@fontsource/roboto-mono/400.css";
+import "@fontsource/roboto-mono/500.css";
 import "./globals.css";
 
-export const metadata: Metadata = { title: "AI Trading Swarm · Terminal", description: "Multi-agent trading terminal" };
+export const metadata: Metadata = { title: "Swarm. · Terminal", description: "Multi-agent trading terminal" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

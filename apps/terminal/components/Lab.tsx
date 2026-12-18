@@ -8,6 +8,7 @@ import { AutoAddSwitch, LabLiveDialog, RemoveLabDialog } from "@/components/LabL
 import { LabRunBar } from "@/components/LabRunBar";
 import { pnlClass, signed } from "@/lib/format";
 import type { LabPaperTrade, LabResults, LabStats, LabStrategy } from "@/lib/types";
+import { C } from "@/lib/theme";
 
 const VERDICTS = [["all", "все"], ["PASS", "PASS"], ["WATCH", "WATCH"], ["REJECT", "REJECT"]] as const;
 const SOURCES = [["all", "все"], ["freqtrade", "freqtrade"], ["jesse", "jesse"], ["spagnola", "intraday"],
@@ -29,7 +30,8 @@ const EXIT_NAMES: Record<string, string> = {
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 const ratio = (v: number | null | undefined) => (v == null ? "—" : !Number.isFinite(v) ? "∞" : v.toFixed(2));
-const verdictCls = (v: string) => (v === "PASS" ? "text-up" : v === "WATCH" ? "text-accent" : "text-down");
+/** Verdict as a pill: green PASS, white WATCH, red REJECT. */
+export const verdictPill = (v: string) => `pill ${v === "PASS" ? "pill-ok" : v === "WATCH" ? "pill-wait" : "pill-no"}`;
 
 const day = (d: string) => d.slice(0, 10);
 const srcName = (src: string) => {
@@ -126,7 +128,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
                 <td className="text-dim">{sourceOf(s) === "variant" ? `улучш. ${s.variant_of}` : srcName(s.source)}</td>
                 <td className="text-dim">{s.timeframe}{tf && s.native_timeframe && s.native_timeframe !== tf
                   ? <span title="родной таймфрейм стратегии"> ({s.native_timeframe})</span> : null}</td>
-                <td className={verdictCls(s.verdict)} title={s.verdict_reasons.join("; ")}>{s.verdict}</td>
+                <td title={s.verdict_reasons.join("; ")}><span className={verdictPill(s.verdict)}>{s.verdict}</span></td>
                 <td className="tabular-nums">{ratio(s.in_sample.profit_factor)}</td>
                 <td className={`tabular-nums ${pnlClass(s.in_sample.return_pct)}`}>{pct(s.in_sample.return_pct)}</td>
                 <td className="tabular-nums">{o.trades}</td>
@@ -244,7 +246,7 @@ function Detail({ s, oosStart }: { s: LabStrategy; oosStart: string }) {
     <div className="border border-line rounded p-2 space-y-2">
       <div className="flex flex-wrap gap-2 items-baseline">
         <span className="text-[13px]">{s.name}</span><span className="text-dim">{s.code}</span>
-        <span className={verdictCls(s.verdict)}>{s.verdict}</span>
+        <span className={verdictPill(s.verdict)}>{s.verdict}</span>
         <span className="text-dim">{s.source} · лицензия {s.license} · {s.market} · {s.timeframe} · {s.sides} · {s.sizing}</span>
       </div>
       <div>{s.summary}</div>
@@ -313,19 +315,19 @@ function Equity({ points, oosStart }: { points: [string, number][]; oosStart: st
     if (!box.current) return;
     const c: IChartApi = createChart(box.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
+      layout: { background: { type: ColorType.Solid, color: C.chart }, textColor: C.dim, fontSize: 10,
         fontFamily: CHART_FONT, attributionLogo: false },
-      grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
-      rightPriceScale: { borderColor: "#25252a" }, timeScale: { borderColor: "#25252a" },
+      grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
+      rightPriceScale: { borderColor: C.line }, timeScale: { borderColor: C.line },
     });
     const ts = (d: string) => (Date.parse(d) / 1000) as UTCTimestamp;
     const cut = ts(oosStart);
     const is = points.filter(([d]) => ts(d) <= cut);
     const oos = points.filter(([d]) => ts(d) >= cut);
     if (is.length && oos.length && ts(oos[0][0]) > cut) oos.unshift(is[is.length - 1]);
-    c.addSeries(LineSeries, { color: "#7c7c86", lineWidth: 2, priceLineVisible: false })
+    c.addSeries(LineSeries, { color: C.dim, lineWidth: 2, priceLineVisible: false })
       .setData(is.map(([d, v]) => ({ time: ts(d), value: v })));
-    c.addSeries(LineSeries, { color: "#ff7a1a", lineWidth: 2, priceLineVisible: false })
+    c.addSeries(LineSeries, { color: C.text, lineWidth: 2, priceLineVisible: false })
       .setData(oos.map(([d, v]) => ({ time: ts(d), value: v })));
     c.timeScale().fitContent();
     const cancelFont = applyChartFont(c);
@@ -351,7 +353,7 @@ function Seg({ items, value, onChange }: {
     <div className="flex border border-line rounded overflow-hidden">
       {items.map(([v, label]) => (
         <button key={v} onClick={() => onChange(v)}
-          className={`px-2 py-0.5 ${v === value ? "bg-accent text-black font-semibold" : "text-dim hover:text-text"}`}>
+          className={`px-2 py-0.5 ${v === value ? "bg-text text-bg font-medium" : "text-dim hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -360,5 +362,5 @@ function Seg({ items, value, onChange }: {
 }
 
 function Title({ children }: { children: React.ReactNode }) {
-  return <div className="text-dim text-[10px] uppercase tracking-wider mb-1">{children}</div>;
+  return <div className="text-dim text-[10.5px] mb-1">{children}</div>;
 }

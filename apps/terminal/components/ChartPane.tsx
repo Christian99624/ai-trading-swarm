@@ -23,10 +23,11 @@ import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/types";
 import { hub } from "@/lib/ws";
+import { C } from "@/lib/theme";
 
-const UP = "#22c55e";
-const DOWN = "#ef4444";
-const ACCENT = "#ff7a1a";
+const UP = C.up;
+const DOWN = C.down;
+const ACCENT = C.accent;
 
 export interface PaneConfig { venue: Venue; symbol: string; tf: Timeframe }
 
@@ -56,12 +57,12 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     if (!box.current) return;
     const chart = createChart(box.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
+      layout: { background: { type: ColorType.Solid, color: C.chart }, textColor: C.dim, fontSize: 10,
         fontFamily: CHART_FONT, attributionLogo: false },
-      grid: { vertLines: { color: "#16161a" }, horzLines: { color: "#16161a" } },
+      grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: "#25252a" },
-      timeScale: { borderColor: "#25252a", timeVisible: true, secondsVisible: false },
+      rightPriceScale: { borderColor: C.line },
+      timeScale: { borderColor: C.line, timeVisible: true, secondsVisible: false },
     });
     const candles = chart.addSeries(CandlestickSeries, {
       upColor: UP, downColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, borderVisible: false,
@@ -88,7 +89,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       if (!alive || !candleRef.current || !volRef.current) return;
       candleRef.current.setData(rows.map((c) => ({ ...c, time: c.time as UTCTimestamp })));
       volRef.current.setData(rows.map((c) => ({
-        time: c.time as UTCTimestamp, value: c.volume, color: c.close >= c.open ? "#22c55e40" : "#ef444440" })));
+        time: c.time as UTCTimestamp, value: c.volume, color: c.close >= c.open ? C.upVol : C.downVol })));
       chartRef.current?.timeScale().scrollToRealTime();
       const l = rows.at(-1);
       setLast(l ? { close: l.close, open: l.open } : null);
@@ -101,7 +102,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       const bar = { time: t, open: +c.open, high: +c.high, low: +c.low, close: +c.close };
       try {
         candleRef.current.update(bar);
-        volRef.current.update({ time: t, value: +c.volume, color: bar.close >= bar.open ? "#22c55e40" : "#ef444440" });
+        volRef.current.update({ time: t, value: +c.volume, color: bar.close >= bar.open ? C.upVol : C.downVol });
       } catch { /* out-of-order update after reconnect: ignore */ }
       setLast({ close: bar.close, open: bar.open });
       setStatus("ok");
@@ -166,22 +167,22 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const change = last ? ((last.close - last.open) / last.open) * 100 : null;
 
   return (
-    <div className={`panel flex flex-col min-h-0 ${active ? "ring-1 ring-accent/60" : ""}`} onMouseDown={onActivate}>
-      <div className="flex items-center gap-2 px-2 py-1 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
+    <div className={`panel flex flex-col min-h-0 ${active ? "!border-[#3a3a3a]" : ""}`} onMouseDown={onActivate}>
+      <div className="flex items-center gap-2 px-2.5 py-1.5 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <span className={`w-1.5 h-1.5 rounded-full ${status === "ok" ? "bg-up live-dot" : "bg-dim"}`} />
-        <select className="bg-transparent text-dim" value={cfg.venue}
+        <select className="bg-transparent text-dim text-[10.5px] tracking-[.06em]" value={cfg.venue}
           onChange={(e) => onChange({ ...cfg, venue: e.target.value as Venue })}>
           <option value="binance">BINANCE</option>
           <option value="bybit">BYBIT</option>
         </select>
-        <select className="bg-transparent font-semibold" value={cfg.symbol}
+        <select className="bg-transparent font-medium" value={cfg.symbol}
           onChange={(e) => onChange({ ...cfg, symbol: e.target.value })}>
           {(symbols.length ? symbols : [cfg.symbol]).map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
         <div className="flex gap-0.5">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
-              className={`px-1.5 rounded max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "bg-accent/20 text-accent" : "text-dim hover:text-text"}`}>
+              className={`px-1.5 rounded max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "bg-text text-bg" : "text-dim hover:text-text"}`}>
               {tf}
             </button>
           ))}

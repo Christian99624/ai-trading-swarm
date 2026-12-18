@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
 import type { AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat } from "@/lib/types";
+import { C, alpha } from "@/lib/theme";
 
 const PERIODS = [[1, "24ч"], [7, "7д"], [30, "30д"], [0, "всё"]] as const;
 const SOURCES = [["all", "все"], ["agents", "агенты"], ["manual", "ручные"]] as const;
@@ -130,7 +131,7 @@ function Seg<T extends string | number>({ items, value, onChange }: {
     <div className="flex border border-line rounded overflow-hidden">
       {items.map(([v, label]) => (
         <button key={String(v)} onClick={() => onChange(v)}
-          className={`px-2 py-0.5 ${v === value ? "bg-accent text-black font-semibold" : "text-dim hover:text-text"}`}>
+          className={`px-2 py-0.5 ${v === value ? "bg-text text-bg font-medium" : "text-dim hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -139,14 +140,14 @@ function Seg<T extends string | number>({ items, value, onChange }: {
 }
 
 function Title({ children }: { children: React.ReactNode }) {
-  return <div className="text-dim text-[10px] uppercase tracking-wider mb-1">{children}</div>;
+  return <div className="text-dim text-[10.5px] mb-1">{children}</div>;
 }
 
 function Tile({ label, value, sub, cls = "" }: { label: string; value: string; sub?: string; cls?: string }) {
   return (
-    <div className="bg-panel2 border border-line rounded px-2 py-1.5">
-      <div className="text-dim text-[10px] uppercase tracking-wider">{label}</div>
-      <div className={`text-[15px] tabular-nums ${cls}`}>{value}</div>
+    <div className="bg-panel border border-line rounded-lg px-3 py-2.5">
+      <div className="text-dim text-[10.5px]">{label}</div>
+      <div className={`text-[20px] font-light tabular-nums mt-0.5 ${cls}`}>{value}</div>
       {sub && <div className="text-dim text-[10px]">{sub}</div>}
     </div>
   );
@@ -154,12 +155,12 @@ function Tile({ label, value, sub, cls = "" }: { label: string; value: string; s
 
 const CHART_OPTS = {
   autoSize: true,
-  layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
+  layout: { background: { type: ColorType.Solid, color: C.chart }, textColor: C.dim, fontSize: 10,
     fontFamily: CHART_FONT, attributionLogo: false },
-  grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
+  grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
   crosshair: { mode: CrosshairMode.Magnet },
-  rightPriceScale: { borderColor: "#25252a" },
-  timeScale: { borderColor: "#25252a", timeVisible: true, secondsVisible: false },
+  rightPriceScale: { borderColor: C.line },
+  timeScale: { borderColor: C.line, timeVisible: true, secondsVisible: false },
 } as const;
 
 function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points: EquityPoint[]) {
@@ -184,7 +185,7 @@ function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points:
 
 function EquityChart({ points }: { points: EquityPoint[] }) {
   const box = useChart((c) => {
-    const s = c.addSeries(LineSeries, { color: "#ff7a1a", lineWidth: 2, priceLineVisible: false });
+    const s = c.addSeries(LineSeries, { color: C.text, lineWidth: 2, priceLineVisible: false });
     return (pts) => s.setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: p.equity })));
   }, points);
   return (
@@ -198,7 +199,7 @@ function EquityChart({ points }: { points: EquityPoint[] }) {
 function DrawdownChart({ points }: { points: EquityPoint[] }) {
   const box = useChart((c) => {
     const s = c.addSeries(AreaSeries, {
-      lineColor: "#ef4444", topColor: "rgba(239,68,68,0.05)", bottomColor: "rgba(239,68,68,0.35)", lineWidth: 2,
+      lineColor: C.down, topColor: alpha(C.down, 0.05), bottomColor: alpha(C.down, 0.3), lineWidth: 2,
       invertFilledArea: true, priceLineVisible: false,
       priceFormat: { type: "custom", formatter: (v: number) => `${v.toFixed(2)}%`, minMove: 0.01 },
     });
@@ -253,15 +254,15 @@ function Hourglass({ total, traded, vetoes, rejected }: { total: number; traded:
   return (
     <svg viewBox="0 0 520 220" className="w-full h-auto max-h-64" role="img" aria-label="воронка решений">
       {lines.map((l, i) => (
-        <line key={i} x1={260 + (l.x - 260) * 0.12} y1={110} x2={l.x} y2={l.y} stroke="#ffd9b8" strokeOpacity={l.o} />
+        <line key={i} x1={260 + (l.x - 260) * 0.12} y1={110} x2={l.x} y2={l.y} stroke={C.text} strokeOpacity={l.o} />
       ))}
-      <ellipse cx={260} cy={12} rx={230} ry={9} fill="none" stroke="#ff7a1a" strokeOpacity={0.45} />
-      <ellipse cx={260} cy={208} rx={230 * outShare} ry={9} fill="none" stroke="#ff7a1a" strokeOpacity={0.45} />
+      <ellipse cx={260} cy={12} rx={230} ry={9} fill="none" stroke={C.accent} strokeOpacity={0.45} />
+      <ellipse cx={260} cy={208} rx={230 * outShare} ry={9} fill="none" stroke={C.accent} strokeOpacity={0.45} />
       <circle cx={260} cy={110} r={5} fill="#fff" />
-      <text x={6} y={34} fill="#9a9aa3" fontSize={11}>IN · {total} решений</text>
-      <text x={6} y={200} fill="#9a9aa3" fontSize={11}>OUT · {traded} сделок</text>
-      <text x={292} y={106} fill="#ff7a1a" fontSize={11}>RISK ENGINE · {rejected} отказов</text>
-      <text x={292} y={121} fill="#7c7c86" fontSize={10}>вето агентов {vetoes}</text>
+      <text x={6} y={34} fill={C.muted} fontSize={11}>IN · {total} решений</text>
+      <text x={6} y={200} fill={C.muted} fontSize={11}>OUT · {traded} сделок</text>
+      <text x={292} y={106} fill={C.accent} fontSize={11}>RISK ENGINE · {rejected} отказов</text>
+      <text x={292} y={121} fill={C.dim} fontSize={10}>вето агентов {vetoes}</text>
     </svg>
   );
 }

@@ -3,14 +3,15 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { BybitDemoBadge } from "./BybitDemo";
+import { SwarmMark } from "./Brand";
 import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 
 function Stat({ label, value, cls = "" }: { label: string; value: string; cls?: string }) {
   return (
-    <div className="flex flex-col leading-tight">
-      <span className="text-[9px] uppercase tracking-widest text-dim">{label}</span>
-      <span className={`tabular-nums text-[13px] max-md:text-[12px] whitespace-nowrap ${cls}`}>{value}</span>
+    <div className="flex flex-col leading-tight gap-0.5">
+      <span className="text-[10.5px] text-dim whitespace-nowrap">{label}</span>
+      <span className={`tabular-nums text-[14px] max-md:text-[12px] whitespace-nowrap ${cls}`}>{value}</span>
     </div>
   );
 }
@@ -39,32 +40,31 @@ export function Header() {
   }
 
   return (
-    <header className="flex items-center gap-5 px-3 h-12 border-b border-line bg-panel
+    <header className="flex items-center gap-6 px-4 h-14 border-b border-line bg-bg
       max-md:flex-wrap max-md:h-auto max-md:gap-x-2 max-md:gap-y-1.5 max-md:px-2 max-md:py-1.5">
-      <div className="flex items-center gap-2 min-w-0">
-        <div className="w-7 h-7 rounded bg-accent text-black font-bold flex items-center justify-center shrink-0">AS</div>
-        <div className="leading-tight min-w-0">
-          <div className="font-semibold tracking-wide whitespace-nowrap">
-            <span className="max-md:hidden">AI TRADING SWARM <span className="text-dim">// TERMINAL</span></span>
-            <span className="md:hidden">AI SWARM</span>
-          </div>
-          <div className="text-[9px] text-dim tracking-widest max-md:hidden">{pf?.mode === "demo" ? "BYBIT DEMO ACCOUNT" : "PAPER"} · REAL MARKET DATA · RISK-GATED</div>
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className="text-text shrink-0"><SwarmMark /></span>
+        <div className="leading-none min-w-0">
+          <div className="font-medium text-[15px] whitespace-nowrap">Swarm.</div>
+          <div className="text-[10.5px] text-dim mt-1 whitespace-nowrap max-md:hidden">terminal beta</div>
         </div>
       </div>
-      <span className="px-2 py-0.5 rounded border border-accent text-accent text-[10px] tracking-widest">
-        {pf?.mode?.toUpperCase() ?? "PAPER"}
+      <span className="flex items-center gap-1.5 pl-5 border-l border-line mono text-[10.5px] tracking-[.08em] whitespace-nowrap max-md:pl-2"
+        title="режим счёта">
+        <span className="w-1.5 h-1.5 rounded-full bg-up" />
+        {pf?.mode === "demo" ? "BYBIT DEMO" : (pf?.mode?.toUpperCase() ?? "PAPER")}
       </span>
       <div className="contents max-md:order-last max-md:grid max-md:grid-cols-4 max-md:gap-x-2 max-md:gap-y-1 max-md:w-full">
-        <Stat label="Equity" value={pf ? num(pf.equity) : "—"} />
-        <Stat label="Balance" value={pf ? num(pf.balance) : "—"} />
-        <Stat label="Unrealized" value={pf ? signed(pf.unrealized_pnl) : "—"} cls={pnlClass(pf?.unrealized_pnl)} />
-        <Stat label="Realized" value={pf ? signed(pf.realized_pnl) : "—"} cls={pnlClass(pf?.realized_pnl)} />
-        <Stat label="Day PnL" value={dayPnl !== null ? signed(dayPnl) : "—"} cls={pnlClass(dayPnl)} />
-        <Stat label="Fees" value={pf ? num(pf.fees) : "—"} />
-        <Stat label="Drawdown" value={dd !== null ? `${(dd * 100).toFixed(2)}%` : "—"} cls={dd && dd > 0.05 ? "text-warn" : ""} />
+        <Stat label="Equity, USDT" value={pf ? num(pf.equity) : "—"} />
+        <Stat label="Баланс" value={pf ? num(pf.balance) : "—"} />
+        <Stat label="Нереализ." value={pf ? signed(pf.unrealized_pnl) : "—"} cls={pnlClass(pf?.unrealized_pnl)} />
+        <Stat label="Реализ." value={pf ? signed(pf.realized_pnl) : "—"} cls={pnlClass(pf?.realized_pnl)} />
+        <Stat label="PnL за день" value={dayPnl !== null ? signed(dayPnl) : "—"} cls={pnlClass(dayPnl)} />
+        <Stat label="Комиссии" value={pf ? num(pf.fees) : "—"} />
+        <Stat label="Просадка" value={dd !== null ? `${(dd * 100).toFixed(2)}%` : "—"} cls={dd && dd > 0.05 ? "text-warn" : ""} />
       </div>
       <div className="ml-auto max-md:order-last max-md:ml-0 max-md:w-full"><BybitDemoBadge /></div>
-      <div className="flex items-center gap-3 text-[10px] max-md:ml-auto max-md:gap-2">
+      <div className="flex items-center gap-3 mono text-[10.5px] tracking-[.04em] max-md:ml-auto max-md:gap-2">
         {venues.map((v) => (
           <span key={v.venue} className="flex items-center gap-1" title={`heartbeat ${v.heartbeat_age_s ?? "—"}s`}>
             <span className={`w-1.5 h-1.5 rounded-full ${v.connected ? "bg-up live-dot" : "bg-down"}`} />
@@ -78,7 +78,7 @@ export function Header() {
       </div>
       <div className="relative">
         <button onClick={() => (kill?.on ? toggleKill(false) : setConfirm((c) => !c))}
-          className={`btn text-[11px] whitespace-nowrap max-md:px-2 max-md:text-[10px] ${kill?.on ? "bg-warn text-black" : "bg-down text-white"}`}>
+          className={`btn mono text-[10.5px] tracking-[.08em] whitespace-nowrap max-md:px-2 max-md:text-[10px] ${kill?.on ? "bg-warn text-black" : "border border-[#4a2020] text-down hover:bg-[#2a1616]"}`}>
           {kill?.on ? <>RESUME<span className="max-md:hidden"> TRADING</span></> : <>KILL<span className="max-md:hidden"> SWITCH</span></>}
         </button>
         {confirm && !kill?.on && (

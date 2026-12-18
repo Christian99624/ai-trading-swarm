@@ -4,14 +4,15 @@ import { useEffect, useState } from "react";
 import { LabPanel } from "@/components/Lab";
 import { api } from "@/lib/api";
 import type { LabCell, LabMatrix, LabResults } from "@/lib/types";
+import { C, alpha } from "@/lib/theme";
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 
 function cellColor(c?: LabCell) {
-  if (!c || c.pf == null || c.trades < 30) return "#1a1a1d";
+  if (!c || c.pf == null || c.trades < 30) return "#151515";
   const v = c.pf;
-  if (v < 1) return `rgba(239,68,68,${(0.25 + Math.min(1, (1 - v) * 2.5) * 0.6).toFixed(2)})`;
-  return `rgba(34,197,94,${(0.25 + Math.min(1, (v - 1) * 1.2) * 0.65).toFixed(2)})`;
+  if (v < 1) return alpha(C.down, +((0.12 + Math.min(1, (1 - v) * 2.5) * 0.45).toFixed(2)));
+  return alpha(C.up, +((0.12 + Math.min(1, (v - 1) * 1.2) * 0.5).toFixed(2)));
 }
 
 /** One "Тест <tf>" tab: every lab strategy re-run on this timeframe, plus the strategy x timeframe map. */
@@ -36,7 +37,7 @@ export function TestPage({ tf }: { tf: string }) {
   return (
     <div className="p-1.5 space-y-1.5 text-[11px]">
       <div className="grid grid-cols-6 gap-1.5 max-md:grid-cols-3">
-        <Kpi label="Таймфрейм" value={tf} cls="text-accent" sub="все стратегии пересчитаны на нём" />
+        <Kpi label="Таймфрейм" value={tf} sub="все стратегии пересчитаны на нём" />
         <Kpi label="Монеты" value={doc ? String(doc.symbols.length) : "—"}
           sub={doc?.symbols.map((s) => s.replace("USDT", "")).join(" ") ?? ""} />
         <Kpi label="Период" value={doc ? `${doc.start.slice(0, 4)} → ${doc.end.slice(0, 4)}` : "—"}
@@ -53,7 +54,7 @@ export function TestPage({ tf }: { tf: string }) {
       ) : (
         <>
           <div className="panel p-2">
-            <div className="text-dim text-[10px] uppercase tracking-wider mb-1 flex gap-3 max-md:flex-col max-md:gap-1">
+            <div className="text-dim text-[10.5px] mb-1 flex gap-3 max-md:flex-col max-md:gap-1">
               <span><span className="text-accent">◆</span> Profit factor OOS · стратегия × таймфрейм</span>
               <span className="normal-case tracking-normal">сортировка по Sharpe на {tf}; серым — меньше 30 сделок;
                 рамка — родной таймфрейм; лучший таймфрейм, выбранный по этой карте, — тоже подгонка</span>
@@ -108,10 +109,10 @@ function Heat({ rows, tfs, tf }: { rows: LabMatrix["rows"]; tfs: string[]; tf: s
 
 function Kpi({ label, value, sub, cls = "" }: { label: string; value: string; sub?: string; cls?: string }) {
   return (
-    <div className="panel px-2.5 py-1.5">
-      <div className="text-dim text-[9px] uppercase tracking-widest">{label}</div>
-      <div className={`text-[17px] tabular-nums ${cls}`}>{value}</div>
-      {sub && <div className="text-dim text-[9px] truncate">{sub}</div>}
+    <div className="panel px-3 py-2.5">
+      <div className="text-dim text-[10.5px]">{label}</div>
+      <div className={`text-[20px] font-light tabular-nums mt-0.5 ${cls}`}>{value}</div>
+      {sub && <div className="text-dim text-[10px] truncate">{sub}</div>}
     </div>
   );
 }

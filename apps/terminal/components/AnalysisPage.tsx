@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { AnalyticsPanel } from "@/components/Analytics";
+import { StatusPill } from "@/components/Agents";
 import { api } from "@/lib/api";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { GroupStat, LabResults, Position } from "@/lib/types";
+import { C } from "@/lib/theme";
 
 const ratio = (v: number | null | undefined) => (v == null ? "—" : !Number.isFinite(v) ? "∞" : v.toFixed(2));
 const pct = (v: number | null | undefined, d = 0) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
@@ -26,7 +28,7 @@ export function AnalysisPage() {
 function Box({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
     <div className="panel min-w-0">
-      <div className="panel-title justify-between"><span>{title}</span>{hint && <span className="text-accent normal-case tracking-normal">{hint}</span>}</div>
+      <div className="panel-title"><span>{title}</span>{hint && <span className="ml-auto text-dim normal-case tracking-normal">{hint}</span>}</div>
       <div className="p-2 overflow-auto">{children}</div>
     </div>
   );
@@ -43,12 +45,12 @@ export function RangeBar({ p }: { p: Position }) {
   const good = (m - e) * (long ? 1 : -1) >= 0;
   return (
     <svg width={W + 10} height={22} aria-label="стоп, вход, цена, тейк">
-      <line x1={5} y1={11} x2={W + 5} y2={11} stroke="#25252a" strokeWidth={4} />
-      <line x1={X(e)} y1={11} x2={X(m)} y2={11} stroke={good ? "#22c55e" : "#ef4444"} strokeWidth={4} />
-      {sl !== null && <rect x={X(sl) - 1} y={3} width={2} height={16} fill="#ef4444"><title>стоп {fmtPrice(sl)}</title></rect>}
-      {tp !== null && <rect x={X(tp) - 1} y={3} width={2} height={16} fill="#22c55e"><title>тейк {fmtPrice(tp)}</title></rect>}
+      <line x1={5} y1={11} x2={W + 5} y2={11} stroke={C.line} strokeWidth={4} />
+      <line x1={X(e)} y1={11} x2={X(m)} y2={11} stroke={good ? C.up : C.down} strokeWidth={4} />
+      {sl !== null && <rect x={X(sl) - 1} y={3} width={2} height={16} fill={C.down}><title>стоп {fmtPrice(sl)}</title></rect>}
+      {tp !== null && <rect x={X(tp) - 1} y={3} width={2} height={16} fill={C.up}><title>тейк {fmtPrice(tp)}</title></rect>}
       <rect x={X(e) - 1} y={5} width={2} height={12} fill="#fff"><title>вход {fmtPrice(e)}</title></rect>
-      <circle cx={X(m)} cy={11} r={4} fill="#ff7a1a"><title>цена {fmtPrice(m)}</title></circle>
+      <circle cx={X(m)} cy={11} r={4} fill={C.accent}><title>цена {fmtPrice(m)}</title></circle>
     </svg>
   );
 }
@@ -121,10 +123,6 @@ function StrategiesVsBacktest() {
   );
 }
 
-const STATUS: Record<string, string> = {
-  no_trade: "без сделки", proposed: "предложено", awaiting_user: "ждёт вас", submitted: "отправлено",
-  rejected: "отклонено", expired: "истекло", executed: "исполнено", open: "в работе", closed: "закрыта",
-};
 
 function DecisionFeed() {
   const decisions = useStore((s) => s.decisions);
@@ -133,14 +131,14 @@ function DecisionFeed() {
   return (
     <div className="space-y-0.5 max-h-[300px] overflow-auto">
       {decisions.slice(0, 60).map((d) => {
-        const tone = d.side === "buy" ? "text-up" : d.side === "sell" ? "text-down" : "text-dim";
+        const tone = d.side === "buy" || d.side === "long" ? "text-up" : d.side === "sell" || d.side === "short" ? "text-down" : "text-dim";
         return (
           <button key={d.id} onClick={() => open(d.id)}
-            className="w-full text-left grid grid-cols-[42px_78px_1fr] gap-2 py-0.5 border-b border-[#18181b] hover:bg-panel2">
+            className="w-full text-left grid grid-cols-[42px_104px_1fr] gap-2 py-1 items-center border-b border-[#161616] hover:bg-panel2">
             <span className="text-dim tabular-nums">{new Date(d.ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</span>
-            <span className="text-accent truncate">{STATUS[d.status] ?? d.status}</span>
+            <span><StatusPill status={d.status} /></span>
             <span className="truncate">
-              <span className={tone}>{d.side ? (d.side === "buy" ? "LONG " : "SHORT ") : ""}</span>
+              <span className={tone}>{d.side ? (d.side === "buy" || d.side === "long" ? "LONG " : "SHORT ") : ""}</span>
               {d.symbol} <span className="text-dim">{d.strategy ?? ""} · {d.summary}</span>
             </span>
           </button>

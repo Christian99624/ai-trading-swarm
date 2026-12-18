@@ -1,55 +1,76 @@
 @import "tailwindcss";
 
+/* Mono Scan theme: near-black monochrome, thin type, colour only for status and PnL. */
 @theme {
-  --color-bg: #0a0a0b;
-  --color-panel: #111113;
-  --color-panel2: #17171a;
-  --color-line: #25252a;
-  --color-dim: #7c7c86;
-  --color-text: #d8d8dc;
-  --color-accent: #ff7a1a;
-  --color-up: #22c55e;
-  --color-down: #ef4444;
-  --color-warn: #f5b301;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-bg: #0b0b0b;
+  --color-panel: #101010;
+  --color-panel2: #171717;
+  --color-line: #1f1f1f;
+  --color-dim: #6e6e6e;
+  --color-text: #ededed;
+  --color-accent: #8b6cff;
+  --color-up: #7ee35a;
+  --color-down: #ff6b6b;
+  --color-warn: #f5c542;
+  --font-sans: "Roboto", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 html, body { background: var(--color-bg); color: var(--color-text); height: 100%; }
-body { font-family: var(--font-mono); font-size: 12px; -webkit-font-smoothing: antialiased; }
+body { font-family: var(--font-sans); font-size: 12px; -webkit-font-smoothing: antialiased; }
+/* Numbers, prices, ids and code read best in the mono face. */
+.tabular-nums, .mono, pre, code, input, select { font-family: var(--font-mono); }
 
-.panel { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 4px; }
+.panel { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 8px; }
 .panel-title {
-  font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--color-dim);
-  padding: 6px 10px; border-bottom: 1px solid var(--color-line); display: flex; align-items: center; gap: 8px;
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--color-dim);
+  padding: 8px 12px; border-bottom: 1px solid var(--color-line); display: flex; align-items: center; gap: 8px;
 }
-.panel-title::before { content: ""; width: 5px; height: 5px; background: var(--color-accent); border-radius: 1px; }
+.panel-title::before { content: "//"; color: #3d3d3d; letter-spacing: 0; }
 .input {
-  background: var(--color-panel2); border: 1px solid var(--color-line); border-radius: 3px; padding: 4px 6px;
+  background: var(--color-panel2); border: 1px solid #262626; border-radius: 6px; padding: 4px 8px;
   color: var(--color-text); width: 100%; outline: none;
 }
-.input:focus { border-color: var(--color-accent); }
-.btn { border-radius: 3px; padding: 5px 10px; font-weight: 600; letter-spacing: .04em; transition: filter .15s; }
+.input:focus { border-color: #4a4a4a; }
+.btn { border-radius: 6px; padding: 5px 10px; font-weight: 500; letter-spacing: .02em; transition: filter .15s, background .15s; }
 .btn:hover { filter: brightness(1.15); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
-.tab { padding: 6px 10px; color: var(--color-dim); border-bottom: 2px solid transparent; }
-.tab[data-active="true"] { color: var(--color-text); border-color: var(--color-accent); }
+.tab { padding: 8px 12px; color: var(--color-dim); border-bottom: 1px solid transparent; }
+.tab:hover { color: var(--color-text); }
+.tab[data-active="true"] { color: var(--color-text); border-color: var(--color-text); }
 table.grid-table { width: 100%; border-collapse: collapse; }
-table.grid-table th { text-align: left; font-weight: 400; color: var(--color-dim); font-size: 10px;
-  text-transform: uppercase; letter-spacing: .08em; padding: 4px 8px; border-bottom: 1px solid var(--color-line); }
-table.grid-table td { padding: 4px 8px; border-bottom: 1px solid #1b1b1f; white-space: nowrap; }
+table.grid-table th { text-align: left; font-weight: 400; color: #5c5c5c; font-size: 11px;
+  padding: 7px 8px; border-bottom: 1px solid var(--color-line); }
+table.grid-table td { padding: 6px 8px; border-bottom: 1px solid #161616; white-space: nowrap; }
+table.grid-table tbody tr:hover td { background: #141414; }
+
+/* Status pills, as in a block explorer: purple = in progress, green = done, white = waiting, red = refused. */
+.pill { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; line-height: 1; font-weight: 500;
+  padding: 4px 8px; border-radius: 5px; white-space: nowrap; }
+.pill-run { background: var(--color-accent); color: #fff; }
+.pill-ok { background: var(--color-up); color: #0b0b0b; }
+.pill-wait { background: var(--color-text); color: #0b0b0b; }
+.pill-no { background: #2a1616; color: var(--color-down); box-shadow: inset 0 0 0 1px #4a2020; }
+.pill-off { background: #1a1a1a; color: var(--color-dim); box-shadow: inset 0 0 0 1px #262626; }
+.chip { display: inline-flex; align-items: center; font-size: 10px; padding: 2px 6px; border-radius: 4px;
+  background: #1a1a1a; color: #bdbdbd; font-family: var(--font-mono); }
+
 @keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 .live-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: #2a2a30; border-radius: 3px; }
-.topnav-tab { padding: 0 12px; color: var(--color-dim); border-bottom: 2px solid transparent; white-space: nowrap; }
+::-webkit-scrollbar-thumb { background: #262626; border-radius: 3px; }
+.topnav-tab { padding: 0 2px; margin: 0 10px; color: var(--color-dim); border-bottom: 1px solid transparent; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
 .topnav-tab:hover { color: var(--color-text); }
-.topnav-tab[data-active="true"] { color: #fff; border-color: var(--color-accent); background: #141416; }
+.topnav-tab[data-active="true"] { color: var(--color-text); border-color: var(--color-text); }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+/* Dotted connector used by the decision path. */
+.dotted-v { border-left: 1px dashed #4a4a4a; }
 @media (max-width: 767.98px) {
   /* iOS Safari zooms into inputs under 16px; keep the page steady while typing. */
   input, select, textarea { font-size: 16px; }
-  .topnav-tab { padding: 0 10px; }
+  .topnav-tab { margin: 0 8px; }
   /* Wide tables scroll sideways on their own instead of stretching the page. */
   table.grid-table { display: block; overflow-x: auto; max-width: 100%; }
   .grid > * { min-width: 0; }
