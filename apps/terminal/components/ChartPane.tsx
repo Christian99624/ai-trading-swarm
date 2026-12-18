@@ -29,6 +29,9 @@ const UP = C.up;
 const DOWN = C.down;
 const ACCENT = C.accent;
 
+const MAJORS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
+const rank = (s: string) => (MAJORS.includes(s) ? MAJORS.indexOf(s) : MAJORS.length);
+
 export interface PaneConfig { venue: Venue; symbol: string; tf: Timeframe }
 
 export function ChartPane({ cfg, onChange, active, onActivate }: {
@@ -47,7 +50,9 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const trades = useStore((s) => s.trades);
 
   const symbols = useMemo(
-    () => [...new Set(instruments.filter((i) => i.venue === cfg.venue).map((i) => i.symbol))],
+    // all coins the platform trades (SYMBOLS on the server), majors first, the rest A–Z
+    () => [...new Set(instruments.filter((i) => i.venue === cfg.venue).map((i) => i.symbol))]
+      .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)),
     [instruments, cfg.venue],
   );
   const position = positions.find((p) => p.venue === cfg.venue && p.symbol === cfg.symbol);
@@ -177,7 +182,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
         </select>
         <select className="bg-transparent font-medium" value={cfg.symbol}
           onChange={(e) => onChange({ ...cfg, symbol: e.target.value })}>
-          {(symbols.length ? symbols : [cfg.symbol]).map((s) => <option key={s} value={s}>{s}</option>)}
+          {(symbols.includes(cfg.symbol) ? symbols : [cfg.symbol, ...symbols]).map((s) => <option key={s} value={s}>{s.replace(/USDT$/, "")}</option>)}
         </select>
         <div className="flex gap-0.5 bg-[#f2f4f8] rounded-[8px] p-[2px]">
           {TIMEFRAMES.map((tf) => (
