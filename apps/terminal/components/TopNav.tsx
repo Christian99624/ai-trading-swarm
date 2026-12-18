@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SwarmMark } from "./Brand";
+import { useStore } from "@/lib/store";
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
 export type View = "home" | "terminal" | "analysis" | "lab" | `test:${string}`;
@@ -41,7 +43,7 @@ export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof 
       className="topnav-tab shrink-0">{children}</button>
   );
   return (
-    <nav className="flex items-stretch h-10 border-b border-line bg-bg text-[11px] px-2 max-md:h-10 max-md:text-[12px] max-md:px-0">
+    <nav className="hidden max-md:flex items-stretch h-10 border-b border-line bg-panel text-[12px]">
       <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
         <Tab v="home">Главная</Tab>
         <Tab v="terminal">Терминал</Tab>
@@ -52,12 +54,12 @@ export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof 
           <span key={tf} className="flex items-stretch shrink-0">
             <Tab v={`test:${tf}`}>Тест {tf}</Tab>
             <button title="закрыть вкладку" onClick={() => close(tf)}
-              className="px-1 -ml-2 text-[#3d3d3d] hover:text-text max-md:px-2 max-md:-ml-1">×</button>
+              className="px-1 -ml-2 text-[#b5bccb] hover:text-text max-md:px-2 max-md:-ml-1">×</button>
           </span>
         ))}
       </div>
       <div className="relative flex items-stretch shrink-0 max-md:border-l max-md:border-line">
-        <button className="px-3 mono uppercase tracking-[.06em] text-dim hover:text-text disabled:opacity-40 whitespace-nowrap" disabled={!closed.length} onClick={() => setMenu((m) => !m)}>
+        <button className="px-3 font-semibold text-dim hover:text-text disabled:opacity-40 whitespace-nowrap" disabled={!closed.length} onClick={() => setMenu((m) => !m)}>
           + тест
         </button>
         {menu && closed.length > 0 && (
@@ -71,5 +73,60 @@ export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof 
         )}
       </div>
     </nav>
+  );
+}
+
+/** Desktop navigation: a light sidebar with the pages, the open timeframe tests and the connection status. */
+export function SideNav({ view, setView, tests, open, close }: ReturnType<typeof useViews>) {
+  const venues = useStore((s) => s.venues);
+  const ws = useStore((s) => s.wsConnected);
+  const closed = TEST_TFS.filter((t) => !tests.includes(t));
+  const Item = ({ v, icon, children }: { v: View; icon: string; children: React.ReactNode }) => (
+    <button onClick={() => setView(v)} data-active={view === v} className="nav-item">
+      <span className="ic" aria-hidden>{icon}</span>{children}
+    </button>
+  );
+  const up = venues.filter((v) => v.connected).length;
+  return (
+    <aside className="w-[232px] shrink-0 bg-[#f7f8fb] border-r border-line flex flex-col px-3.5 py-4 overflow-y-auto max-md:hidden">
+      <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] bg-panel border border-line">
+        <span className="w-[26px] h-[26px] rounded-[8px] grid place-items-center text-white bg-[linear-gradient(135deg,#1f5cff,#6b93ff)]">
+          <SwarmMark size={15} />
+        </span>
+        <div className="leading-tight">
+          <div className="font-extrabold text-[13.5px]">Swarm Trading</div>
+          <div className="text-[10.5px] text-dim font-semibold">terminal beta</div>
+        </div>
+      </div>
+      <div className="nav-group">Рабочее пространство</div>
+      <Item v="home" icon="▦">Главная</Item>
+      <Item v="terminal" icon="◫">Терминал</Item>
+      <Item v="analysis" icon="∿">Анализ</Item>
+      <Item v="lab" icon="⚗">Лаборатория</Item>
+      <div className="nav-group">Тесты по таймфреймам</div>
+      {tests.map((tf) => (
+        <div key={tf} className="group relative">
+          <Item v={`test:${tf}`} icon="◷">Тест {tf}</Item>
+          <button title="закрыть вкладку" onClick={() => close(tf)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 px-1 text-[#b5bccb] hover:text-text opacity-0 group-hover:opacity-100">×</button>
+        </div>
+      ))}
+      {closed.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-2.5 mt-1">
+          {closed.map((tf) => (
+            <button key={tf} onClick={() => open(tf)} className="chip hover:border-accent hover:text-accent">+ {tf}</button>
+          ))}
+        </div>
+      )}
+      <div className="mt-auto pt-4">
+        <div className="p-3 rounded-xl bg-panel border border-line">
+          <div className="text-[11px] text-dim font-semibold">Соединение</div>
+          <div className="font-bold mt-1 flex items-center gap-1.5">
+            <span className={`w-[7px] h-[7px] rounded-full ${up === venues.length && ws ? "bg-up" : "bg-warn"}`} />
+            {venues.length ? `Биржи ${up}/${venues.length}` : "Биржи —"} · WS {ws ? "ok" : "нет"}
+          </div>
+        </div>
+      </div>
+    </aside>
   );
 }

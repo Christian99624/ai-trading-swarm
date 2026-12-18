@@ -228,7 +228,7 @@ function LimitsForm() {
           <input className="input" value={limits[k] ?? ""} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} /></label>
       ))}
       <div className="col-span-4 flex items-center gap-2 max-md:col-span-2 max-md:flex-wrap">
-        <button className="btn bg-text text-bg" onClick={async () => {
+        <button className="btn bg-accent text-white" onClick={async () => {
           try { setLimits(await api.putLimits(limits)); setMsg("сохранено, записано в аудит"); }
           catch (e) { setMsg((e as Error).message); }
         }}>Сохранить лимиты</button>

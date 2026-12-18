@@ -153,7 +153,7 @@ export function ProposalsPanel() {
               <span className="text-up"><span className="text-dim">TP </span>{fmtPrice(p.take_profit)}</span>
             </div>
             <div className="flex gap-1">
-              <button className="btn flex-1 bg-up/80 text-black !py-0.5" onClick={() => act(() => api.confirmProposal(p.id))}>
+              <button className="btn flex-1 bg-up text-white !py-0.5" onClick={() => act(() => api.confirmProposal(p.id))}>
                 Подтвердить
               </button>
               <button className="btn flex-1 bg-panel2 border border-line !py-0.5" onClick={() => act(() => api.rejectProposal(p.id))}>
@@ -226,7 +226,7 @@ export function DecisionTrace() {
   }, [id]);
   if (!id) return null;
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-[2px] z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
+    <div className="fixed inset-0 bg-[#0f172955] backdrop-blur-[3px] z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
       <div className="panel !bg-bg w-[880px] max-w-[calc(100vw-12px)] max-h-[85vh] flex flex-col max-md:max-h-[92dvh]" onClick={(e) => e.stopPropagation()}>
         <div className="panel-title">
           Трейс решения {d && `· ${d.symbol} · ${new Date(d.ts).toLocaleString("en-GB")}`}
@@ -240,7 +240,7 @@ export function DecisionTrace() {
               {d.confidence !== null && <span className="text-dim">консенсус <span className="text-text tabular-nums">{num(d.confidence, 2)}</span></span>}
               {d.r_multiple && <span className={`tabular-nums ${pnlClass(d.r_multiple)}`}>{signed(d.r_multiple, 2)}R · {signed(d.realized_pnl)} USDT</span>}
             </div>
-            <div className="text-[20px] font-light tracking-[-0.01em] leading-snug">{d.summary}</div>
+            <div className="text-[20px] font-extrabold tracking-[-0.02em] leading-snug">{d.summary}</div>
             {d.proposal && (
               <div className="grid grid-cols-5 gap-px bg-line rounded-md overflow-hidden tabular-nums max-md:grid-cols-2">
                 {[["Сторона", d.proposal.side === "buy" ? "LONG" : "SHORT", d.proposal.side === "buy" ? "text-up" : "text-down"],
@@ -254,23 +254,18 @@ export function DecisionTrace() {
               </div>
             )}
             <div>
-              <div className="mono text-[10.5px] text-dim mb-2">
-                // ПУТЬ РЕШЕНИЯ / {d.steps.length} ШАГОВ{d.order ? " → ИСПОЛНЕНИЕ" : ""}
+              <div className="text-[12px] font-bold text-[#6b7488] mb-2">
+                Путь решения · {d.steps.length} шагов{d.order ? " → исполнение" : ""}
               </div>
               <div className="relative pl-5">
                 <div className="absolute left-[5px] top-3 bottom-3 dotted-v" />
                 {d.steps.map((s) => (
                   <div key={s.order} className="relative mb-2">
-                    <span className="absolute -left-[18px] top-[22px] w-[7px] h-[7px] rounded-full bg-text" />
-                    <div className="bg-[#141414] border border-[#242424] rounded-lg">
-                      <div className="h-3.5 border-b border-[#1e1e1e] flex gap-[3px] px-1.5 items-center">
-                        <i className="w-[3px] h-[3px] rounded-full bg-[#3a3a3a]" />
-                        <i className="w-[3px] h-[3px] rounded-full bg-[#3a3a3a]" />
-                        <i className="w-[3px] h-[3px] rounded-full bg-[#3a3a3a]" />
-                      </div>
+                    <span className="absolute -left-[18px] top-[16px] w-[7px] h-[7px] rounded-full bg-accent" />
+                    <div className="bg-panel border border-line rounded-xl shadow-[0_1px_3px_#0f172910]">
                       <div className="px-3 py-2">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium">{s.agent}</span>
+                          <span className="font-bold">{s.agent}</span>
                           <span className="text-dim">/</span>
                           <span className={`mono ${STANCE[s.stance].cls}`}>{STANCE[s.stance].label}</span>
                           <span className="chip tabular-nums">{Math.round(s.confidence * 100)}%</span>
@@ -279,7 +274,7 @@ export function DecisionTrace() {
                             {s.llm_model ? ` · ${s.llm_model} ${s.llm_input_tokens}/${s.llm_output_tokens} tok $${num(s.llm_cost_usd ?? 0, 4)}` : ""}
                           </span>
                         </div>
-                        <div className="mt-1 text-[#bdbdbd]">{s.rationale}</div>
+                        <div className="mt-1 text-[#4a5468]">{s.rationale}</div>
                         {s.error && <div className="text-down mt-1">ошибка: {s.error}</div>}
                         {s.output.data && Object.keys(s.output.data).length > 0 && (
                           <details className="mt-1">
@@ -294,7 +289,7 @@ export function DecisionTrace() {
                 {d.order && (
                   <div className="relative">
                     <span className="absolute -left-[18px] top-[14px] w-[7px] h-[7px] rounded-full bg-up" />
-                    <div className="bg-[#141414] border border-[#242424] rounded-lg px-3 py-2 flex items-center gap-2">
+                    <div className="bg-panel border border-line rounded-xl shadow-[0_1px_3px_#0f172910] px-3 py-2 flex items-center gap-2">
                       <span className="font-medium">Исполнение</span><span className="text-dim">/ {d.venue}</span>
                       <span className="chip">{d.order.status}</span>
                       {d.order.avg_price && <span className="tabular-nums">@ {fmtPrice(d.order.avg_price)}</span>}

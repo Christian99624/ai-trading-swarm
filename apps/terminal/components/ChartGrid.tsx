@@ -48,8 +48,8 @@ export function ChartGrid() {
 
   return (
     <div className="flex flex-col min-h-0 h-full gap-1 max-md:h-auto">
-      <div className="flex items-center gap-1 mono text-[10.5px] text-dim uppercase tracking-[.04em] px-1">
-        <span className="mr-1"><span className="text-[#3d3d3d]">// </span>Графики</span>
+      <div className="flex items-center gap-1 text-[12px] font-bold text-[#4a5468] px-1">
+        <span className="mr-1">Графики</span>
         {Object.keys(layouts).map((k) => (
           <button key={k} onClick={() => pick(Number(k))}
             className={`px-1.5 py-0.5 rounded border max-md:px-2.5 max-md:py-1 ${Number(k) === n ? "border-text text-text" : "border-line hover:text-text"}`}>

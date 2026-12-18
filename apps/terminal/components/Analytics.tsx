@@ -128,10 +128,10 @@ function Seg<T extends string | number>({ items, value, onChange }: {
   items: readonly (readonly [T, string])[]; value: T; onChange: (v: T) => void;
 }) {
   return (
-    <div className="flex border border-line rounded overflow-hidden">
+    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={String(v)} onClick={() => onChange(v)}
-          className={`px-2 py-0.5 ${v === value ? "bg-text text-bg font-medium" : "text-dim hover:text-text"}`}>
+          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -185,7 +185,7 @@ function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points:
 
 function EquityChart({ points }: { points: EquityPoint[] }) {
   const box = useChart((c) => {
-    const s = c.addSeries(LineSeries, { color: C.text, lineWidth: 2, priceLineVisible: false });
+    const s = c.addSeries(LineSeries, { color: C.accent, lineWidth: 2, priceLineVisible: false });
     return (pts) => s.setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: p.equity })));
   }, points);
   return (
@@ -254,11 +254,11 @@ function Hourglass({ total, traded, vetoes, rejected }: { total: number; traded:
   return (
     <svg viewBox="0 0 520 220" className="w-full h-auto max-h-64" role="img" aria-label="воронка решений">
       {lines.map((l, i) => (
-        <line key={i} x1={260 + (l.x - 260) * 0.12} y1={110} x2={l.x} y2={l.y} stroke={C.text} strokeOpacity={l.o} />
+        <line key={i} x1={260 + (l.x - 260) * 0.12} y1={110} x2={l.x} y2={l.y} stroke={C.accent} strokeOpacity={l.o} />
       ))}
       <ellipse cx={260} cy={12} rx={230} ry={9} fill="none" stroke={C.accent} strokeOpacity={0.45} />
       <ellipse cx={260} cy={208} rx={230 * outShare} ry={9} fill="none" stroke={C.accent} strokeOpacity={0.45} />
-      <circle cx={260} cy={110} r={5} fill="#fff" />
+      <circle cx={260} cy={110} r={5} fill="#1f5cff" />
       <text x={6} y={34} fill={C.muted} fontSize={11}>IN · {total} решений</text>
       <text x={6} y={200} fill={C.muted} fontSize={11}>OUT · {traded} сделок</text>
       <text x={292} y={106} fill={C.accent} fontSize={11}>RISK ENGINE · {rejected} отказов</text>

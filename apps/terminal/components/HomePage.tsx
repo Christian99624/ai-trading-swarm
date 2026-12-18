@@ -81,15 +81,15 @@ export function HomePage() {
 
   return (
     <div className="flex flex-col min-h-full">
-      <PageHero index="I.01" crumb="ГЛАВНАЯ / РЕШЕНИЯ РОЯ / LIVE" title="Решения роя" tail=", открытые и закрытые сделки и путь каждой" />
+      <PageHero index="I.01" crumb="ГЛАВНАЯ / СДЕЛКИ РОЯ / LIVE" title="Главная" tail=" · сделки роя и путь каждого решения" />
       <StatsStrip />
-      <div className="flex-1 grid grid-cols-[minmax(0,1fr)_minmax(420px,0.55fr)] max-xl:grid-cols-1">
-        <section className="px-4 py-3 border-r border-line min-w-0 max-xl:border-r-0 max-md:px-2">
-          <div className="flex items-center gap-x-5 gap-y-2 flex-wrap mb-2">
-            <span className="flex items-center gap-2 text-[12.5px]"><span className="w-1.5 h-1.5 rounded-full bg-up live-dot" />Сделки роя</span>
-            <input className="input !w-56 !bg-panel max-md:!w-full" placeholder="Поиск: монета, стратегия, id"
+      <div className="flex-1 grid grid-cols-[minmax(0,1fr)_minmax(440px,0.55fr)] gap-5 px-6 pb-5 items-start max-xl:grid-cols-1 max-md:px-2 max-md:gap-3">
+        <section className="panel overflow-hidden min-w-0">
+          <div className="flex items-center gap-x-5 gap-y-2 flex-wrap px-4 py-3 max-md:px-2">
+            <span className="flex items-center gap-2 text-[14px] font-bold"><span className="w-1.5 h-1.5 rounded-full bg-up live-dot" />Сделки роя</span>
+            <input className="input !w-60 max-md:!w-full" placeholder="Поиск: монета, стратегия, id"
               value={query} onChange={(e) => setQuery(e.target.value)} />
-            <div className="ml-auto flex items-center gap-4 text-[11px] text-dim max-md:ml-0 max-md:flex-wrap max-md:gap-2">
+            <div className="ml-auto flex items-center gap-4 text-[11.5px] text-dim font-semibold max-md:ml-0 max-md:flex-wrap max-md:gap-2">
               <Select label="Период" value={String(days)} onChange={(v) => setDays(Number(v))}
                 items={PERIODS.map(([v, l]) => [String(v), l])} />
               <Select label="Статус" value={status} onChange={setStatus} items={STATUS_FILTER} />
@@ -102,21 +102,21 @@ export function HomePage() {
               {trades.length === 0 ? "сделок пока нет: здесь появятся открытые и закрытые позиции" : "по фильтру ничего не найдено"}
             </div>
           ) : (
-            <table className="grid-table text-[12px]">
+            <table className="grid-table text-[12.5px]">
               <thead><tr><th>Статус</th><th>ID</th><th>Инструмент</th><th>Стратегия</th><th>Агенты</th><th>R</th><th>PnL</th><th className="!text-right">Время</th></tr></thead>
               <tbody>
                 {rows.slice(0, 120).map((d) => {
                   const [yes, all] = votes(d);
                   return (
                     <tr key={d.id} onClick={() => setSel(d.id)}
-                      className={`cursor-pointer ${d.id === current ? "[&>td]:!bg-[#161616]" : ""}`}>
+                      className={`cursor-pointer ${d.id === current ? "[&>td]:!bg-[#f2f6ff]" : ""}`}>
                       <td><StatusPill status={d.status} /></td>
                       <td className="tabular-nums text-dim" title={d.id}>#{d.id.slice(0, 6)}</td>
                       <td className="!py-2">
-                        <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-[#1f1f1f] text-[9px] text-[#aaa] mr-2 align-[-3px]">{d.symbol[0]}</span>
-                        {d.symbol}{d.side && <span className={`ml-2 text-[10.5px] mono ${sideCls(d.side)}`}>{sideLabel(d.side)}</span>}
+                        <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#e8eefc] text-[10px] font-extrabold text-accent mr-2 align-[-5px]">{d.symbol[0]}</span>
+                        <b className="font-bold">{d.symbol}</b>{d.side && <span className={`ml-2 text-[11px] font-bold ${sideCls(d.side)}`}>{sideLabel(d.side)}</span>}
                       </td>
-                      <td className="mono">{d.strategy ?? <span className="text-dim">—</span>}</td>
+                      <td>{d.strategy ? <span className="chip">{d.strategy}</span> : <span className="text-dim">—</span>}</td>
                       <td className="tabular-nums">{d.side ? `${yes}/${all}` : <span className="text-dim">—</span>}</td>
                       <td className={`tabular-nums ${pnlClass(d.r_multiple)}`}>{d.r_multiple ? `${signed(d.r_multiple, 2)}R` : <span className="text-dim">—</span>}</td>
                       <td className={`tabular-nums ${pnlClass(d.realized_pnl)}`}>{d.realized_pnl ? signed(d.realized_pnl) : <span className="text-dim">—</span>}</td>
@@ -127,10 +127,10 @@ export function HomePage() {
               </tbody>
             </table>
           )}
-          <div className="mt-2 text-[10.5px] text-dim">отклонённые и пустые сигналы скрыты: они в «Анализ → Решения»</div>
+          <div className="px-4 py-2.5 text-[11.5px] text-dim">отклонённые и пустые сигналы скрыты: они в «Анализ → Решения»</div>
         </section>
-        <aside className="px-4 py-3 min-w-0 max-md:px-2">
-          {current ? <DecisionPath id={current} /> : <div className="text-dim mono text-[10.5px]">// ПУТЬ РЕШЕНИЯ</div>}
+        <aside className="panel px-4 py-4 min-w-0 max-md:px-2">
+          {current ? <DecisionPath id={current} /> : <div className="text-dim">Путь решения: выбери сделку</div>}
         </aside>
       </div>
       <StatusBar />
@@ -179,15 +179,15 @@ function StatsStrip() {
     ["Решений за 24ч", day ? String(total) : "—", <Bars key="d" v={Object.values(dec)} />],
     ["Исполнено за 24ч", day ? String(traded) : "—", <Bars key="t" v={[dec.executed ?? 0, dec.closed ?? 0, dec.submitted ?? 0]} />],
     ["Вето агентов за 24ч", day ? String(vetoes) : "—", <Bars key="v" v={Object.values(day?.vetoes ?? {})} />],
-    ["Win rate 30д", wr == null ? "—" : `${(wr * 100).toFixed(1)}%`, <span key="w" className="text-dim text-[10.5px]">{month ? `${month.summary.trades} сделок` : ""}</span>],
+    ["Win rate 30д", wr == null ? "—" : `${(wr * 100).toFixed(1)}%`, <span key="w" className="text-dim text-[11.5px]">{month ? `${month.summary.trades} сделок` : ""}</span>],
   ];
   return (
-    <div className="grid grid-cols-5 mx-4 border-b border-line max-lg:grid-cols-3 max-md:grid-cols-2 max-md:mx-2">
-      {items.map(([label, value, viz], i) => (
-        <div key={label} className={`flex items-end justify-between gap-2 py-3.5 pr-4 ${i < 4 ? "border-r border-line mr-4 max-md:mr-2 max-md:pr-2" : ""}`}>
+    <div className="grid grid-cols-5 gap-4 mx-6 my-4 max-lg:grid-cols-3 max-md:grid-cols-2 max-md:mx-2 max-md:gap-2">
+      {items.map(([label, value, viz]) => (
+        <div key={label} className="panel flex items-end justify-between gap-2 px-4 py-3.5 max-md:px-3">
           <div className="min-w-0">
-            <div className="text-[10.5px] text-dim whitespace-nowrap">{label}</div>
-            <div className="text-[22px] font-light tabular-nums mt-1 max-md:text-[18px]">{value}</div>
+            <div className="text-[12px] text-[#6b7488] font-semibold whitespace-nowrap">{label}</div>
+            <div className="text-[22px] font-extrabold tracking-[-0.02em] mt-1 max-md:text-[18px]">{value}</div>
           </div>
           <div className="max-md:hidden">{viz}</div>
         </div>
@@ -200,7 +200,7 @@ function Spark({ v }: { v: number[] }) {
   if (v.length < 2) return null;
   const lo = Math.min(...v), hi = Math.max(...v), r = hi - lo || 1;
   const d = v.map((x, i) => `${i ? "L" : "M"}${((i / (v.length - 1)) * 90).toFixed(1)},${(2 + 24 * (1 - (x - lo) / r)).toFixed(1)}`).join(" ");
-  return <svg width={90} height={28}><path d={d} fill="none" stroke="#ededed" strokeWidth={1.2} /></svg>;
+  return <svg width={90} height={28}><path d={d} fill="none" stroke="#1f5cff" strokeWidth={1.2} /></svg>;
 }
 
 function Bars({ v }: { v: number[] }) {
@@ -210,7 +210,7 @@ function Bars({ v }: { v: number[] }) {
     <svg width={vals.length * 8} height={28}>
       {vals.map((x, i) => {
         const h = 3 + (x / max) * 24;
-        return <rect key={i} x={i * 8} y={28 - h} width={3} height={h} fill="#3a3a3a" />;
+        return <rect key={i} x={i * 8} y={28 - h} width={3} height={h} fill="#c9d6f5" />;
       })}
     </svg>
   );
@@ -224,15 +224,11 @@ function Node({ title, sub, rows, className = "" }: {
   title: string; sub?: string; rows: [string, React.ReactNode, string?][]; className?: string;
 }) {
   return (
-    <div className={`bg-[#141414] border border-[#242424] rounded-lg w-full ${className}`}>
-      <div className="h-3.5 border-b border-[#1e1e1e] flex gap-[3px] px-1.5 items-center">
-        <i className="w-[3px] h-[3px] rounded-full bg-[#3a3a3a]" /><i className="w-[3px] h-[3px] rounded-full bg-[#3a3a3a]" />
-        <i className="w-[3px] h-[3px] rounded-full bg-[#3a3a3a]" />
-      </div>
-      <div className="px-3 pt-2 pb-1.5 text-[12px] font-medium">{title}{sub && <span className="text-dim font-normal"> / {sub}</span>}</div>
-      {rows.length === 0 && <div className="mx-2 mb-2 px-2 py-1.5 rounded bg-[#1b1b1b] text-[11px] text-dim">нет</div>}
+    <div className={`bg-panel border border-line rounded-xl shadow-[0_1px_3px_#0f172910] w-full ${className}`}>
+      <div className="px-3 pt-2.5 pb-1.5 text-[12.5px] font-bold">{title}{sub && <span className="text-dim font-semibold"> / {sub}</span>}</div>
+      {rows.length === 0 && <div className="mx-2 mb-2 px-2 py-1.5 rounded-[7px] bg-panel2 text-[11.5px] text-dim">нет</div>}
       {rows.map(([k, v, cls], i) => (
-        <div key={i} className="mx-2 mb-1.5 px-2 py-1.5 rounded bg-[#1b1b1b] flex justify-between gap-2 text-[11px] text-[#bdbdbd]">
+        <div key={i} className="mx-2 mb-1.5 px-2 py-1.5 rounded-[7px] bg-panel2 flex justify-between gap-2 text-[11.5px] text-[#4a5468]">
           <span className="truncate">{k}</span><span className={`mono shrink-0 ${cls ?? "text-text"}`}>{v}</span>
         </div>
       ))}
@@ -246,13 +242,13 @@ function Link({ split }: { split: boolean }) {
     <div className="relative h-7" aria-hidden>
       <div className="absolute left-1/2 top-0 h-1/2 dotted-v" />
       {split ? (<>
-        <div className="absolute left-1/4 right-1/4 top-1/2 border-t border-dashed border-[#4a4a4a]" />
+        <div className="absolute left-1/4 right-1/4 top-1/2 border-t-2 border-dashed border-[#c9d6f5]" />
         <div className="absolute left-1/4 top-1/2 h-1/2 dotted-v" /><div className="absolute right-1/4 top-1/2 h-1/2 dotted-v" />
-        <span className="absolute left-1/4 bottom-0 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-text" />
-        <span className="absolute right-1/4 bottom-0 translate-x-1/2 w-[5px] h-[5px] rounded-full bg-text" />
+        <span className="absolute left-1/4 bottom-0 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-accent" />
+        <span className="absolute right-1/4 bottom-0 translate-x-1/2 w-[5px] h-[5px] rounded-full bg-accent" />
       </>) : (<>
         <div className="absolute left-1/2 top-1/2 h-1/2 dotted-v" />
-        <span className="absolute left-1/2 bottom-0 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-text" />
+        <span className="absolute left-1/2 bottom-0 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-accent" />
       </>)}
     </div>
   );
@@ -283,8 +279,8 @@ function DecisionPath({ id }: { id: string }) {
   return (
     <div>
       <div className="flex items-center gap-2 mb-3">
-        <span className="mono text-[10.5px] text-dim truncate">// ПУТЬ РЕШЕНИЯ / #{d.id.slice(0, 6)} {d.symbol}</span>
-        <button className="ml-auto mono text-[10.5px] text-dim hover:text-text whitespace-nowrap" onClick={() => open(d.id)}>полный трейс →</button>
+        <span className="text-[13px] font-semibold text-[#6b7488] truncate">Путь решения · <b className="mono text-text">#{d.id.slice(0, 6)}</b> {d.symbol}</span>
+        <button className="ml-auto text-[12px] font-bold text-accent hover:underline whitespace-nowrap" onClick={() => open(d.id)}>Полный трейс →</button>
       </div>
       <div className="w-[56%] mx-auto max-md:w-full">
         <Node title="Market Data" sub={d.venue === "bybit" ? "Bybit" : d.venue}
@@ -317,7 +313,7 @@ function DecisionPath({ id }: { id: string }) {
               : ["Цена", d.order?.avg_price ? fmtPrice(d.order.avg_price) : "—"],
           ]} />
       </div>
-      <div className="mt-4 text-[12px] text-[#bdbdbd] leading-relaxed">{d.summary}</div>
+      <div className="mt-4 px-3 py-2.5 rounded-xl bg-[#f2f6ff] border border-[#c9d6f5] flex items-center gap-2 text-[12.5px] font-semibold"><StatusPill status={d.status} /><span className="truncate">{d.summary}</span></div>
     </div>
   );
 }
@@ -332,7 +328,7 @@ function StatusBar() {
   const on = agents.filter((a) => a.enabled).length;
   const dayPnl = pf ? Number(pf.equity) - Number(pf.day_start_equity) : null;
   return (
-    <div className="h-9 border-t border-line flex items-center gap-8 px-4 mono text-[10.5px] text-dim shrink-0 max-md:flex-wrap max-md:h-auto max-md:py-2 max-md:gap-x-4 max-md:gap-y-1 max-md:px-2">
+    <div className="h-9 border-t border-line bg-panel flex items-center gap-8 px-6 text-[11.5px] font-semibold text-dim shrink-0 max-md:flex-wrap max-md:h-auto max-md:py-2 max-md:gap-x-4 max-md:gap-y-1 max-md:px-2">
       <span className="flex items-center gap-1.5"><span className={`w-1.5 h-1.5 rounded-full ${on ? "bg-up" : "bg-down"}`} />{on}/{agents.length} агентов включено</span>
       <span>PnL за день <span className={pnlClass(dayPnl)}>{dayPnl === null ? "—" : signed(dayPnl)}</span></span>
       <span>Позиции {positions.length}</span>

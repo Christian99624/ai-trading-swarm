@@ -110,6 +110,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
       </div>
       <AutoAddSwitch on={doc.live.auto_add} onChange={reload} />
 
+      <div className="panel overflow-x-auto">
       <table className="grid-table">
         <thead><tr>
           <th>Торговля</th><th>Стратегия</th><th>Источник</th><th>TF</th>
@@ -153,6 +154,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
           })}
         </tbody>
       </table>
+      </div>
 
       {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict}
         reasons={adding.verdict_reasons} timeframe={tf ?? adding.timeframe} all={Object.keys(adding.per_symbol)}
@@ -336,7 +338,7 @@ function Equity({ points, oosStart }: { points: [string, number][]; oosStart: st
     if (is.length && oos.length && ts(oos[0][0]) > cut) oos.unshift(is[is.length - 1]);
     c.addSeries(LineSeries, { color: C.dim, lineWidth: 2, priceLineVisible: false })
       .setData(is.map(([d, v]) => ({ time: ts(d), value: v })));
-    c.addSeries(LineSeries, { color: C.text, lineWidth: 2, priceLineVisible: false })
+    c.addSeries(LineSeries, { color: C.accent, lineWidth: 2, priceLineVisible: false })
       .setData(oos.map(([d, v]) => ({ time: ts(d), value: v })));
     c.timeScale().fitContent();
     const cancelFont = applyChartFont(c);
@@ -359,10 +361,10 @@ function Seg({ items, value, onChange }: {
   items: readonly (readonly [string, string])[]; value: string; onChange: (v: string) => void;
 }) {
   return (
-    <div className="flex border border-line rounded overflow-hidden">
+    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={v} onClick={() => onChange(v)}
-          className={`px-2 py-0.5 ${v === value ? "bg-text text-bg font-medium" : "text-dim hover:text-text"}`}>
+          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
           {label}
         </button>
       ))}

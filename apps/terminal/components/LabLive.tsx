@@ -9,7 +9,7 @@ export const LAB_COINS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT",
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 bg-[#0f172955] backdrop-blur-[3px] flex items-center justify-center p-3" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
         className="bg-panel border border-line rounded p-3 w-[460px] max-w-full space-y-2 text-[12px]">
         <div className="text-[13px]">{title}</div>

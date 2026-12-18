@@ -9,7 +9,7 @@ import { C, alpha } from "@/lib/theme";
 const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 
 function cellColor(c?: LabCell) {
-  if (!c || c.pf == null || c.trades < 30) return "#151515";
+  if (!c || c.pf == null || c.trades < 30) return "#f2f4f8";
   const v = c.pf;
   if (v < 1) return alpha(C.down, +((0.12 + Math.min(1, (1 - v) * 2.5) * 0.45).toFixed(2)));
   return alpha(C.up, +((0.12 + Math.min(1, (v - 1) * 1.2) * 0.5).toFixed(2)));
@@ -89,8 +89,8 @@ function Heat({ rows, tfs, tf }: { rows: LabMatrix["rows"]; tfs: string[]; tf: s
               const c = r.cells[t];
               return (
                 <td key={t} className="p-[2px] w-[13%]">
-                  <div className={`h-[17px] flex items-center justify-center text-[9px] tabular-nums text-black/90 ${
-                    r.native === t ? "outline outline-1 outline-accent" : ""} ${t === tf ? "ring-1 ring-white/30" : ""}`}
+                  <div className={`h-[17px] flex items-center justify-center text-[9px] tabular-nums text-text ${
+                    r.native === t ? "outline outline-1 outline-accent" : ""} ${t === tf ? "ring-1 ring-accent/40" : ""}`}
                     style={{ background: cellColor(c) }}
                     title={c ? `${t}: PF ${c.pf?.toFixed(2) ?? "—"} · Sharpe ${c.sharpe?.toFixed(2) ?? "—"} · `
                       + `${c.trades} сделок · доход ${pct(c.return_pct)} · DD ${pct(c.max_drawdown)} · ${c.verdict}`

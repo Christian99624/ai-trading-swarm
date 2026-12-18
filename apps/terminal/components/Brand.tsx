@@ -9,23 +9,18 @@ export function SwarmMark({ size = 26 }: { size?: number }) {
   );
 }
 
-/** Page heading in the Mono Scan style: breadcrumb, a large light title with a grey tail, a roman index on the right. */
-export function PageHero({ index, crumb, title, tail, children }: {
-  index: string; crumb: string; title: string; tail?: string; children?: React.ReactNode;
+/** Page heading: a small breadcrumb, a bold title with a grey tail, optional controls on the right. */
+export function PageHero({ crumb, title, tail, children }: {
+  index?: string; crumb: string; title: string; tail?: string; children?: React.ReactNode;
 }) {
   return (
-    <div className="px-4 pt-4 pb-3 border-b border-line max-md:px-3">
-      <div className="flex gap-10 text-[10.5px] text-dim mono max-md:gap-4">
-        <span>// {index.replace(".", " / ")}</span><span>// {crumb}</span>
-      </div>
+    <div className="px-6 pt-5 pb-1 max-md:px-3 max-md:pt-3">
+      <div className="text-[11px] text-dim font-semibold tracking-[.02em]">{crumb.toLowerCase().replace(/ \/ /g, " · ")}</div>
       <div className="flex items-end justify-between gap-4 mt-1">
-        <h1 className="text-[34px] font-light tracking-[-0.03em] leading-tight max-md:text-[24px]">
-          {title}{tail && <span className="text-[#4a4a4a]">{tail}</span>}<span className="text-text">.</span>
+        <h1 className="text-[26px] font-extrabold tracking-[-0.03em] leading-tight max-md:text-[20px]">
+          {title}{tail && <span className="text-[#b5bccb] font-bold">{tail}</span>}
         </h1>
-        <div className="flex items-end gap-6">
-          {children}
-          <span className="text-[34px] font-light text-[#262626] tracking-[-0.02em] leading-tight max-md:hidden">{index}</span>
-        </div>
+        {children && <div className="flex items-end gap-6">{children}</div>}
       </div>
     </div>
   );

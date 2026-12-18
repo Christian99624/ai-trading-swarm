@@ -49,7 +49,7 @@ export function RangeBar({ p }: { p: Position }) {
       <line x1={X(e)} y1={11} x2={X(m)} y2={11} stroke={good ? C.up : C.down} strokeWidth={4} />
       {sl !== null && <rect x={X(sl) - 1} y={3} width={2} height={16} fill={C.down}><title>стоп {fmtPrice(sl)}</title></rect>}
       {tp !== null && <rect x={X(tp) - 1} y={3} width={2} height={16} fill={C.up}><title>тейк {fmtPrice(tp)}</title></rect>}
-      <rect x={X(e) - 1} y={5} width={2} height={12} fill="#fff"><title>вход {fmtPrice(e)}</title></rect>
+      <rect x={X(e) - 1} y={5} width={2} height={12} fill="#0f1729"><title>вход {fmtPrice(e)}</title></rect>
       <circle cx={X(m)} cy={11} r={4} fill={C.accent}><title>цена {fmtPrice(m)}</title></circle>
     </svg>
   );
@@ -134,7 +134,7 @@ function DecisionFeed() {
         const tone = d.side === "buy" || d.side === "long" ? "text-up" : d.side === "sell" || d.side === "short" ? "text-down" : "text-dim";
         return (
           <button key={d.id} onClick={() => open(d.id)}
-            className="w-full text-left grid grid-cols-[42px_104px_1fr] gap-2 py-1 items-center border-b border-[#161616] hover:bg-panel2">
+            className="w-full text-left grid grid-cols-[42px_104px_1fr] gap-2 py-1 items-center border-b border-line hover:bg-panel2">
             <span className="text-dim tabular-nums">{new Date(d.ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</span>
             <span><StatusPill status={d.status} /></span>
             <span className="truncate">

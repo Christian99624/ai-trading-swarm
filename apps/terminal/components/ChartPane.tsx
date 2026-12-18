@@ -167,7 +167,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const change = last ? ((last.close - last.open) / last.open) * 100 : null;
 
   return (
-    <div className={`panel flex flex-col min-h-0 ${active ? "!border-[#3a3a3a]" : ""}`} onMouseDown={onActivate}>
+    <div className={`panel flex flex-col min-h-0 ${active ? "!border-accent/50" : ""}`} onMouseDown={onActivate}>
       <div className="flex items-center gap-2 px-2.5 py-1.5 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <span className={`w-1.5 h-1.5 rounded-full ${status === "ok" ? "bg-up live-dot" : "bg-dim"}`} />
         <select className="bg-transparent text-dim text-[10.5px] tracking-[.06em]" value={cfg.venue}
@@ -179,10 +179,10 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
           onChange={(e) => onChange({ ...cfg, symbol: e.target.value })}>
           {(symbols.length ? symbols : [cfg.symbol]).map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
-        <div className="flex gap-0.5">
+        <div className="flex gap-0.5 bg-[#f2f4f8] rounded-[8px] p-[2px]">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
-              className={`px-1.5 rounded max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "bg-text text-bg" : "text-dim hover:text-text"}`}>
+              className={`px-1.5 rounded-[6px] max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "seg-on" : "text-dim hover:text-text"}`}>
               {tf}
             </button>
           ))}
@@ -200,7 +200,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
           </div>
         )}
         {position && (
-          <div className="absolute left-2 top-2 text-[10px] bg-black/60 px-1.5 py-0.5 rounded border border-line">
+          <div className="absolute left-2 top-2 text-[10px] bg-panel/90 px-1.5 py-0.5 rounded border border-line">
             <span className={position.side === "buy" ? "text-up" : "text-down"}>
               {position.side === "buy" ? "LONG" : "SHORT"} {position.qty}
             </span>{" "}

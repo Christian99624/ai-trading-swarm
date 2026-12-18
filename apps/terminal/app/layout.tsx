@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
-// Fonts ship with the app (latin + cyrillic): Roboto for text, Roboto Mono for numbers and code
-import "@fontsource/roboto/300.css";
-import "@fontsource/roboto/400.css";
-import "@fontsource/roboto/500.css";
-import "@fontsource/roboto-mono/400.css";
-import "@fontsource/roboto-mono/500.css";
+// Fonts ship with the app (latin + cyrillic): Manrope for text, JetBrains Mono for numbers and code
+import "@fontsource/manrope/400.css";
+import "@fontsource/manrope/500.css";
+import "@fontsource/manrope/600.css";
+import "@fontsource/manrope/700.css";
+import "@fontsource/manrope/800.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
 import "./globals.css";
 
 export const metadata: Metadata = { title: "Swarm. · Terminal", description: "Multi-agent trading terminal" };

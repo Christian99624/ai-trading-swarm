@@ -1,19 +1,19 @@
-/** Mono Scan palette: one place for colours that canvas charts and SVGs need as literals (CSS uses the same values). */
+/** Light fintech palette: one place for colours that canvas charts and SVGs need as literals (CSS uses the same values). */
 export const C = {
-  bg: "#0b0b0b",
-  panel: "#101010",
-  chart: "#0e0e0e",
-  grid: "#171717",
-  line: "#1f1f1f",
-  dim: "#6e6e6e",
-  muted: "#9a9a9a",
-  text: "#ededed",
-  accent: "#8b6cff",
-  up: "#7ee35a",
-  down: "#ff6b6b",
-  warn: "#f5c542",
-  upVol: "#7ee35a33",
-  downVol: "#ff6b6b33",
+  bg: "#f4f6fa",
+  panel: "#ffffff",
+  chart: "#ffffff",
+  grid: "#eef1f6",
+  line: "#e9ecf2",
+  dim: "#8a93a6",
+  muted: "#6b7488",
+  text: "#0f1729",
+  accent: "#1f5cff",
+  up: "#0f9d58",
+  down: "#e5383b",
+  warn: "#c77700",
+  upVol: "#0f9d5833",
+  downVol: "#e5383b33",
 } as const;
 
 /** "rgba(r,g,b,a)" for a "#rrggbb" colour. */
