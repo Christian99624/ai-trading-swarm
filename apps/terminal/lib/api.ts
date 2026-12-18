@@ -92,9 +92,10 @@ export const api = {
   agentSettings: () => req<AgentSettings>("/agents/settings"),
   putAgentSettings: (body: { enabled?: boolean; approval?: "auto" | "manual" }) =>
     req<AgentSettings>("/agents/settings", { method: "PUT", body: JSON.stringify(body) }),
-  decisions: (q: { symbol?: string; trades_only?: boolean; limit?: number } = {}) => {
+  decisions: (q: { symbol?: string; status?: string; trades_only?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.symbol) p.set("symbol", q.symbol);
+    if (q.status) p.set("status", q.status);
     if (q.trades_only) p.set("trades_only", "true");
     p.set("limit", String(q.limit ?? 200));
     return req<DecisionSummary[]>(`/decisions?${p}`);

@@ -16,10 +16,10 @@ const AGENT_NAME: Record<string, string> = {
 };
 const agentName = (c: string) => AGENT_NAME[c] ?? c;
 
-const STATUS_FILTER: [string, string][] = [
-  ["all", "Все"], ["trades", "Сделки"], ["executed", "В позиции"], ["closed", "Закрытые"], ["rejected", "Отклонённые"],
-  ["no_trade", "Без сделки"],
-];
+/** The home feed lists trades only: positions that are open or already closed. */
+const OPEN = new Set(["submitted", "executed", "open"]);
+const isTrade = (d: DecisionSummary) => OPEN.has(d.status) || d.status === "closed";
+const STATUS_FILTER: [string, string][] = [["trades", "Все сделки"], ["open", "Открытые"], ["closed", "Закрытые"]];
 const PERIODS: [number, string][] = [[1, "24ч"], [7, "7д"], [30, "30д"]];
 
 function ago(ts: string): string {
@@ -46,30 +46,47 @@ const sideLabel = (s: string | null) => (s === "long" || s === "buy" ? "LONG" : 
 export function HomePage() {
   const decisions = useStore((s) => s.decisions);
   const [sel, setSel] = useState<string | null>(null);
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState("trades");
   const [symbol, setSymbol] = useState("all");
   const [query, setQuery] = useState("");
   const [days, setDays] = useState(1);
 
   const since = Date.now() - days * 86400_000;
-  const symbols = useMemo(() => [...new Set(decisions.map((d) => d.symbol))].sort(), [decisions]);
-  const rows = decisions.filter((d) => {
+  // The live store keeps only the latest 200 decisions (mostly no_trade), so trades are fetched on their own
+  // and merged with the live feed for freshness.
+  const [fetched, setFetched] = useState<DecisionSummary[]>([]);
+  useEffect(() => {
+    const load = () => Promise.all(["submitted", "executed", "closed"].map((st) => api.decisions({ status: st, limit: 300 })))
+      .then((ls) => setFetched(ls.flat())).catch(() => {});
+    load();
+    const t = setInterval(load, 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const trades = useMemo(() => {
+    const by = new Map<string, DecisionSummary>();
+    for (const d of fetched) by.set(d.id, d);
+    for (const d of decisions) if (isTrade(d)) by.set(d.id, d);
+    return [...by.values()].sort((a, b) => b.ts.localeCompare(a.ts));
+  }, [fetched, decisions]);
+  const symbols = useMemo(() => [...new Set(trades.map((d) => d.symbol))].sort(), [trades]);
+  const rows = trades.filter((d) => {
     if (new Date(d.ts).getTime() < since) return false;
-    if (status === "trades" ? d.status === "no_trade" : status !== "all" && d.status !== status) return false;
+    if (status === "open" && !OPEN.has(d.status)) return false;
+    if (status === "closed" && d.status !== "closed") return false;
     if (symbol !== "all" && d.symbol !== symbol) return false;
     const q = query.trim().toLowerCase();
     return !q || [d.id, d.symbol, d.strategy ?? "", d.summary].some((x) => x.toLowerCase().includes(q));
   });
-  const current = sel ?? decisions.find((d) => d.status !== "no_trade")?.id ?? decisions[0]?.id ?? null;
+  const current = sel ?? rows[0]?.id ?? null;
 
   return (
     <div className="flex flex-col min-h-full">
-      <PageHero index="I.01" crumb="ГЛАВНАЯ / РЕШЕНИЯ РОЯ / LIVE" title="Решения роя" tail=", сделки и путь каждого сигнала" />
+      <PageHero index="I.01" crumb="ГЛАВНАЯ / РЕШЕНИЯ РОЯ / LIVE" title="Решения роя" tail=", открытые и закрытые сделки и путь каждой" />
       <StatsStrip />
       <div className="flex-1 grid grid-cols-[minmax(0,1fr)_minmax(420px,0.55fr)] max-xl:grid-cols-1">
         <section className="px-4 py-3 border-r border-line min-w-0 max-xl:border-r-0 max-md:px-2">
           <div className="flex items-center gap-x-5 gap-y-2 flex-wrap mb-2">
-            <span className="flex items-center gap-2 text-[12.5px]"><span className="w-1.5 h-1.5 rounded-full bg-up live-dot" />Live решения</span>
+            <span className="flex items-center gap-2 text-[12.5px]"><span className="w-1.5 h-1.5 rounded-full bg-up live-dot" />Сделки роя</span>
             <input className="input !w-56 !bg-panel max-md:!w-full" placeholder="Поиск: монета, стратегия, id"
               value={query} onChange={(e) => setQuery(e.target.value)} />
             <div className="ml-auto flex items-center gap-4 text-[11px] text-dim max-md:ml-0 max-md:flex-wrap max-md:gap-2">
@@ -82,7 +99,7 @@ export function HomePage() {
           </div>
           {rows.length === 0 ? (
             <div className="py-10 text-center text-dim">
-              {decisions.length === 0 ? "решений пока нет: агенты решают на закрытии каждой свечи" : "по фильтру ничего не найдено"}
+              {trades.length === 0 ? "сделок пока нет: здесь появятся открытые и закрытые позиции" : "по фильтру ничего не найдено"}
             </div>
           ) : (
             <table className="grid-table text-[12px]">
@@ -110,6 +127,7 @@ export function HomePage() {
               </tbody>
             </table>
           )}
+          <div className="mt-2 text-[10.5px] text-dim">отклонённые и пустые сигналы скрыты: они в «Анализ → Решения»</div>
         </section>
         <aside className="px-4 py-3 min-w-0 max-md:px-2">
           {current ? <DecisionPath id={current} /> : <div className="text-dim mono text-[10.5px]">// ПУТЬ РЕШЕНИЯ</div>}
