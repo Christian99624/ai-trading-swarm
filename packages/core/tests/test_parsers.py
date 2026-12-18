@@ -79,3 +79,55 @@ def test_bybit_ticker_merge():
               "openInterest": "500"}, 1)
     snap = st.apply({"symbol": "BTCUSDT", "markPrice": "101"}, 2)
     assert snap.mark_price == D("101") and snap.open_interest == D("500")
+
+
+def test_bybit_book_and_ticker_are_thinned_but_deltas_applied(monkeypatch):
+    from swarm_core.adapters.bybit import client as bc
+
+    clock = [100.0]
+    monkeypatch.setattr(bc.time, "monotonic", lambda: clock[0])
+    st = bc._State(["BTCUSDT"])
+
+    def book(kind, u, bids):
+        return {"topic": "orderbook.50.BTCUSDT", "type": kind, "ts": 1700000000000,
+                "data": {"s": "BTCUSDT", "u": u, "b": bids, "a": [["101", "1"]]}}
+
+    out = list(bc._route(book("snapshot", 1, [["100", "1"]]), "orderbook.50.BTCUSDT", st))
+    assert len(out) == 1  # snapshot always goes out
+    clock[0] += 0.05
+    assert list(bc._route(book("delta", 2, [["100.5", "2"]]), "orderbook.50.BTCUSDT", st)) == []
+    clock[0] += 0.3
+    [b] = list(bc._route(book("delta", 3, [["100", "0"]]), "orderbook.50.BTCUSDT", st))
+    assert [str(x.price) for x in b.bids] == ["100.5"]  # the skipped delta was still applied
+    tick = {"topic": "tickers.BTCUSDT", "ts": 1700000000000, "data": {"symbol": "BTCUSDT", "markPrice": "100"}}
+    assert len(list(bc._route(tick, "tickers.BTCUSDT", st))) == 1
+    tick["data"] = {"symbol": "BTCUSDT", "markPrice": "101"}
+    assert list(bc._route(tick, "tickers.BTCUSDT", st)) == []
+    clock[0] += 1.1
+    [t] = list(bc._route({**tick, "data": {"symbol": "BTCUSDT", "fundingRate": "0.0001"}}, "tickers.BTCUSDT", st))
+    assert str(t.mark_price) == "101" and str(t.funding_rate) == "0.0001"
+
+
+async def test_market_data_batches_trades(monkeypatch):
+    from swarm_core.bus import streams as S
+
+    from services.market_data.main import MarketDataService
+
+    sent = []
+
+    class Pipe:
+        def xadd(self, stream, fields, **kw):
+            sent.append((stream, fields["kind"]))
+
+        async def execute(self):
+            return None
+
+    class R:
+        def pipeline(self, transaction=False):
+            return Pipe()
+
+    svc = MarketDataService.__new__(MarketDataService)
+    svc._trades = [{"kind": "trade", "data": b"{}"}] * 3
+    svc.bus = type("B", (), {"r": R()})()
+    await svc.flush_trades()
+    assert sent == [(S.MD_TRADES, "trade")] * 3 and svc._trades == []

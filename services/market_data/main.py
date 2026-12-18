@@ -6,6 +6,7 @@ Run: python -m services.market_data.main
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -15,7 +16,7 @@ from swarm_core.adapters.base import MarketDataAdapter
 from swarm_core.adapters.binance.client import BinanceFutures
 from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.bus import streams as S
-from swarm_core.bus.streams import Bus
+from swarm_core.bus.streams import Bus, dumps
 from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
     CandleRow,
@@ -36,6 +37,8 @@ from swarm_core.indicators.flow import FlowAggregator, FlowBar
 from swarm_core.log import setup_logging
 
 log = structlog.get_logger("market_data")
+TRADE_BATCH = 500
+TRADE_FLUSH_S = 0.1
 
 ADAPTERS: dict[str, type[MarketDataAdapter]] = {"binance": BinanceFutures, "bybit": BybitLinear}
 
@@ -55,6 +58,7 @@ class MarketDataService:
         self.flows: dict[str, FlowAggregator] = {}
         self._last_pub: dict[str, float] = {}
         self._last_deriv_save: dict[str, float] = {}
+        self._trades: list[dict] = []  # published in batches: one Redis round trip per TRADE_FLUSH_S, not per trade
 
     def _throttle(self, key: str, every_s: float, store: dict[str, float] | None = None) -> bool:
         store = self._last_pub if store is None else store
@@ -114,7 +118,9 @@ class MarketDataService:
             if self._throttle(f"book:{ev.venue}:{ev.symbol}", self.cfg.book_snapshot_interval_s):
                 await self.bus.publish(S.MD_BOOK, ev, kind="book", maxlen=5000)
         elif isinstance(ev, Trade):
-            await self.bus.publish(S.MD_TRADES, ev, kind="trade", maxlen=200_000)
+            self._trades.append({"kind": "trade", "data": dumps(ev)})
+            if len(self._trades) >= TRADE_BATCH:
+                await self.flush_trades()
             key = f"{ev.venue.value}:{ev.symbol}"
             agg = self.flows.setdefault(key, FlowAggregator(ev.venue.value, ev.symbol))
             finished = agg.add(ev)
@@ -128,7 +134,7 @@ class MarketDataService:
             await self.bus.publish(S.MD_CANDLES, ev, kind="candle", maxlen=20_000)
         elif isinstance(ev, DerivativesSnapshot):
             key = f"{ev.venue.value}:{ev.symbol}"
-            if ev.mark_price is not None:
+            if ev.mark_price is not None and self._throttle(f"mark:{key}", 1.0):
                 await self.bus.set_json(S.mark_key(ev.venue.value, ev.symbol), ev, ex=120)
             if self._throttle(key, 60, self._last_deriv_save):
                 async with self.Session() as s:
@@ -145,6 +151,23 @@ class MarketDataService:
                                      side=ev.side.value, price=ev.price, qty=ev.qty))
                 await s.commit()
             await self.bus.publish(S.MD_LIQ, ev, kind="liquidation", maxlen=10_000)
+
+    async def flush_trades(self) -> None:
+        batch, self._trades = self._trades, []
+        if not batch:
+            return
+        pipe = self.bus.r.pipeline(transaction=False)
+        for fields in batch:
+            pipe.xadd(S.MD_TRADES, fields, maxlen=200_000, approximate=True)
+        await pipe.execute()
+
+    async def trade_flusher(self) -> None:
+        while True:
+            await asyncio.sleep(TRADE_FLUSH_S)
+            try:
+                await self.flush_trades()
+            except Exception as e:
+                log.error("trade_flush_failed", error=str(e))
 
     @staticmethod
     def _flow_dict(b: FlowBar, closed: bool) -> dict:
@@ -187,13 +210,29 @@ class MarketDataService:
                 last_hb = now
                 await self.bus.r.set(S.heartbeat_key(name), str(now), ex=30)
 
-    async def run(self) -> None:
-        await asyncio.gather(*(self.run_venue(v) for v in self.cfg.venues))
+    async def run(self, venues: list[str] | None = None) -> None:
+        await asyncio.gather(self.trade_flusher(), *(self.run_venue(v) for v in venues or self.cfg.venues))
+
+
+def run_venues(venues: list[str]) -> None:
+    setup_logging("market_data")
+    asyncio.run(MarketDataService().run(venues))
 
 
 def main() -> None:
-    setup_logging("market_data")
-    asyncio.run(MarketDataService().run())
+    """One process per venue: each venue's feed gets its own CPU core and event loop."""
+    venues = get_settings().venues
+    if len(venues) == 1:
+        run_venues(venues)
+        return
+    procs = {v: multiprocessing.Process(target=run_venues, args=([v],), name=f"md-{v}", daemon=True) for v in venues}
+    for p in procs.values():
+        p.start()
+    while True:  # a dead venue process takes the container down; Docker restarts it
+        time.sleep(5)
+        for v, p in procs.items():
+            if not p.is_alive():
+                raise SystemExit(f"market data process for {v} exited with {p.exitcode}")
 
 
 if __name__ == "__main__":

@@ -83,7 +83,7 @@ class BinanceFutures(MarketDataAdapter):
 
     def _urls(self, symbols: list[str], timeframes: list[str]) -> tuple[str, str]:
         syms = [s.lower() for s in symbols]
-        public = [f"{s}@depth{self.depth_levels}@100ms" for s in syms]
+        public = [f"{s}@depth{self.depth_levels}@500ms" for s in syms]  # a fresh book, not every 100 ms
         market = [f"{s}@aggTrade" for s in syms]
         market += [f"{s}@markPrice@1s" for s in syms]
         market += [f"{s}@forceOrder" for s in syms]
@@ -107,7 +107,7 @@ class BinanceFutures(MarketDataAdapter):
                         log.warning("binance.parse_error", stream=stream, error=str(e))
                         continue
                     if ev is not None:
-                        await queue.put(ev)
+                        queue.put_nowait(ev)  # never block the socket reader: a stalled reader gets dropped
             except websockets.ConnectionClosed as e:
                 log.warning("binance.ws_closed", url=url[:60], code=e.code)
 
@@ -117,13 +117,13 @@ class BinanceFutures(MarketDataAdapter):
                 try:
                     r = await self.http.get("/fapi/v1/openInterest", params={"symbol": s})
                     r.raise_for_status()
-                    await queue.put(parse.open_interest(r.json()))
+                    queue.put_nowait(parse.open_interest(r.json()))
                 except httpx.HTTPError as e:
                     log.warning("binance.oi_error", symbol=s, error=str(e))
             await asyncio.sleep(self.oi_poll_s)
 
     async def stream(self, symbols: list[str], timeframes: list[str]) -> AsyncIterator[MarketEvent]:
-        queue: asyncio.Queue[MarketEvent] = asyncio.Queue(maxsize=10_000)
+        queue: asyncio.Queue[MarketEvent] = asyncio.Queue()
         public, market = self._urls(symbols, timeframes)
         tasks = [
             asyncio.create_task(self._ws(public, queue)),

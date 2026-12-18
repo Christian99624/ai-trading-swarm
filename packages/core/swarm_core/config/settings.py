@@ -19,7 +19,10 @@ class Settings(BaseSettings):
     venues: list[str] = Field(default=["binance", "bybit"])
     symbols: list[str] = Field(
         default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
-                 "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"]
+                 "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT",
+                 # 18.12.2026: +15 by 24h turnover on Bybit, listed on both venues
+                 "ENAUSDT", "NEARUSDT", "WLDUSDT", "1000PEPEUSDT", "ADAUSDT", "SUIUSDT", "AAVEUSDT", "INJUSDT",
+                 "UNIUSDT", "AVAXUSDT", "ONDOUSDT", "XLMUSDT", "FILUSDT", "HBARUSDT", "ARBUSDT"]
     )
     timeframes: list[str] = Field(default=["1m", "5m", "15m", "1h", "4h"])
     backfill_days: int = 7

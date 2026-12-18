@@ -84,7 +84,8 @@ def with_trend_filter(cls: type[LabStrategy]) -> type[LabStrategy]:
         return p
 
     return type(cls.__name__ + "Trend", (cls,), {
-        "code": cls.code + "_trend", "name": cls.name + " +trend 1D SMA100", "plan": plan, "live_limits": False, "variant_of": cls.code,
+        "code": cls.code + "_trend", "name": cls.name + " +trend 1D SMA100", "plan": plan, "live_limits": False,
+        "variant_of": cls.code,
         "improvement": "лонги только когда дневное закрытие выше SMA100, шорты только ниже (фильтр режима)",
     })
 
