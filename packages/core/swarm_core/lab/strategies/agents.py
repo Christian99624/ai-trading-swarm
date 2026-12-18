@@ -1,9 +1,9 @@
 """The platform's own Entry Agent setups, run through the lab engine.
 
 The real `EntryAgent` code is called bar by bar on closed 5m candles with the same inputs the live service builds:
-5m bars for the setup, 1h and 15m market states (regime, swing levels). Setups that need data the archives do not
-have (liquidations, funding) are left out. Exits in the backtest are the agent's stop and target only; the live Exit
-Agent can also close earlier (trailing to break-even, regime change), so live results can differ.
+5m bars for the setup, market states (regime, swing levels) and the 4h/daily trend. Setups that need data the
+archives do not have (liquidations, funding) are left out. Exits in the backtest are the agent's stop and target only;
+for range, breakout and VWAP setups the live Exit Agent can also close earlier, so their live results can differ.
 """
 
 from __future__ import annotations
@@ -37,6 +37,29 @@ def _close_index(df: pd.DataFrame, sec: int) -> np.ndarray:
     return df.index.as_unit("s").asi8 + sec
 
 
+class _States(dict):
+    """Market states of one bar; the 5m state is expensive and needed only when a setup is about to fire."""
+
+    def __init__(self, bars: list[Bar], **known: object) -> None:
+        super().__init__(known)
+        self.bars = bars
+
+    def get(self, key, default=None):
+        if key == "5m" and "5m" not in self:
+            self["5m"] = market_state(self.bars)
+        return super().get(key, default)
+
+
+def _htf(data: Data) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Close times and values of closed daily (close, SMA100) and 4h (close, EMA55) bars, as live.htf_trend."""
+    h1 = data.get("1h")["close"]
+    day, h4 = h1.resample("1D").last().dropna(), h1.resample("4h").last().dropna()
+    c4 = h4.tolist()
+    e4 = np.array([ema(c4[max(0, j - 199):j + 1], 55)[-1] if j >= 59 else np.nan for j in range(len(c4))], float)
+    return (day.index.as_unit("s").asi8 + 86400, day.to_numpy(float), day.rolling(100).mean().to_numpy(float),
+            h4.index.as_unit("s").asi8 + 14400, h4.to_numpy(float), e4)
+
+
 def scan(data: Data) -> dict[str, list[Order]]:
     """Run every OHLCV setup of the Entry Agent on each closed 5m bar. Cached per data object."""
     base = data.get("5m")
@@ -45,6 +68,7 @@ def scan(data: Data) -> dict[str, list[Order]]:
         return _cache[key]
     m5, m15, h1 = _bars(base), _bars(data.get("15m")), _bars(data.get("1h"))
     c15, c1h = _close_index(data.get("15m"), 900), _close_index(data.get("1h"), 3600)
+    dt, dc, ds, ft, fc, fe = _htf(data)
     agent = EntryAgent.__new__(EntryAgent)  # setups only use helpers, not the agent's runtime state
     agent.code, agent.name = EntryAgent.code, EntryAgent.name
     tick = SimpleNamespace(tick_size=Decimal("0.00000001"))
@@ -70,7 +94,10 @@ def scan(data: Data) -> dict[str, list[Order]]:
         if not a or e21 is None:
             continue
         ctx = SimpleNamespace(bars={"5m": bars}, timeframe="5m", instrument=tick,
-                              states={"1h": st1, **({"15m": st15} if st15 else {})})
+                              states=_States(bars, **{"1h": st1, **({"15m": st15} if st15 else {})}))
+        jd, j4 = int(np.searchsorted(dt, now, side="right")) - 1, int(np.searchsorted(ft, now, side="right")) - 1
+        ctx.htf = None if jd < 0 or j4 < 0 or np.isnan(ds[jd]) or np.isnan(fe[j4]) else {
+            "day_close": dc[jd], "day_sma100": ds[jd], "h4_close": fc[j4], "h4_ema55": fe[j4]}
         for name, fn in fns.items():
             op = fn(ctx, bars, a, e21, st1.regime)
             if op is None or op.levels is None:
@@ -113,13 +140,13 @@ def _make(code: str, setup: str, name: str, summary: str) -> type[LabStrategy]:
 
 
 AgTrendPullback = _make("ag_trend_pullback", "trend_pullback", "Агенты: откат по тренду",
-                        "Тренд на 1h, откат к EMA21 на 5m и закрытие за экстремум предыдущей свечи.")
+                        "Тренд от 5m до 1d в одну сторону, откат к EMA21 на 5m, стоп ≥ 2 ATR часа, цель 5R.")
 AgRangeReversion = _make("ag_range_reversion", "range_reversion", "Агенты: отбой во флэте",
                          "Флэт на 1h, свеча-отбой от уровня с 2+ касаниями.")
 AgBreakout = _make("ag_breakout", "breakout", "Агенты: пробой уровня",
                    "Закрытие за уровнем с объёмом выше 1.5x среднего.")
 AgSessionBreakout = _make("ag_session_breakout", "session_breakout", "Агенты: открытие сессии",
-                          "Пробой 30-минутного диапазона открытия Азии, Лондона или Нью-Йорка с объёмом.")
+                          "Пробой 30-минутного диапазона открытия сессии по тренду 15m–1d, стоп ≥ 2 ATR часа, цель 5R.")
 AgVwapReversion = _make("ag_vwap_reversion", "vwap_reversion", "Агенты: возврат к VWAP",
                         "Во флэте прокол полосы 2σ дневного VWAP и возврат внутрь, цель VWAP.")
 

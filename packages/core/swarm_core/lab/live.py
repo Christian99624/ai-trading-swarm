@@ -14,10 +14,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from swarm_core.indicators.ta import ema
 from swarm_core.lab.base import Data, LabStrategy, Signal
 from swarm_core.lab.engine import roi_threshold
 from swarm_core.lab.indicators import TF_SECONDS
 
+MAX_DRIFT_R = 0.25  # the backtest fills at the next open; after a pause the price may be far from it
 RUNNER_R = 10.0  # target placed for strategies that exit by rule, not by a take profit
 
 
@@ -74,6 +76,13 @@ def evaluate(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Ti
                       f"{strategy.name}: сигнал {side.value} ({kind}) на закрытии {df.index[last]:%Y-%m-%d %H:%M} UTC")
 
 
+def drifted(sig: LiveSignal, price: float) -> bool:
+    """The market has left the signal price by more than MAX_DRIFT_R of the stop: not the tested trade any more."""
+    if sig.entry is None or sig.stop_loss is None or sig.entry == sig.stop_loss:
+        return False
+    return abs(price - sig.entry) > MAX_DRIFT_R * abs(sig.entry - sig.stop_loss)
+
+
 def manage(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Timestamp, side: int, entry: float,
            opened_at: pd.Timestamp) -> dict[str, Any]:
     """'close' with the reason, or 'hold'. Mirrors the backtester's bar-close and exit-signal rules."""
@@ -105,6 +114,19 @@ def manage(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Time
         if thr is not None and side * (c / entry - 1) >= thr:
             return {"action": "close", "reason": f"ROI {thr:.1%} достигнут"}
     return {"action": "hold", "reason": "правила стратегии держат позицию"}
+
+
+def htf_trend(h1: pd.DataFrame, now: pd.Timestamp) -> dict[str, float] | None:
+    """Last closed daily close vs SMA100 and 4h close vs EMA55, from 1h candles. None when history is short."""
+    h1 = h1[h1.index + pd.Timedelta(hours=1) <= now]
+    day = h1["close"].resample("1D").last().dropna()
+    day = day[day.index + pd.Timedelta(days=1) <= now]
+    h4 = h1["close"].resample("4h").last().dropna()
+    h4 = h4[h4.index + pd.Timedelta(hours=4) <= now].iloc[-200:]
+    if len(day) < 100 or len(h4) < 60:
+        return None
+    return {"day_close": float(day.iloc[-1]), "day_sma100": float(day.iloc[-100:].mean()),
+            "h4_close": float(h4.iloc[-1]), "h4_ema55": float(ema(h4.tolist(), 55)[-1])}
 
 
 def bars_to_frame(bars: list[Any]) -> pd.DataFrame:

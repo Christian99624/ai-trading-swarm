@@ -18,7 +18,7 @@ import pandas as pd
 from swarm_core.lab.engine import TradeRec
 
 
-@dataclass
+@dataclass(slots=True)  # a 3m test holds hundreds of thousands of these
 class Sized:
     t: TradeRec
     qty: float

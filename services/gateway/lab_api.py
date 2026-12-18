@@ -8,12 +8,17 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import select
+from swarm_core.bus import streams as S
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import DecisionRow, PositionRow
+from swarm_core.db.models import AuditLogRow, DecisionRow, PositionRow
+from swarm_core.lab import live_set
+from swarm_core.lab import run_state as lab_run
 from swarm_core.lab.runner import TEST_TFS, results_path
+from swarm_core.lab.strategies import REGISTRY
 
-from services.gateway.deps import Session, api
+from services.gateway.deps import Session, api, bus
 
 router = APIRouter(prefix=f"{api}/lab")
 _cache: dict[str, Any] = {}
@@ -66,9 +71,107 @@ async def results(tf: str | None = None) -> dict[str, Any]:
     """Every strategy with in-sample / out-of-sample metrics, verdict, equity curve and the portfolios.
     `tf`: the timeframe test (every strategy re-run on that timeframe) instead of native timeframes."""
     cfg = get_settings()
-    return _results(tf) | {"live": {
-        "strategies": cfg.lab_strategies, "symbols": cfg.lab_symbols, "mode": cfg.lab_mode,
-        "per_strategy": {c: cfg.lab_symbols_for(c) for c in cfg.lab_strategies}}}
+    doc = _results(tf)
+    async with Session() as s:
+        live = await live_set.entries(s, cfg)
+        auto = await live_set.auto_enabled(s)
+    codes = [x["code"] for x in doc["strategies"]]
+    return doc | {"live": {
+        "strategies": list(live), "symbols": cfg.lab_symbols, "mode": cfg.lab_mode, "auto_add": auto,
+        "per_strategy": {c: e["symbols"] for c, e in live.items()}, "entries": live,
+        "blocked": {c: why for c in codes
+                    if (why := live_set.blocker(REGISTRY[c], tf) if c in REGISTRY else "стратегия удалена из кода")},
+        "suggested": {x["code"]: live_set.lab_symbols(x, cfg.lab_symbols) for x in doc["strategies"]}}}
+
+
+# ---- live set: which lab strategies trade -----------------------------------------------
+
+
+class LiveAdd(BaseModel):
+    code: str
+    timeframe: str | None = None  # the "Тест <tf>" it was chosen on; None: the strategy's own timeframe
+    symbols: list[str] | None = None
+
+
+class LivePatch(BaseModel):
+    symbols: list[str]
+
+
+class LabSettings(BaseModel):
+    auto_add: bool
+
+
+def result_of(code: str, tf: str | None) -> dict[str, Any] | None:
+    """Lab report of a strategy on a timeframe; its own timeframe is in the main report."""
+    if code in REGISTRY and tf == REGISTRY[code].timeframe:
+        tf = None
+    if tf is not None and (tf not in TEST_TFS or not Path(results_path(tf)).exists()):
+        return None
+    return next((x for x in _results(tf)["strategies"] if x["code"] == code), None)
+
+
+async def _announce(action: str, code: str, e: dict[str, Any] | None = None) -> None:
+    await bus.publish(S.AGENT_ACTIONS, {"action": action, "auto": False, "code": code} | (e or {}), kind="lab_set")
+
+
+@router.get("/live")
+async def live_list() -> dict[str, Any]:
+    async with Session() as s:
+        return {"auto_add": await live_set.auto_enabled(s),
+                "strategies": list((await live_set.entries(s, get_settings())).values())}
+
+
+@router.post("/live", status_code=201)
+async def live_add(body: LiveAdd) -> dict[str, Any]:
+    """Put a lab strategy into trading; the agents pick it up at their next decision."""
+    res = result_of(body.code, body.timeframe)
+    if res is None:
+        raise HTTPException(404, "стратегии нет в отчёте лаборатории")
+    try:
+        async with Session() as s:
+            e = await live_set.add(s, get_settings(), body.code, res, timeframe=body.timeframe, actor="user",
+                                   symbols=body.symbols)
+            await s.commit()
+    except live_set.LiveSetError as err:
+        raise HTTPException(409, str(err)) from None
+    await _announce("added", body.code, e)
+    return e
+
+
+@router.patch("/live/{code}")
+async def live_patch(code: str, body: LivePatch) -> dict[str, Any]:
+    try:
+        async with Session() as s:
+            await live_set.update_live(s, get_settings(), code, actor="user", symbols=body.symbols)
+            await s.commit()
+    except live_set.LiveSetError as err:
+        raise HTTPException(409, str(err)) from None
+    await _announce("symbols", code, {"symbols": body.symbols})
+    return {"code": code, "symbols": body.symbols}
+
+
+@router.delete("/live/{code}")
+async def live_remove(code: str) -> dict[str, Any]:
+    """Take a strategy out of trading. An open position keeps its stop, target and exit rules."""
+    try:
+        async with Session() as s:
+            await live_set.update_live(s, get_settings(), code, actor="user", remove=True)
+            await s.commit()
+    except live_set.LiveSetError as err:
+        raise HTTPException(404, str(err)) from None
+    await _announce("removed", code)
+    return {"code": code, "removed": True}
+
+
+@router.put("/settings")
+async def lab_settings(body: LabSettings) -> dict[str, Any]:
+    async with Session() as s:
+        before = await live_set.auto_enabled(s)
+        await live_set.set_state(s, live_set.AUTO_KEY, {"enabled": body.auto_add})
+        s.add(AuditLogRow(actor="user", action="lab_settings", target="auto_add", before={"auto_add": before},
+                          after={"auto_add": body.auto_add}))
+        await s.commit()
+    return {"auto_add": body.auto_add}
 
 
 @router.get("/paper")
@@ -84,3 +187,27 @@ async def paper() -> list[dict[str, Any]]:
              "closed_at": p.closed_at.isoformat() if p.closed_at else None,
              "net_pnl": float(p.realized_pnl - p.fees), "fees": float(p.fees),
              "close_reason": p.close_reason} for p, code in rows]
+
+
+# ---- lab runs: the `lab` service does the work, the gateway only asks for it ------------------------------
+
+
+@router.get("/run")
+async def run_status() -> dict[str, Any]:
+    st = await bus.get_json(lab_run.STATUS) or {"state": "never"}
+    alive = bool(await bus.r.exists(lab_run.ALIVE))
+    return st | {"available": alive, "requested": bool(await bus.r.exists(lab_run.REQUEST))}
+
+
+@router.post("/run", status_code=202)
+async def run_start() -> dict[str, Any]:
+    """Ask for a full lab run: fresh Bybit candles, every strategy, every timeframe test."""
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.STATUS) or {}
+    if st.get("state") == "running" or not await bus.r.set(lab_run.REQUEST, "user", nx=True, ex=600):
+        raise HTTPException(409, "прогон уже идёт")
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action="lab_run", target="lab", before={}, after={}))
+        await s.commit()
+    return {"requested": True}

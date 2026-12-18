@@ -25,6 +25,12 @@ FUNDING_EXTREME = Decimal("0.0005")  # 0.05% per interval, about 5x the usual ra
 SESSIONS = (("Азия", 0), ("Лондон", 7 * 3600), ("Нью-Йорк", 13 * 3600 + 1800))  # opens, seconds after 00:00 UTC
 OPENING_RANGE_S = 1800
 SESSION_WINDOW_S = 3 * 3600
+MIN_SHORT_TARGET = 0.15  # lowest take profit of a short, fraction of entry (Bybit refuses below 10% of the price)
+# Trend setups (trend_pullback, session_breakout). A stop of 1-2 ATR of a 5m bar sits inside the noise and the round
+# trip costs 0.2-0.4R; measured on Bybit 2021-2026 (docs/strategy-lab.md) only wide stops with a far target pay.
+TREND_STOP_ATR_1H = 2.0
+TREND_TARGET_R = 5.0
+TREND_SETUPS = ("trend_pullback", "session_breakout")
 
 
 def _q(x: float, tick: Decimal) -> Decimal:
@@ -48,6 +54,29 @@ def _target(side: Stance, entry: float, stop: float, levels: list[Level]) -> flo
         return cands[0] if cands else entry + 2 * risk
     cands = sorted((lv.price for lv in levels if lv.price <= entry - MIN_RR * risk), reverse=True)
     return cands[0] if cands else entry - 2 * risk
+
+
+def _trend_against(ctx: AgentContext, side: Stance) -> bool:
+    """The trigger timeframe itself trends against the trade (1h and 15m regimes lag a V-shaped reversal)."""
+    st = ctx.states.get(ctx.timeframe)
+    return st is not None and st.regime is (Regime.TREND_DOWN if side is Stance.LONG else Regime.TREND_UP)
+
+
+def trend_filter(ctx: AgentContext, side: Stance, close: float) -> str | None:
+    """Why a trend setup must not be traded on this side, or None. Missing data means no trade."""
+    s = 1 if side is Stance.LONG else -1
+    h1, m15, htf = ctx.states.get("1h"), ctx.states.get("15m"), ctx.htf
+    if h1 is None or m15 is None or not htf:
+        return "нет данных старших таймфреймов"
+    if _trend_against(ctx, side):
+        return f"{ctx.timeframe} уже в тренде против сделки"
+    if s * (h1.close - h1.ema_fast) <= 0 or s * (close - h1.ema_fast) <= 0 or s * (m15.close - m15.ema_fast) <= 0:
+        return "цена на 1h/15m уже по другую сторону EMA21"
+    if s * (htf["h4_close"] - htf["h4_ema55"]) <= 0:
+        return "против тренда 4h (EMA55)"
+    if s * (htf["day_close"] - htf["day_sma100"]) <= 0:
+        return "против дневного тренда (SMA100)"
+    return None
 
 
 class EntryAgent(BaseAgent):
@@ -85,7 +114,8 @@ class EntryAgent(BaseAgent):
             stop = entry - dist if side is Stance.LONG else entry + dist
             if sig.get("take_profit") is not None:
                 tdist = abs(sig["take_profit"] - sig["entry"])
-                tp = entry + tdist if side is Stance.LONG else entry - tdist
+                # a 10R runner target of a short with a wide stop can be below zero, and the exchange refuses it
+                tp = entry + tdist if side is Stance.LONG else max(entry - tdist, entry * MIN_SHORT_TARGET)
             else:
                 tp = None
             tick = ctx.instrument.tick_size
@@ -111,20 +141,33 @@ class EntryAgent(BaseAgent):
             return None
         return self.opinion(side, conf, f"{why}; R:R {lv.rr:.2f}", levels=lv, strategy=strategy)
 
+    def _trend_trade(self, ctx, side: Stance, stop: float, conf: float, strategy: str, why: str) -> AgentOpinion | None:
+        """A setup in the direction of every timeframe up to the daily one: wide stop, far target."""
+        entry = ctx.bars[ctx.timeframe][-1].close
+        if trend_filter(ctx, side, entry):
+            return None
+        dist = max(abs(entry - stop), TREND_STOP_ATR_1H * ctx.states["1h"].atr)
+        s = 1 if side is Stance.LONG else -1
+        return self._make(ctx, side, entry - s * dist, conf, strategy, why + "; тренд 15m–1d в ту же сторону",
+                          tp=entry + s * TREND_TARGET_R * dist)
+
     def _trend_pullback(self, ctx, bars: list[Bar], a: float, e21: float, regime: Regime) -> AgentOpinion | None:
         last, prev = bars[-1], bars[-2]
         recent = bars[-6:]
+        m15 = ctx.states.get("15m")
+        if m15 is None or m15.regime is not regime:
+            return None  # tested with 1h and 15m trending together
         if regime is Regime.TREND_UP:
             touched = min(b.low for b in recent[:-1]) <= e21 + 0.3 * a
             if touched and last.close > e21 and last.close > last.open and last.close > prev.high:
                 stop = min(b.low for b in recent) - 0.2 * a
-                return self._make(ctx, Stance.LONG, stop, 0.6, "trend_pullback",
+                return self._trend_trade(ctx, Stance.LONG, stop, 0.6, "trend_pullback",
                                   "откат к EMA21 в восходящем тренде, закрытие выше максимума предыдущей свечи")
         if regime is Regime.TREND_DOWN:
             touched = max(b.high for b in recent[:-1]) >= e21 - 0.3 * a
             if touched and last.close < e21 and last.close < last.open and last.close < prev.low:
                 stop = max(b.high for b in recent) + 0.2 * a
-                return self._make(ctx, Stance.SHORT, stop, 0.6, "trend_pullback",
+                return self._trend_trade(ctx, Stance.SHORT, stop, 0.6, "trend_pullback",
                                   "откат к EMA21 в нисходящем тренде, закрытие ниже минимума предыдущей свечи")
         return None
 
@@ -177,15 +220,30 @@ class EntryAgent(BaseAgent):
         shorts_liq = ctx.liquidations.get("buy", Decimal(0))
         low = min(b.low for b in recent)
         if (longs_liq >= LIQ_FADE_NOTIONAL and low <= min(b.low for b in window)
-                and last.close > last.open and (last.close - last.low) / rng >= 0.6):
+                and last.close > last.open and (last.close - last.low) / rng >= 0.6
+                and self._cascade_over(ctx, recent, e21, Stance.LONG)):
             return self._make(ctx, Stance.LONG, low - 0.3 * a, 0.5, "liquidation_fade",
-                              f"каскад ликвидаций лонгов {longs_liq:,.0f} USD за 15м, выкуп на минимуме")
+                              f"каскад ликвидаций лонгов {longs_liq:,.0f} USD за 15м выдохся, свеча каскада выкуплена")
         high = max(b.high for b in recent)
         if (shorts_liq >= LIQ_FADE_NOTIONAL and high >= max(b.high for b in window)
-                and last.close < last.open and (last.high - last.close) / rng >= 0.6):
+                and last.close < last.open and (last.high - last.close) / rng >= 0.6
+                and self._cascade_over(ctx, recent, e21, Stance.SHORT)):
             return self._make(ctx, Stance.SHORT, high + 0.3 * a, 0.5, "liquidation_fade",
-                              f"каскад ликвидаций шортов {shorts_liq:,.0f} USD за 15м, продажи на максимуме")
+                              f"каскад ликвидаций шортов {shorts_liq:,.0f} USD за 15м выдохся, свеча каскада распродана")
         return None
+
+    @staticmethod
+    def _cascade_over(ctx, recent: list[Bar], e21: float, side: Stance) -> bool:
+        """The cascade has ended, not paused: a later bar closed beyond the whole climax bar, and while the trigger
+        timeframe still trends with the cascade the close must also be back on our side of EMA21."""
+        last = recent[-1]
+        if side is Stance.LONG:
+            climax = min(recent, key=lambda b: b.low)
+            return climax is not last and last.close > climax.high and (
+                not _trend_against(ctx, side) or last.close > e21)
+        climax = max(recent, key=lambda b: b.high)
+        return climax is not last and last.close < climax.low and (
+            not _trend_against(ctx, side) or last.close < e21)
 
     def _funding_reversal(self, ctx, bars: list[Bar], a: float, e21: float, regime: Regime) -> AgentOpinion | None:
         d = ctx.derivatives or {}
@@ -223,11 +281,11 @@ class EntryAgent(BaseAgent):
             hi, lo = max(b.high for b in opening), min(b.low for b in opening)
             mid = (hi + lo) / 2
             if last.close > hi and all(b.close <= hi for b in after) and regime is not Regime.TREND_DOWN:
-                return self._make(ctx, Stance.LONG, mid, 0.5, "session_breakout",
+                return self._trend_trade(ctx, Stance.LONG, mid, 0.5, "session_breakout",
                                   f"пробой диапазона открытия ({name}) {lo:.6g}–{hi:.6g} вверх, объём "
                                   f"x{last.volume / avg_vol:.1f}")
             if last.close < lo and all(b.close >= lo for b in after) and regime is not Regime.TREND_UP:
-                return self._make(ctx, Stance.SHORT, mid, 0.5, "session_breakout",
+                return self._trend_trade(ctx, Stance.SHORT, mid, 0.5, "session_breakout",
                                   f"пробой диапазона открытия ({name}) {lo:.6g}–{hi:.6g} вниз, объём "
                                   f"x{last.volume / avg_vol:.1f}")
         return None

@@ -24,8 +24,10 @@ from swarm_core.db.models import (
     StrategyRow,
     TradeProposalRow,
 )
+from swarm_core.lab import live_set
 
 from services.gateway.deps import Session, _d, api, bus, cfg
+from services.gateway.lab_api import result_of
 
 router = APIRouter(prefix=api)
 ORDER = {c: i for i, c in enumerate(("orchestrator", *PIPELINE, "exit"))}
@@ -261,11 +263,19 @@ async def strategies() -> list[dict[str, Any]]:
     async with Session() as s:
         rows = (await s.scalars(select(StrategyRow).order_by(StrategyRow.code))).all()
         done = (await s.scalars(select(DecisionRow).where(DecisionRow.r_multiple.is_not(None)))).all()
+        live = await live_set.entries(s, cfg)
     out = []
     for r in rows:
+        lab = live.get(r.code.removeprefix("lab:")) if r.code.startswith("lab:") else None
+        if r.code.startswith("lab:") and lab is None:
+            continue  # taken out of trading: its trades stay in the analysis
+        report = result_of(lab["code"], lab["timeframe"]) if lab else None
         rs = [d for d in done if d.strategy_code == r.code]
         n = len(rs)
         out.append({"code": r.code, "name": r.name, "enabled": r.is_enabled, "disabled_reason": r.disabled_reason,
+                    "source": "lab" if lab else "agents", "symbols": lab["symbols"] if lab else None,
+                    "timeframe": lab["timeframe"] if lab else None, "added_by": lab["added_by"] if lab else None,
+                    "verdict": report["verdict"] if report else None,
                     "trades": n, "winrate": sum(1 for d in rs if d.r_multiple > 0) / n if n else None,
                     "avg_r": float(sum(d.r_multiple for d in rs) / n) if n else None,
                     "net_pnl": _d(sum((d.realized_pnl or Decimal(0) for d in rs), Decimal(0)))})

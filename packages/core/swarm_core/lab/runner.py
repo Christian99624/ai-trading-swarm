@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,8 +32,13 @@ TEST_TFS = ("3m", "5m", "15m", "30m", "1h", "4h")  # "Тест <tf>" tabs: every
 
 
 def results_path(tf: str | None = None) -> Path:
-    """Native timeframes -> results.json; a timeframe test -> results-<tf>.json next to it."""
-    return RESULTS_PATH if not tf else RESULTS_PATH.with_name(f"results-{tf}.json")
+    """Native timeframes -> results.json; a timeframe test -> results-<tf>.json. The nightly runner writes to
+    LAB_RESULTS_DIR; until it has a file there, the one shipped with the package is served."""
+    name = "results.json" if not tf else f"results-{tf}.json"
+    fresh = os.environ.get("LAB_RESULTS_DIR")
+    if fresh and (Path(fresh) / name).exists():
+        return Path(fresh) / name
+    return RESULTS_PATH.with_name(name)
 
 
 @dataclass
@@ -50,8 +56,10 @@ def run_strategy(strat: LabStrategy, frames: dict[str, pd.DataFrame], costs: Cos
         data = Data(base, base_tf)
         plan = strat.plan(data)
         df = strat.frame(data)
-        run.trades += simulate(df, plan, strat.exits, strat.timeframe, sym, costs, start=START)
-        run.gross_trades += simulate(df, plan, strat.exits, strat.timeframe, sym, Costs.zero(), start=START)
+        times: dict[int, pd.Timestamp] = {}
+        run.trades += simulate(df, plan, strat.exits, strat.timeframe, sym, costs, start=START, times=times)
+        run.gross_trades += simulate(df, plan, strat.exits, strat.timeframe, sym, Costs.zero(), start=START,
+                                     times=times)
     return run
 
 
@@ -193,11 +201,25 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
         print(f"{cls.code:24} {r['verdict']:6} OOS n={o['trades']:5} PF={o['profit_factor'] or 0:5.2f} "
               f"net={o['net_pnl']:+10.0f} DD={o['max_drawdown']:.1%} SR={o['sharpe'] or 0:+.2f}  "
               f"({r['runtime_s']}s)", flush=True)
-    portfolios = [] if only else build_portfolios(runs, results, symbols)
-    doc = _clean({
+    doc = document(results, [] if only else build_portfolios(runs, results, symbols), symbols, tf)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if only and out.exists():  # merge a partial run into the existing file
+            old = json.loads(out.read_text())
+            keep = [s for s in old.get("strategies", []) if s["code"] not in {r["code"] for r in results}]
+            doc["strategies"] = keep + doc["strategies"]
+            doc["portfolios"] = old.get("portfolios", [])
+        out.write_text(json.dumps(doc, ensure_ascii=False, indent=1))
+    return doc
+
+
+def document(results: list[dict[str, Any]], portfolios: list[dict[str, Any]], symbols: list[str],
+             tf: str | None) -> dict[str, Any]:
+    base_tf = "3m" if tf == "3m" else "5m"
+    return _clean({
         "generated_at": pd.Timestamp.now(tz="UTC").isoformat(),
         "timeframe": tf, "symbols": symbols,
-        "venue": ("Bybit USDT perpetuals (V5 kline, 5m)" if D.source() == "bybit"
+        "venue": (f"Bybit USDT perpetuals (V5 kline, {base_tf})" if D.source() == "bybit"
                   else f"Binance USD-M futures (data.binance.vision, {base_tf} klines)"),
         "source": D.source(),
         "start": START.isoformat(), "oos_start": OOS_START.isoformat(), "end": END.isoformat(),
@@ -208,12 +230,3 @@ def backtest(only: list[str] | None = None, symbols: list[str] | None = None, ou
         "strategies": results,
         "portfolios": portfolios,
     })
-    if out:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        if only and out.exists():  # merge a partial run into the existing file
-            old = json.loads(out.read_text())
-            keep = [s for s in old.get("strategies", []) if s["code"] not in {r["code"] for r in results}]
-            doc["strategies"] = keep + doc["strategies"]
-            doc["portfolios"] = old.get("portfolios", [])
-        out.write_text(json.dumps(doc, ensure_ascii=False, indent=1))
-    return doc

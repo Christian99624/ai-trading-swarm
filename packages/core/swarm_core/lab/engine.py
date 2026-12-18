@@ -34,7 +34,7 @@ class Costs:
         return Costs(0.0, 0.0, 0.0)
 
 
-@dataclass
+@dataclass(slots=True)  # a 3m test holds hundreds of thousands of these
 class TradeRec:
     symbol: str
     side: int
@@ -87,8 +87,17 @@ def roi_threshold(roi: dict[int, float], minutes: float) -> float | None:
 
 
 def simulate(df: pd.DataFrame, plan: Plan, exits: ExitRules, tf: str, symbol: str = "",
-             costs: Costs | None = None, start: pd.Timestamp | None = None) -> list[TradeRec]:
+             costs: Costs | None = None, start: pd.Timestamp | None = None,
+             times: dict[int, pd.Timestamp] | None = None) -> list[TradeRec]:
+    """`times`: pass the same dict to two runs over the same candles to share the timestamps of their trades."""
     costs = costs or Costs()
+    times = {} if times is None else times
+
+    def at(i: int) -> pd.Timestamp:  # one object per bar: timestamps are most of the memory of a long 3m test
+        if i not in times:
+            times[i] = idx[i]
+        return times[i]
+
     o = df["open"].to_numpy(float)
     h = df["high"].to_numpy(float)
     low = df["low"].to_numpy(float)
@@ -235,8 +244,8 @@ def simulate(df: pd.DataFrame, plan: Plan, exits: ExitRules, tf: str, symbol: st
             exit_px, reason = c[j], "end_of_data"
         if od.group is not None:
             per_group[od.group] = per_group.get(od.group, 0) + 1
-        trades.append(TradeRec(symbol=symbol, side=side, signal_time=idx[od.i], entry_time=idx[fill_i],
-                               exit_time=idx[min(j, n - 1)], entry=float(fill), exit=float(exit_px),
+        trades.append(TradeRec(symbol=symbol, side=side, signal_time=at(od.i), entry_time=at(int(fill_i)),
+                               exit_time=at(int(min(j, n - 1))), entry=float(fill), exit=float(exit_px),
                                stop=float(init_stop) if init_stop is not None else None,
                                target=float(target) if target is not None else None, reason=reason,
                                fee_rate_in=fee_in, fee_rate_out=fee_out, bars=int(j - fill_i + 1), tag=od.tag))

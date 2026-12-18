@@ -12,3 +12,5 @@ apps/terminal/out/
 *.tsbuildinfo
 data/lab/
 dump.rdb
+infra/login/secret.json
+docker-compose.override.yml

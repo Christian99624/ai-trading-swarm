@@ -7,11 +7,13 @@ itself is unreachable. Archives are cached on disk and turned into one pickle pe
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -47,6 +49,59 @@ def _load_bybit(symbol: str, root: Path) -> pd.DataFrame:
         "buy_volume": raw["volume"].to_numpy(float) / 2,  # Bybit klines have no taker-buy split; no strategy uses it
     }, index=pd.to_datetime(raw["open_time"].astype("int64"), unit="ms", utc=True))
     return df[~df.index.duplicated()].sort_index()
+
+
+async def update_bybit(adapter: Any, symbol: str, tf: str, end: pd.Timestamp, root: Path | None = None,
+                       pause: float = 0.25, default_start: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Append the missing closed bars up to `end` to the cached Bybit history, one request of 1000 bars at a time
+    with a pause: the trading services share the same IP and its request limit. Saves as it goes, so an interrupted
+    first download continues where it stopped."""
+    root = root or default_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"bybit-{symbol}-{tf}.pkl"
+    step = pd.Timedelta(RULES[tf])
+    if path.exists():
+        df = pd.read_pickle(path)
+    elif tf == "5m":
+        df = _load_bybit(symbol, root)
+    else:
+        df = pd.DataFrame(columns=["open", "high", "low", "close", "volume", "buy_volume"], dtype=float,
+                          index=pd.DatetimeIndex([], tz="UTC"))
+    cursor = df.index[-1] if len(df) else default_start
+    if cursor is None:
+        raise ValueError(f"no start for {symbol} {tf}")
+    parts: list[pd.DataFrame] = []
+
+    def save() -> None:
+        nonlocal df, parts
+        if parts:
+            df = pd.concat([df, *parts]) if len(df) else pd.concat(parts)
+            df = df[~df.index.duplicated(keep="last")].sort_index()
+            parts = []
+            tmp = path.with_suffix(".tmp")
+            df.to_pickle(tmp)
+            tmp.replace(path)
+
+    n = 0
+    while cursor < end:
+        stop = min(end, cursor + step * 999)
+        rows = await adapter.candles(symbol, tf, cursor.to_pydatetime(), stop.to_pydatetime())
+        if rows:
+            vol = [float(c.volume) for c in rows]
+            parts.append(pd.DataFrame({
+                "open": [float(c.open) for c in rows], "high": [float(c.high) for c in rows],
+                "low": [float(c.low) for c in rows], "close": [float(c.close) for c in rows],
+                "volume": vol, "buy_volume": [v / 2 for v in vol],
+            }, index=pd.to_datetime([c.ts for c in rows], utc=True).as_unit(df.index.unit if len(df) else "ms")))
+        cursor = stop + step
+        n += 1
+        if n % 200 == 0:
+            save()
+        await asyncio.sleep(pause)
+    save()
+    if not len(df) or df.index[-1] < end - 2 * step:
+        raise RuntimeError(f"{symbol} {tf}: history ends at {df.index[-1] if len(df) else None}, expected {end}")
+    return df
 
 
 RAW_TFS = ("3m", "5m")  # timeframes loaded from their own archives; the rest is resampled from 5m
@@ -106,7 +161,7 @@ def load(symbol: str, tf: str = "5m", root: Path | None = None) -> pd.DataFrame:
     if src == "bybit" and tf == "5m":
         df = _load_bybit(symbol, root)
     elif src == "bybit" and tf == "3m":
-        raise FileNotFoundError("Bybit history is 5m only: the 3m test runs on Binance archives")
+        raise FileNotFoundError(f"no Bybit 3m history for {symbol}: run the lab service once")
     elif tf not in RAW_TFS:
         df = resample(load(symbol, "5m", root), tf)
     else:

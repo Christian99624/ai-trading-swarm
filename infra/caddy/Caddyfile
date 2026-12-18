@@ -1,0 +1,32 @@
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+184-174-37-36.sslip.io {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	header X-Frame-Options DENY
+	header X-Robots-Tag noindex
+
+	route {
+		# Block requests that other websites make with the saved login.
+		@foreign {
+			header Origin *
+			not header Origin https://184-174-37-36.sslip.io
+		}
+		respond @foreign 403
+
+		@login path /login /logout
+		reverse_proxy @login login:9000
+
+		# Everything below needs a valid session cookie.
+		forward_auth login:9000 {
+			uri /check
+		}
+		@api path /api/* /ws
+		reverse_proxy @api gateway:8000
+		reverse_proxy terminal:3000
+	}
+}

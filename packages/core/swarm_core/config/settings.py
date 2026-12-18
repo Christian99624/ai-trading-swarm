@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     agent_venue: str = "bybit"  # venue the agents trade on (paper)
     agent_timeframe: str = "5m"  # decisions run on each closed candle of this timeframe
     agents_approval: str = "auto"  # auto: paper orders go straight to Risk | manual: Semi-Auto, user confirms
+    # Entry Agent setups risk this share of risk_per_trade: at 1% their 2021-2026 backtest draws down ~30%,
+    # above the 10% platform limit. Strategy Lab trades keep the full risk_per_trade.
+    setup_risk_mult: Decimal = Decimal("0.25")
     consensus_threshold: float = 0.45
     proposal_ttl_s: int = 120
     news_poll_s: int = 120

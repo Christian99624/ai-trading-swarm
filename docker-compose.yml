@@ -2,7 +2,7 @@
 x-backend: &backend
   build: { context: ., dockerfile: infra/Dockerfile.backend }
   env_file: [.env]
-  environment:
+  environment: &backend-env
     DATABASE_URL: postgresql+asyncpg://swarm:swarm@postgres:5432/swarm
     REDIS_URL: redis://redis:6379/0
     LIVE_TRADING_ENABLED: "false"
@@ -56,6 +56,24 @@ services:
     <<: *backend
     command: ["uvicorn", "services.gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports: ["127.0.0.1:8000:8000"]
+    environment: { <<: *backend-env, LAB_RESULTS_DIR: /lab/results }
+    volumes: ["labdata:/lab:ro"]
+
+  # Strategy Lab runs (nightly and on request). Background work: trading always gets the CPU first.
+  lab:
+    <<: *backend
+    command: ["python", "-m", "services.lab.main"]
+    environment:
+      <<: *backend-env
+      LAB_SOURCE: bybit
+      LAB_DATA_DIR: /lab
+      LAB_RESULTS_DIR: /lab/results
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes: ["labdata:/lab"]
+    cpus: 2.0
+    cpu_shares: 128
+    mem_limit: 4g
 
   terminal:
     build: { context: ., dockerfile: infra/Dockerfile.terminal }
@@ -65,3 +83,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  labdata:

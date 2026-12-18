@@ -76,7 +76,7 @@ async def bybit_demo_status() -> dict[str, Any]:
 
 @app.get(f"{api}/system/mode")
 async def mode() -> dict[str, Any]:
-    return {"mode": "paper", "live_trading_enabled": cfg.live_trading_enabled}
+    return {"mode": cfg.execution_mode, "live_trading_enabled": cfg.live_trading_enabled}
 
 
 @app.get(f"{api}/venues")

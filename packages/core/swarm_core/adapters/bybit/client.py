@@ -69,7 +69,7 @@ class BybitLinear(MarketDataAdapter):
         self, symbol: str, timeframe: str, start: datetime, end: datetime | None = None
     ) -> list[Candle]:
         step = TIMEFRAMES[timeframe] * 1000
-        cursor = int(start.timestamp() * 1000)
+        cursor = int(start.timestamp() * 1000) // step * step  # off the bar grid, a bar is lost at every page edge
         end_ms = int((end or datetime.now(UTC)).timestamp() * 1000)
         out: dict[int, Candle] = {}
         while cursor < end_ms:
