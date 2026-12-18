@@ -137,6 +137,18 @@ class DerivativesMetricRow(Base):
     index_price: Mapped[Decimal | None] = mapped_column(PRICE, nullable=True)
 
 
+class PositioningRow(Base):
+    """Trader positioning per 5-minute period, polled from the venues' REST data endpoints."""
+
+    __tablename__ = "positioning_metrics"
+    venue: Mapped[str] = mapped_column(String(32), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)  # start of the 5m period
+    ls_account: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)  # long/short accounts
+    ls_top_position: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)  # top traders, positions
+    taker_buy_sell: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)  # taker buy / sell volume
+
+
 class LiquidationRow(Base):
     __tablename__ = "liquidations"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

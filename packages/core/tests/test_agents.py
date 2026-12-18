@@ -26,9 +26,13 @@ def bars_from(closes, spread=1.0, step=300, vol=10.0):
     return out
 
 
-def state(regime, levels=(), close=100.0):
-    return MarketState(close=close, ema_fast=close, ema_slow=close, atr=1, atr_pct=0.01, atr_pct_rank=0.5,
-                       atr_vs_median=1, adx=30, regime=regime, levels=list(levels))
+HTF_UP = {"day_close": 110.0, "day_sma100": 100.0, "h4_close": 110.0, "h4_ema55": 100.0}
+HTF_DOWN = {"day_close": 90.0, "day_sma100": 100.0, "h4_close": 90.0, "h4_ema55": 100.0}
+
+
+def state(regime, levels=(), close=100.0, ema_fast=None):
+    return MarketState(close=close, ema_fast=close if ema_fast is None else ema_fast, ema_slow=close, atr=1,
+                       atr_pct=0.01, atr_pct_rank=0.5, atr_vs_median=1, adx=30, regime=regime, levels=list(levels))
 
 
 def ctx_for(btc, now, bars=None, **kw):
@@ -96,12 +100,29 @@ async def test_entry_trend_pullback_long(btc, now):
     closes += [134.0, 133.0, 132.0, 131.5]  # pullback toward EMA21
     closes += [134.5]  # strong close above prior high
     bars = bars_from(closes, spread=0.4)
-    c = ctx_for(btc, now, bars)
-    c.states["1h"] = state(Regime.TREND_UP, [Level(150.0, "resistance", 3)])
-    o = await EntryAgent().run(c)
+    def ctx(m5=Regime.TREND_UP, htf=HTF_UP, m15_fast=130.0):
+        c = ctx_for(btc, now, bars, htf=htf)
+        c.states["1h"] = state(Regime.TREND_UP, [Level(150.0, "resistance", 3)], close=134.0, ema_fast=130.0)
+        c.states["15m"] = state(Regime.TREND_UP, close=134.0, ema_fast=m15_fast)
+        c.states["5m"] = state(m5, close=134.5)
+        return c
+
+    o = await EntryAgent().run(ctx())
     assert o.stance is Stance.LONG and o.strategy == "trend_pullback"
-    assert o.levels.stop_loss < o.levels.entry < o.levels.take_profit
-    assert o.levels.rr >= D("1.5")
+    assert o.levels.entry - o.levels.stop_loss >= D("2")  # at least 2 ATR of the 1h bar (ATR = 1)
+    assert 4.9 < o.levels.rr < 5.1
+    c = ctx()
+    c.opinions["entry"] = o
+    c.setup_risk_mult = D("0.25")
+    rm = await RiskManagerAgent().run(c)
+    assert rm.stance is Stance.INFO and rm.data["risk_usd"] == "25.00"
+    c.setup_risk = {"trend_pullback": D("0.1")}  # a weak setup trades at the minimum risk
+    assert (await RiskManagerAgent().run(c)).data["risk_usd"] == "10.00"
+    c.setup_risk = {"breakout": D("0.1")}  # other setups keep the common share
+    assert (await RiskManagerAgent().run(c)).data["risk_usd"] == "25.00"
+    # 2026-12-16: lagging 1h/15m trend while a faster or a slower timeframe already disagrees
+    for bad in (ctx(m5=Regime.TREND_DOWN), ctx(htf=HTF_DOWN), ctx(htf=None), ctx(m15_fast=135.0)):
+        assert (await EntryAgent().run(bad)).strategy != "trend_pullback"
 
 
 async def test_entry_range_reversion_short(btc, now):
@@ -124,7 +145,7 @@ async def test_risk_manager_sizes_and_vetoes(btc, now):
     c.opinions["entry"] = op("entry", Stance.LONG, levels=Levels(entry=D("100"), stop_loss=D("97"),
                                                                     take_profit=D("106")))
     o = await RiskManagerAgent().run(c)
-    assert o.stance is Stance.INFO and D(o.data["qty"]) == D("33.333")  # 100 USD / 3 per unit
+    assert o.stance is Stance.INFO and D(o.data["qty"]) == D("31.847")  # 100 USD / (3 stop + 0.14 fees and slippage)
     c.derivatives = {"funding_rate": "0.002"}  # longs pay 0.2%
     assert (await RiskManagerAgent().run(c)).stance is Stance.BLOCK
     c.derivatives = None
@@ -152,6 +173,8 @@ async def test_hedge_blocks_same_instrument_and_halves_correlated(btc, now):
     assert (await HedgeAgent().run(c)).stance is Stance.BLOCK
     c.positions = [{"key": "binance:ETHUSDT", "qty": "1"}]
     c.peer_closes = {"ETHUSDT": [x * 0.05 for x in closes]}
+    assert (await HedgeAgent().run(c)).stance is Stance.BLOCK  # an agent setup never doubles a correlated bet
+    c.opinions["entry"] = op("entry", Stance.LONG, levels=LV, strategy="lab:js_donchian_stop")
     o = await HedgeAgent().run(c)
     assert o.data["size_mult"] == 0.5
     c.positions = [{"key": "binance:ETHUSDT", "qty": "-1"}]
@@ -169,6 +192,45 @@ async def test_strategy_agent_blocks_losing(btc, now):
     assert (await StrategyAgent().run(c)).data["size_mult"] == 1.3
 
 
+async def test_stop_cooldown_for_agent_setups_only(btc, now):
+    c = ctx_for(btc, now)
+    c.opinions["entry"] = op("entry", Stance.SHORT, levels=LV, strategy="liquidation_fade")
+    c.recent_stops = [{"symbol": "BTCUSDT", "side": "short", "age_s": 300}]  # BTC short stopped 5 min ago
+    assert (await StrategyAgent().run(c)).stance is Stance.BLOCK
+    c.recent_stops = [{"symbol": "BTCUSDT", "side": "long", "age_s": 300}]
+    assert (await StrategyAgent().run(c)).stance is Stance.INFO
+    c.recent_stops = [{"symbol": s, "side": "short", "age_s": 3 * 3600} for s in ("SOLUSDT", "ETHUSDT")]
+    assert (await StrategyAgent().run(c)).stance is Stance.BLOCK  # the market runs over this side
+    c.opinions["entry"] = op("entry", Stance.SHORT, levels=LV, strategy="lab:js_dual_thrust")
+    assert (await StrategyAgent().run(c)).stance is Stance.INFO
+
+
+async def test_risk_manager_accepts_wide_lab_stop(btc, now):
+    bars = bars_from([100 + 0.1 * math.sin(i) for i in range(60)], spread=0.1)  # 5m ATR is tiny
+    c = ctx_for(btc, now, bars)
+    lv = Levels(entry=D("100"), stop_loss=D("90"), take_profit=D("200"))
+    c.opinions["entry"] = op("entry", Stance.LONG, levels=lv, strategy="lab:js_turtle_trend")
+    assert (await RiskManagerAgent().run(c)).stance is Stance.INFO
+    c.opinions["entry"] = op("entry", Stance.LONG, levels=lv, strategy="trend_pullback")
+    assert (await RiskManagerAgent().run(c)).stance is Stance.BLOCK
+
+
+async def test_lab_short_target_stays_positive(btc, now):
+    c = ctx_for(btc, now, bars_from([659.0] * 70))
+    c.states["1h"] = state(Regime.TREND_DOWN)
+    c.lab = {"signals": [{"strategy": "js_turtle_trend", "signal": "SHORT", "entry": 652.0, "stop_loss": 842.0,
+                          "take_profit": -1248.0, "target_is_runner": True}]}
+    o = await EntryAgent().run(c)  # ZECUSDT 2026-12-17: Bybit answered "take_profit_x invalid"
+    assert o.stance is Stance.SHORT and D("80") < o.levels.take_profit < D("110") and o.levels.rr > D("2.5")
+
+
+def test_good_streak_never_exceeds_risk_budget():
+    ops = [op("market_analyst", Stance.LONG), op("entry", Stance.LONG, levels=LV, strategy="trend_pullback"),
+           op("strategy", Stance.INFO, data={"size_mult": 1.4}),
+           op("risk_manager", Stance.INFO, data={"qty": "0.050"})]
+    assert consensus(ops, D("0.001")).qty == D("0.050")
+
+
 # ---- exit --------------------------------------------------------------------------
 
 def managed(now, **kw):
@@ -180,10 +242,59 @@ async def test_exit_breakeven_and_trail(btc, now):
     c = ctx_for(btc, now, bars_from([100 + i * 0.01 for i in range(59)] + [102.2], spread=0.2),
                 managed=managed(now))
     o = await ExitAgent().run(c)
-    assert o.data["action"] == "move_stop" and D(o.data["stop_loss"]) == D("100.1")
+    fee, be = btc.fee_taker, D(o.data["stop_loss"])
+    assert o.data["action"] == "move_stop" and D(100) < be < D("100.3")
+    assert be * (1 - fee - D("0.0002")) - D(100) * (1 + fee) >= 0  # both fees and slippage are paid
+    c.managed = managed(now, stop_loss=str(be))
+    assert (await ExitAgent().run(c)).data["action"] == "hold"  # sent once
+    c.managed = managed(now)
     c.bars["5m"] = bars_from([100 + i * 0.01 for i in range(59)] + [104.0], spread=0.2)
     o = await ExitAgent().run(c)
     assert o.data["action"] == "move_stop" and D(o.data["stop_loss"]) > D("100.1")
+
+
+def exit_case(btc, now, close, entry, stop, **kw):
+    """XRP-like prices: a coarse tick and a stop closer than the round-trip costs would like."""
+    inst = btc.model_copy(update={"tick_size": D("0.0001"), "fee_taker": D("0.00055")})
+    c = ctx_for(btc, now, bars_from([float(entry)] * 59 + [close], spread=0.0004),
+                managed=managed(now, entry=entry, initial_stop=stop, **{"stop_loss": stop} | kw))
+    c.instrument = inst
+    return c
+
+
+async def test_exit_breakeven_pays_the_fees_and_is_sent_once(btc, now):
+    # 17.12 XRP: the stop went to 0.7735 again and again, and closing there lost 25 USD in fees
+    c = exit_case(btc, now, 0.7765, "0.7734", "0.771")
+    o = await ExitAgent().run(c)
+    assert o.data["action"] == "move_stop" and D(o.data["stop_loss"]) == D("0.7745")
+    c.managed["stop_loss"] = "0.774500000000"
+    assert (await ExitAgent().run(c)).data["action"] == "hold"
+    c = exit_case(btc, now, 0.7703, "0.7734", "0.7758", side="sell")
+    o = await ExitAgent().run(c)
+    assert o.data["action"] == "move_stop" and D(o.data["stop_loss"]) == D("0.7723")
+
+
+async def test_exit_keeps_the_stop_when_breakeven_is_beyond_the_price(btc, now):
+    c = exit_case(btc, now, 0.7742, "0.7734", "0.7727")  # +1.1R, but that does not cover the costs yet
+    assert (await ExitAgent().run(c)).data["action"] == "hold"
+
+
+async def test_exit_trail_moves_in_steps_and_never_back(btc, now):
+    c = exit_case(btc, now, 0.79, "0.7734", "0.769")
+    first = D((await ExitAgent().run(c)).data["stop_loss"])
+    assert first > D("0.7745")
+    for cur, action in ((first, "hold"), (first - D("0.0001"), "hold"), (first - D("0.001"), "move_stop"),
+                        (first + D("0.001"), "hold")):
+        c.managed["stop_loss"] = str(cur)
+        assert (await ExitAgent().run(c)).data["action"] == action, cur
+
+
+async def test_exit_lets_trend_setups_run(btc, now):
+    bars = bars_from([100 + i * 0.01 for i in range(59)] + [104.0], spread=0.2)
+    c = ctx_for(btc, now, bars, managed=managed(now, strategy="trend_pullback", take_profit="110"))
+    assert (await ExitAgent().run(c)).data["action"] == "hold"  # tested with stop and 5R target only
+    c.managed = managed(now, strategy="trend_pullback", take_profit="104.5")  # opened under the old rules
+    assert (await ExitAgent().run(c)).data["action"] == "move_stop"
 
 
 async def test_exit_time_stop(btc, now):
@@ -251,9 +362,18 @@ async def test_entry_liquidation_fade_long(btc, now):
     closes = [100 - i * 0.1 for i in range(70)]  # sell-off into a cascade
     bars = bars_from(closes, spread=0.3)
     low = min(b.low for b in bars)
-    bars.append(Bar(ts=70 * 300, open=93.0, high=93.4, low=low - 1.0, close=93.3, volume=40))  # absorption wick
-    c = ctx_for(btc, now, bars, liquidations={"sell": D("3000000")})
+    bars.append(Bar(ts=70 * 300, open=93.0, high=93.4, low=low - 1.0, close=92.6, volume=40))  # climax
+    c = ctx_for(btc, now, list(bars), liquidations={"sell": D("3000000")})
     c.states["1h"] = state(Regime.TREND_DOWN, [Level(99.0, "resistance", 3)])
+    bars[-1] = Bar(ts=70 * 300, open=93.0, high=93.4, low=low - 1.0, close=93.3, volume=40)
+    c.bars["5m"] = list(bars)
+    assert (await EntryAgent().run(c)).strategy != "liquidation_fade"  # a wick on the climax bar is not enough
+    bars.append(Bar(ts=71 * 300, open=93.0, high=93.8, low=92.9, close=93.7, volume=20))  # whole climax bought back
+    c.states["5m"] = state(Regime.TREND_DOWN)  # 5m still trends down and the close is under EMA21: wait
+    c.bars["5m"] = list(bars)
+    assert (await EntryAgent().run(c)).strategy != "liquidation_fade"
+    bars[-1] = Bar(ts=71 * 300, open=93.0, high=95.2, low=92.9, close=95.0, volume=20)
+    c.bars["5m"] = list(bars)
     o = await EntryAgent().run(c)
     assert o.stance is Stance.LONG and o.strategy == "liquidation_fade"
     assert o.levels.stop_loss < D(str(low - 1.0))
@@ -283,8 +403,9 @@ async def test_entry_session_breakout_london(btc, now):
     bars = _day_bars(closes, spread=0.2)
     day = bars[0].ts
     bars.append(Bar(ts=day + 95 * 300, open=100.1, high=101.6, low=100.0, close=101.5, volume=30))
-    c = ctx_for(btc, now, bars)
-    c.states["1h"] = state(Regime.RANGE, [Level(110.0, "resistance", 3)])
+    c = ctx_for(btc, now, bars, htf=HTF_UP)
+    c.states["1h"] = state(Regime.RANGE, [Level(110.0, "resistance", 3)], ema_fast=99.0)
+    c.states["15m"] = state(Regime.TREND_UP, ema_fast=99.0)
     o = await EntryAgent().run(c)
     assert o.stance is Stance.LONG and o.strategy == "session_breakout"
     assert "Лондон" in o.rationale
@@ -336,3 +457,22 @@ async def test_feed_poller_backs_off_on_429_and_keeps_headlines():
         now["t"] += 1200
         items, failed = await p.poll(c)
         assert calls["n"] == n + 1 and not failed and p.state["coindesk"].backoff_s == 0
+
+
+async def test_lab_limit_signal_keeps_its_levels_and_quarter_risk(btc, now):
+    c = ctx_for(btc, now, bars_from([100.0 + 0.2 * math.sin(i) for i in range(70)], spread=0.2))
+    c.states["1h"] = state(Regime.RANGE)
+    sig = {"strategy": "sa_msb_ob_cf", "signal": "LONG", "entry": 99.0, "stop_loss": 98.0, "take_profit": 100.0,
+           "order_kind": "limit", "valid_until": now.isoformat(), "risk_mult": 0.25}
+    c.lab = {"signals": [sig]}
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.LONG and o.levels.entry == D("99") and o.levels.take_profit == D("100")
+    c.opinions["entry"] = o
+    r = await RiskManagerAgent().run(c)  # 1R target: R:R check waived for the tested limit strategy
+    assert r.stance is not Stance.BLOCK
+    c2 = ctx_for(btc, now, c.bars["5m"])
+    c2.states["1h"] = state(Regime.RANGE)
+    c2.opinions["entry"] = op("entry", Stance.LONG, levels=o.levels, strategy="lab:sa_msb_ob_cf",
+                              data={"lab": sig | {"risk_mult": 1.0}})
+    full = await RiskManagerAgent().run(c2)
+    assert D(r.data["qty"]) * 4 == pytest.approx(D(full.data["qty"]), rel=D("0.01"))

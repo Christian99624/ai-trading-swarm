@@ -14,7 +14,7 @@ import pytest
 TEST_DB = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://swarm:swarm@localhost:5432/swarm_test")
 TEST_REDIS = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
 os.environ.update(DATABASE_URL=TEST_DB, REDIS_URL=TEST_REDIS, RISK_TOKEN_SECRET="test-secret",
-                  PAPER_LATENCY_MS="0", VENUES='["binance"]')
+                  PAPER_LATENCY_MS="0", VENUES='["binance"]', AGENT_VENUE="binance")
 
 from swarm_core.bus import streams as S  # noqa: E402
 from swarm_core.bus.streams import Bus  # noqa: E402

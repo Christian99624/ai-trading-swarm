@@ -18,6 +18,7 @@ import {
 } from "lightweight-charts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/types";
@@ -43,7 +44,6 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const instruments = useStore((s) => s.instruments);
   const positions = useStore((s) => s.positions);
   const trades = useStore((s) => s.trades);
-  const select = useStore((s) => s.select);
 
   const symbols = useMemo(
     () => [...new Set(instruments.filter((i) => i.venue === cfg.venue).map((i) => i.symbol))],
@@ -57,7 +57,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     const chart = createChart(box.current, {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
-        fontFamily: "JetBrains Mono, monospace", attributionLogo: false },
+        fontFamily: CHART_FONT, attributionLogo: false },
       grid: { vertLines: { color: "#16161a" }, horzLines: { color: "#16161a" } },
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: "#25252a" },
@@ -72,7 +72,9 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     candleRef.current = candles;
     volRef.current = vol;
     markersRef.current = createSeriesMarkers(candles, []);
+    const cancelFont = applyChartFont(chart);
     return () => {
+      cancelFont();
       chart.remove();
       chartRef.current = null;
     };
@@ -165,7 +167,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
 
   return (
     <div className={`panel flex flex-col min-h-0 ${active ? "ring-1 ring-accent/60" : ""}`} onMouseDown={onActivate}>
-      <div className="flex items-center gap-2 px-2 py-1 border-b border-line text-[11px]">
+      <div className="flex items-center gap-2 px-2 py-1 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <span className={`w-1.5 h-1.5 rounded-full ${status === "ok" ? "bg-up live-dot" : "bg-dim"}`} />
         <select className="bg-transparent text-dim" value={cfg.venue}
           onChange={(e) => onChange({ ...cfg, venue: e.target.value as Venue })}>
@@ -179,17 +181,13 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
         <div className="flex gap-0.5">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
-              className={`px-1.5 rounded ${tf === cfg.tf ? "bg-accent/20 text-accent" : "text-dim hover:text-text"}`}>
+              className={`px-1.5 rounded max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "bg-accent/20 text-accent" : "text-dim hover:text-text"}`}>
               {tf}
             </button>
           ))}
         </div>
         <span className="ml-auto tabular-nums">{last ? fmtPrice(last.close) : "—"}</span>
         {change !== null && <span className={`tabular-nums ${pnlClass(change)}`}>{signed(change)}%</span>}
-        <button className="btn bg-down/80 text-white !py-0.5 !px-2"
-          onClick={() => select({ venue: cfg.venue, symbol: cfg.symbol, side: "sell", price: last?.close })}>SELL</button>
-        <button className="btn bg-up/80 text-black !py-0.5 !px-2"
-          onClick={() => select({ venue: cfg.venue, symbol: cfg.symbol, side: "buy", price: last?.close })}>BUY</button>
       </div>
       <div className="relative flex-1 min-h-0">
         <div ref={box} className="absolute inset-0" />
@@ -214,12 +212,12 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
 }
 
 export const DEFAULT_PANES: PaneConfig[] = [
-  { venue: "binance", symbol: "BTCUSDT", tf: "15m" },
-  { venue: "binance", symbol: "ETHUSDT", tf: "15m" },
+  { venue: "bybit", symbol: "BTCUSDT", tf: "15m" },
+  { venue: "bybit", symbol: "ETHUSDT", tf: "15m" },
   { venue: "bybit", symbol: "SOLUSDT", tf: "15m" },
   { venue: "bybit", symbol: "XRPUSDT", tf: "15m" },
-  { venue: "binance", symbol: "DOGEUSDT", tf: "5m" },
-  { venue: "binance", symbol: "BNBUSDT", tf: "5m" },
+  { venue: "bybit", symbol: "DOGEUSDT", tf: "5m" },
+  { venue: "bybit", symbol: "BNBUSDT", tf: "5m" },
   { venue: "bybit", symbol: "BTCUSDT", tf: "1h" },
   { venue: "bybit", symbol: "ETHUSDT", tf: "1h" },
 ];

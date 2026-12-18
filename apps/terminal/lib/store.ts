@@ -44,7 +44,7 @@ let logId = 0;
 
 export const useStore = create<State>((set, get) => ({
   portfolio: null, positions: [], orders: [], trades: [], instruments: [], venues: [], kill: null, log: [],
-  selection: { venue: "binance", symbol: "BTCUSDT" }, wsConnected: false, error: null,
+  selection: { venue: "bybit", symbol: "BTCUSDT" }, wsConnected: false, error: null,
   agents: [], agentSettings: null, proposals: [], decisions: [], markersVersion: 0, openDecision: null,
   setOpenDecision: (openDecision) => set({ openDecision }),
   refreshAgents: async () => {
@@ -69,6 +69,14 @@ export const useStore = create<State>((set, get) => ({
     } else if (kind === "decision_status") {
       set((s) => ({ decisions: s.decisions.map((x) => x.id === d.id ? { ...x, status: d.status,
         summary: d.note ? `${x.summary} | ${d.note}` : x.summary } : x) }));
+    } else if (kind === "lab_set") {
+      const what = d.action === "added" ? `добавлена в торговлю${d.auto ? " автоматически (PASS)" : ""}`
+        : d.action === "removed" ? "убрана из торговли" : "изменены монеты";
+      pushLog({ kind: "agent", tone: d.action === "added" ? "up" : "warn", text: `ЛАБОРАТОРИЯ ${d.code}: ${what}` });
+    } else if (kind === "lab_monitor") {
+      if (d.action === "paused") pushLog({ kind: "agent", tone: "warn",
+        text: `ЛАБОРАТОРИЯ ${d.code}: ${d.auto ? "автопауза" : "пауза"}${d.reason ? ` — ${d.reason}` : ""}` });
+      void get().refreshAgents();
     } else if (kind === "entry" || kind === "exit") {
       set((s) => ({ markersVersion: s.markersVersion + 1 }));
       const text = kind === "entry"

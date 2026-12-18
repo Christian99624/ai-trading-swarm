@@ -141,10 +141,13 @@ class ExecutionService:
             "equity_peak": str(self.equity_peak), "consecutive_losses": self.consecutive_losses,
             "week": self.week, "week_start_equity": str(self.week_start_equity),
             "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
-        }
+        } | self._extra_state()
         await s.execute(insert(SystemState).values(key=f"ledger:{self.account_id}", value=value)
                         .on_conflict_do_update(index_elements=["key"], set_={"value": value,
                                                "updated_at": datetime.now(UTC)}))
+
+    def _extra_state(self) -> dict[str, Any]:
+        return {}
 
     async def instrument(self, venue: str, symbol: str) -> Instrument | None:
         key = f"{venue}:{symbol}"
@@ -484,7 +487,15 @@ class ExecutionService:
 
 def main() -> None:
     setup_logging("execution")
-    asyncio.run(ExecutionService().run())
+    mode = get_settings().execution_mode
+    if mode == "bybit_demo":
+        from services.execution.exchange import ExchangeExecutionService
+
+        asyncio.run(ExchangeExecutionService().run())
+    elif mode == "paper":
+        asyncio.run(ExecutionService().run())
+    else:
+        raise SystemExit(f"unknown EXECUTION_MODE={mode!r} (paper | bybit_demo)")
 
 
 if __name__ == "__main__":

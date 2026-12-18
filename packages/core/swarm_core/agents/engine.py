@@ -8,7 +8,7 @@ Consensus:
 - Entry must propose a side with levels
 - the Market Analyst must not point the opposite way
 - weighted score of directional votes (agreeing +, opposing -, neutral 0) must reach the threshold
-- size = Risk Manager qty x Hedge size_mult x Strategy size_mult, floored to the lot size
+- size = Risk Manager qty x min(1, Hedge size_mult x Strategy size_mult), floored to the lot size
 """
 
 from __future__ import annotations
@@ -53,7 +53,9 @@ async def run_pipeline(agents: dict[str, BaseAgent], ctx: AgentContext) -> list[
 
 
 def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float = THRESHOLD,
-              weights: dict[str, float] | None = None) -> Decision:
+              weights: dict[str, float] | None = None, lab_standalone: bool = True) -> Decision:
+    """`lab_standalone`: a Strategy Lab setup keeps its backtested behaviour, so the analyst's direction and
+    the vote threshold do not filter it; every veto (Risk Manager, News, Hedge, Strategy) still applies."""
     weights = weights or WEIGHTS
     by = {o.agent: o for o in opinions}
     for o in opinions:
@@ -65,8 +67,9 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
         return Decision("no_trade", f"нет сетапа: {why}", opinions=opinions)
     side = entry.stance
     opposite = Stance.SHORT if side is Stance.LONG else Stance.LONG
+    lab = lab_standalone and (entry.strategy or "").startswith("lab:")
     analyst = by.get("market_analyst")
-    if analyst and analyst.stance is opposite:
+    if analyst and analyst.stance is opposite and not lab:
         return Decision("no_trade", f"Market Analyst против: {analyst.rationale}", opinions=opinions)
     votes: dict[str, float] = {}
     for code, w in weights.items():
@@ -76,17 +79,19 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
         sign = 1 if o.stance is side else -1 if o.stance is opposite else 0
         votes[code] = round(w * o.confidence * sign, 4)
     score = sum(votes.values())
-    if score < threshold:
+    if score < threshold and not lab:
         return Decision("no_trade", f"слабый консенсус {score:.2f} < {threshold}", side=side, confidence=score,
                         votes=votes, opinions=opinions)
     rm = by.get("risk_manager")
     if rm is None or "qty" not in rm.data:
         return Decision("no_trade", "Risk Manager не дал размер", opinions=opinions, votes=votes)
     qty = Decimal(rm.data["qty"])
+    mult = Decimal(1)
     for code in ("hedge", "strategy"):
         o = by.get(code)
         if o is not None:
-            qty *= Decimal(str(o.data.get("size_mult", 1.0)))
+            mult *= Decimal(str(o.data.get("size_mult", 1.0)))
+    qty *= min(mult, Decimal(1))  # Risk Manager qty already uses the full risk budget: a good streak never exceeds it
     qty = (qty / lot_size).to_integral_value(rounding=ROUND_DOWN) * lot_size
     if qty <= 0:
         return Decision("no_trade", "размер после корректировок меньше лота", opinions=opinions, votes=votes)

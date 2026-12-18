@@ -1,9 +1,19 @@
 import type {
-  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch,
-  AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
+  AgentStat, AnalyticsSummary, BybitDemoStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+/** SSH tunnel (localhost:3000) talks to the gateway directly; any other host goes through the same-origin proxy. */
+function apiBase(): string {
+  if (typeof window === "undefined") return DIRECT_API;
+  const { hostname, port, origin } = window.location;
+  const tunnel = (hostname === "localhost" || hostname === "127.0.0.1") && port === "3000";
+  return tunnel ? DIRECT_API : origin;
+}
+
+export const API_URL = apiBase();
 export const WS_URL = API_URL.replace(/^http/, "ws") + "/ws";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -31,6 +41,7 @@ export const api = {
   book: (venue: Venue, symbol: string) => req<Book>(`/market/orderbook/${venue}/${symbol}`),
   instruments: () => req<Instrument[]>("/market/instruments"),
   venues: () => req<VenueStatus[]>("/venues"),
+  bybitDemo: () => req<BybitDemoStatus>("/bybit-demo"),
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
@@ -53,6 +64,20 @@ export const api = {
   analyticsGroup: (kind: "by-strategy" | "by-instrument" | "by-exit" | "by-side", days: number, source: string) =>
     req<GroupStat[]>(`/analytics/${kind}?days=${days}&source=${source}`),
   analyticsHours: (days: number, source: string) => req<HourStat[]>(`/analytics/by-hour?days=${days}&source=${source}`),
+  labResults: (tf?: string) => req<LabResults>(`/lab/results${tf ? `?tf=${tf}` : ""}`),
+  labMatrix: () => req<LabMatrix>("/lab/matrix"),
+  labTimeframes: () => req<LabTimeframe[]>("/lab/timeframes"),
+  labLive: () => req<{ auto_add: boolean; strategies: LabLive[] }>("/lab/live"),
+  labAdd: (code: string, timeframe: string | undefined, symbols: string[]) =>
+    req<LabLive>("/lab/live", { method: "POST", body: JSON.stringify({ code, timeframe: timeframe ?? null, symbols }) }),
+  labSymbols: (code: string, symbols: string[]) =>
+    req<unknown>(`/lab/live/${code}`, { method: "PATCH", body: JSON.stringify({ symbols }) }),
+  labRemove: (code: string) => req<unknown>(`/lab/live/${code}`, { method: "DELETE" }),
+  labAutoAdd: (auto_add: boolean) =>
+    req<{ auto_add: boolean }>("/lab/settings", { method: "PUT", body: JSON.stringify({ auto_add }) }),
+  labRun: () => req<LabRun>("/lab/run"),
+  labStart: () => req<unknown>("/lab/run", { method: "POST" }),
+  labPaper: () => req<LabPaperTrade[]>("/lab/paper"),
   analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   limits: () => req<Record<string, string>>("/risk/limits"),
   putLimits: (l: Record<string, string>) => req<Record<string, string>>("/risk/limits", {

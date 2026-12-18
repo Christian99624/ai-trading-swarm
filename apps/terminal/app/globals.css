@@ -41,3 +41,16 @@ table.grid-table td { padding: 4px 8px; border-bottom: 1px solid #1b1b1f; white-
 .live-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: #2a2a30; border-radius: 3px; }
+.topnav-tab { padding: 0 12px; color: var(--color-dim); border-bottom: 2px solid transparent; white-space: nowrap; }
+.topnav-tab:hover { color: var(--color-text); }
+.topnav-tab[data-active="true"] { color: #fff; border-color: var(--color-accent); background: #141416; }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+@media (max-width: 767.98px) {
+  /* iOS Safari zooms into inputs under 16px; keep the page steady while typing. */
+  input, select, textarea { font-size: 16px; }
+  .topnav-tab { padding: 0 10px; }
+  /* Wide tables scroll sideways on their own instead of stretching the page. */
+  table.grid-table { display: block; overflow-x: auto; max-width: 100%; }
+  .grid > * { min-width: 0; }
+}

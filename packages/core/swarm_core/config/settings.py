@@ -18,7 +18,11 @@ class Settings(BaseSettings):
     # market data
     venues: list[str] = Field(default=["binance", "bybit"])
     symbols: list[str] = Field(
-        default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"]
+        default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
+                 "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT",
+                 # 18.12.2026: +15 by 24h turnover on Bybit, listed on both venues
+                 "ENAUSDT", "NEARUSDT", "WLDUSDT", "1000PEPEUSDT", "ADAUSDT", "SUIUSDT", "AAVEUSDT", "INJUSDT",
+                 "UNIUSDT", "AVAXUSDT", "ONDOUSDT", "XLMUSDT", "FILUSDT", "HBARUSDT", "ARBUSDT"]
     )
     timeframes: list[str] = Field(default=["1m", "5m", "15m", "1h", "4h"])
     backfill_days: int = 7
@@ -48,14 +52,47 @@ class Settings(BaseSettings):
     live_trading_enabled: bool = False
     risk_token_secret: str = "change-me-in-.env"
 
+    # paper: simulated fills on the paper ledger | bybit_demo: orders go to the Bybit demo account (virtual money)
+    execution_mode: str = "paper"
+
+    # Bybit DEMO trading account (virtual money, api-demo.bybit.com only): follows the paper account.
+    bybit_demo_enabled: bool = False
+    bybit_demo_api_key: str | None = None
+    bybit_demo_api_secret: str | None = None
+    bybit_demo_size_mult: Decimal = Decimal("1")  # demo size = paper size * demo_equity/paper_equity * this
+    bybit_demo_leverage: int = 5
+    bybit_demo_copy_existing: bool = False  # also copy paper positions opened before the follower was enabled
+    bybit_demo_poll_s: float = 3.0
+
     # agents (Stage 3)
     agents_enabled: bool = True
-    agent_venue: str = "binance"  # venue the agents trade on (paper)
+    agent_venue: str = "bybit"  # venue the agents trade on (paper)
     agent_timeframe: str = "5m"  # decisions run on each closed candle of this timeframe
     agents_approval: str = "auto"  # auto: paper orders go straight to Risk | manual: Semi-Auto, user confirms
+    # Entry Agent setups risk this share of risk_per_trade: at 1% their 2021-2026 backtest draws down ~30%,
+    # above the 10% platform limit. Strategy Lab trades keep the full risk_per_trade.
+    setup_risk_mult: Decimal = Decimal("0.25")
+    # setups that lose in the 2021-2026 test even with the ML filter (PF 0.5-0.7): minimum risk, 0.1% at 1%
+    setup_risk: dict[str, Decimal] = Field(default={"breakout": Decimal("0.1"), "range_reversion": Decimal("0.1"),
+                                                    "vwap_reversion": Decimal("0.1")})
     consensus_threshold: float = 0.45
     proposal_ttl_s: int = 120
     news_poll_s: int = 120
+
+    # Strategy Lab (backtested open-source strategies, see docs/strategy-lab.md). Paper only.
+    lab_strategies: list[str] = Field(default=["js_donchian_stop", "js_turtle_trend", "js_dual_thrust"])
+    lab_symbols: list[str] = Field(default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT",
+                                            "TAOUSDT", "HYPEUSDT"])  # what the lab tested
+    # Per-strategy override of lab_symbols: coins where the strategy was profitable out-of-sample in the lab.
+    lab_strategy_symbols: dict[str, list[str]] = Field(default={
+        "js_donchian_stop": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"],
+        "js_dual_thrust": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"],
+    })
+    lab_mode: str = "standalone"  # standalone: vetoes apply, no vote threshold | consensus: normal swarm vote
+    lab_history_days: int = 150  # 1h history for lab strategies; *_trend variants need >= 100 daily bars
+
+    def lab_symbols_for(self, code: str) -> list[str]:
+        return [s for s in self.lab_strategy_symbols.get(code, self.lab_symbols) if s in self.lab_symbols]
 
     # LLM (Claude). Without a key or with budget 0 the agents run on their deterministic cores.
     anthropic_api_key: str | None = None

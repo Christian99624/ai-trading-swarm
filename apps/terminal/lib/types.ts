@@ -100,6 +100,8 @@ export interface DecisionDetail extends Omit<DecisionSummary, "steps"> {
 }
 
 export interface StrategyInfo {
+  source: "lab" | "agents"; symbols: string[] | null; timeframe: string | null; added_by: string | null;
+  verdict: "PASS" | "WATCH" | "REJECT" | null;
   code: string; name: string; enabled: boolean; disabled_reason: string | null; trades: number;
   winrate: number | null; avg_r: number | null; net_pnl: string | null;
 }
@@ -144,4 +146,79 @@ export interface AgentStat {
   agent: string; runs: number; vetoes: number; errors: number; avg_latency_ms: number; llm_cost_usd: number;
   votes_with: number; win_rate_with: number | null; pnl_with: number; avg_r_with: number | null;
   votes_against: number; right_against: number;
+}
+
+export interface LabStats {
+  trades: number; win_rate: number | null; profit_factor: number | null; net_pnl: number; return_pct: number;
+  cagr?: number | null; max_drawdown: number; sharpe: number | null; avg_rr: number | null; avg_r?: number | null;
+  fees?: number; gross_pnl?: number; cost_share?: number | null; trades_per_month?: number; avg_bars?: number | null;
+  long_share?: number | null; exit_reasons?: Record<string, number>;
+}
+export interface LabTrade {
+  symbol: string; side: number; entry_time: string; exit_time: string; entry: number; exit: number;
+  stop: number | null; target: number | null; reason: string; bars: number;
+}
+export interface LabStrategy {
+  code: string; name: string; source: string; license: string; timeframe: string; market: string; sides: string;
+  sizing: string; summary: string; original: Record<string, string>; deviations: string[];
+  variant_of: string | null; improvement: string; verdict: "PASS" | "WATCH" | "REJECT"; verdict_reasons: string[]; native_timeframe?: string;
+  in_sample: LabStats; out_of_sample: LabStats; in_sample_before_costs: LabStats; out_of_sample_before_costs: LabStats;
+  per_symbol: Record<string, { in_sample: LabStats; out_of_sample: LabStats }>;
+  by_year: Record<string, LabStats>; equity: [string, number][]; recent_trades: LabTrade[];
+  verdict_basic?: "PASS" | "WATCH" | "REJECT"; verdict_reasons_basic?: string[]; validation?: LabValidation;
+}
+/** Overfitting checks (stage 1): walk-forward, Deflated Sharpe, PBO within the strategy's family of variants. */
+export interface LabValidation {
+  walk_forward?: { n_windows: number; n_traded: number; positive_share: number | null; median_return: number | null;
+    worst_return: number | null; windows: { test_start: string; test_end: string; return_pct: number }[] };
+  deflated?: { dsr: number | null; psr: number | null; sharpe_annual: number | null; bar_sharpe_annual: number;
+    n_trials: number };
+  pbo?: { pbo: number; family: string[]; n_candidates: number; degradation_slope: number | null };
+  cost_stress_net_pnl?: number;
+}
+export interface LabPortfolio {
+  name: string; rule: string; members: string[]; risk_per_trade?: number;
+  in_sample: LabStats | null; out_of_sample: LabStats | null; equity: [string, number][];
+}
+export interface LabResults {
+  generated_at: string; symbols: string[]; venue: string; start: string; oos_start: string; end: string;
+  equity0: number; risk_per_trade: number; costs: Record<string, number>; acceptance: Record<string, number>;
+  strategies: LabStrategy[]; portfolios: LabPortfolio[]; timeframe?: string | null;
+  validation?: { n_trials: number; lab_pbo: { pbo: number; n_candidates: number } | null;
+    thresholds: { max_pbo: number; min_dsr: number; min_wf_positive: number; cost_stress: number } };
+  live: {
+    strategies: string[]; symbols: string[]; mode: string; per_strategy?: Record<string, string[]>; auto_add: boolean;
+    entries: Record<string, LabLive>; blocked: Record<string, string>; suggested: Record<string, string[]>;
+  };
+}
+/** Status of the lab service: one full run covers the main report and every "Тест <tf>". */
+export interface LabRun {
+  state: "never" | "running" | "ok" | "error"; available: boolean; requested: boolean; progress?: number;
+  step?: string | null; error?: string | null; trigger?: "user" | "schedule"; started_at?: string; finished_at?: string;
+  duration_s?: number; last_ok_at?: string; next_run_at?: string; added?: string[];
+}
+/** A lab strategy that trades: the set the agents read before every decision. */
+export interface LabLive {
+  code: string; enabled: boolean; symbols: string[]; timeframe: string; added_by: string; added_at: string | null;
+}
+export interface LabPaperTrade {
+  strategy: string; symbol: string; side: string; opened_at: string; closed_at: string | null;
+  net_pnl: number; fees: number; close_reason: string | null;
+}
+
+export interface LabCell { pf: number | null; sharpe: number | null; trades: number; return_pct: number;
+  max_drawdown: number; verdict: "PASS" | "WATCH" | "REJECT" }
+export interface LabMatrix { timeframes: string[];
+  rows: { code: string; name: string; native: string | null; cells: Record<string, LabCell> }[] }
+export interface LabTimeframe { tf: string; ready: boolean; generated_at: string | null }
+
+export interface BybitDemoPosition {
+  symbol: string; side: "Buy" | "Sell"; size: string; avg_price?: string; mark?: string;
+  unrealized_pnl?: string; stop_loss?: string | null; take_profit?: string | null; managed: boolean;
+}
+export interface BybitDemoAction { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }
+export interface BybitDemoStatus {
+  enabled: boolean; ok: boolean; error?: string | null; updated?: string; equity?: string; available?: string;
+  unrealized_pnl?: string; ratio?: string; kill_switch?: boolean; since?: string;
+  positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
 }

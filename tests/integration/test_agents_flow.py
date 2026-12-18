@@ -71,8 +71,12 @@ async def test_semi_auto_proposal_confirm_and_close(agents_svc):
     assert (await client.post(f"/api/v1/proposals/{props[0]['id']}/confirm")).status_code == 200
     managed = await wait_for(lambda: bus.get_json(S.managed_key("binance", "BTCUSDT")))
     assert managed and D(managed["entry"]) == D("100010") and managed["strategy"] == "breakout"
-    dec = (await client.get(f"/api/v1/decisions/{props[0]['decision_id']}")).json()
-    assert dec["status"] == "executed" and dec["order"]["status"] == "filled"
+
+    async def executed():  # the status is written just after the managed key
+        d = (await client.get(f"/api/v1/decisions/{props[0]['decision_id']}")).json()
+        return d if d["status"] == "executed" else None
+    dec = await wait_for(executed)
+    assert dec and dec["order"]["status"] == "filled"
 
     # while the position is open the symbol belongs to the Exit Agent: no new decision
     await svc.decide("BTCUSDT", {"test": 2})

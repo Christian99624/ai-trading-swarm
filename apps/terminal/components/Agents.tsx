@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AutoAddSwitch, LAB_COINS, LabLiveDialog, RemoveLabDialog } from "@/components/LabLive";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -216,7 +217,7 @@ export function DecisionTrace() {
   if (!id) return null;
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
-      <div className="panel w-[880px] max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+      <div className="panel w-[880px] max-w-[calc(100vw-12px)] max-h-[85vh] flex flex-col max-md:max-h-[92dvh]" onClick={(e) => e.stopPropagation()}>
         <div className="panel-title">
           Трейс решения {d && `· ${d.symbol} · ${new Date(d.ts).toLocaleString("en-GB")}`}
           <button className="ml-auto text-dim hover:text-text normal-case" onClick={() => setOpen(null)}>✕</button>
@@ -233,7 +234,7 @@ export function DecisionTrace() {
             </div>
             <div className="text-text">{d.summary}</div>
             {d.proposal && (
-              <div className="grid grid-cols-5 gap-2 tabular-nums bg-panel2 p-2 rounded">
+              <div className="grid grid-cols-5 gap-2 tabular-nums bg-panel2 p-2 rounded max-md:grid-cols-2">
                 <span>{d.proposal.side === "buy" ? "LONG" : "SHORT"} {num(d.proposal.qty, 4)}</span>
                 <span>вход {fmtPrice(d.proposal.entry)}</span>
                 <span className="text-down">SL {fmtPrice(d.proposal.stop_loss)}</span>
@@ -288,15 +289,41 @@ export function DecisionTrace() {
 
 export function StrategiesTable() {
   const [rows, setRows] = useState<StrategyInfo[]>([]);
-  const load = () => api.strategies().then(setRows).catch(() => {});
-  useEffect(() => { void load(); }, []);
+  const [edit, setEdit] = useState<StrategyInfo | null>(null);
+  const [removing, setRemoving] = useState<StrategyInfo | null>(null);
+  const [auto, setAuto] = useState<boolean | null>(null);
+  const load = () => {
+    void api.strategies().then(setRows).catch(() => {});
+    void api.labLive().then((d) => setAuto(d.auto_add)).catch(() => {});
+  };
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const lab = (r: StrategyInfo) => r.code.replace("lab:", "");
   return (
+    <div>
+    <div className="px-2 py-1 border-b border-line text-[11px] flex flex-wrap gap-x-4 gap-y-1">
+      {auto !== null && <AutoAddSwitch on={auto} onChange={load} />}
+      <span className="text-dim">Добавить стратегию: вкладка «Лаборатория», кнопка «+»</span>
+    </div>
+    {edit && <LabLiveDialog code={lab(edit)} name={edit.name} verdict={edit.verdict} reasons={[]} editing
+      timeframe={edit.timeframe ?? ""} all={LAB_COINS} initial={edit.symbols ?? []} onClose={() => setEdit(null)}
+      onSave={(s) => api.labSymbols(lab(edit), s)} onDone={load} />}
+    {removing && <RemoveLabDialog code={lab(removing)} name={removing.name} onClose={() => setRemoving(null)} onDone={load} />}
     <table className="grid-table text-[11px]">
-      <thead><tr><th>Стратегия</th><th>Статус</th><th>Сделок</th><th>Винрейт</th><th>Ожидание</th><th>PnL</th><th></th></tr></thead>
+      <thead><tr><th>Стратегия</th><th>Источник</th><th>Вердикт</th><th>TF</th><th>Монеты</th><th>Статус</th><th>Сделок</th><th>Винрейт</th><th>Ожидание</th><th>PnL</th><th></th></tr></thead>
       <tbody>
         {rows.map((r) => (
           <tr key={r.code}>
-            <td>{r.name} <span className="text-dim">{r.code}</span></td>
+            <td>{r.name} <span className="text-dim">{lab(r)}</span></td>
+            <td className={r.source === "lab" ? "text-accent" : "text-dim"}>{r.source === "lab" ? "Лаборатория" : "Агенты"}
+              {r.added_by === "agent:lab" && <span className="text-dim"> · авто</span>}</td>
+            <td className={r.verdict === "PASS" ? "text-up" : r.verdict === "REJECT" ? "text-down" : r.verdict ? "text-accent" : "text-dim"}>
+              {r.verdict ?? "—"}</td>
+            <td className="text-dim">{r.timeframe ?? "—"}</td>
+            <td className="text-dim">{r.symbols ? r.symbols.map((x) => x.replace("USDT", "")).join(" ") : "все"}</td>
             <td className={r.enabled ? "text-up" : "text-down"} title={r.disabled_reason ?? ""}>
               {r.enabled ? "включена" : `отключена${r.disabled_reason ? ` · ${r.disabled_reason}` : ""}`}
             </td>
@@ -307,11 +334,17 @@ export function StrategiesTable() {
             <td>
               <button className="btn bg-panel2 border border-line !py-0.5"
                 onClick={() => api.patchStrategy(r.code, !r.enabled).then(load)}>{r.enabled ? "Отключить" : "Включить"}</button>
+              {r.source === "lab" && (<>
+                {" "}<button className="btn bg-panel2 border border-line !py-0.5" onClick={() => setEdit(r)}>Монеты</button>
+                {" "}<button className="btn bg-panel2 border border-line !py-0.5 text-down"
+                  onClick={() => setRemoving(r)}>Убрать</button>
+              </>)}
             </td>
           </tr>
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

@@ -12,6 +12,21 @@ from swarm_core.agents.memory import recall, size_effect, snapshot
 MIN_TRADES_TO_JUDGE = 20
 MIN_TRADES_TO_WEIGHT = 10
 DISABLE_BELOW_R = -0.1
+STOP_COOLDOWN_S = 2 * 3600  # no re-entry on the same symbol and side right after a stop
+SIDE_COOLDOWN_S = 4 * 3600  # this many stops on one side, on any symbols: the market goes the other way
+SIDE_COOLDOWN_STOPS = 2
+
+
+def stop_cooldown(stops: list[dict], symbol: str, side: str) -> str | None:
+    """Why an Entry Agent setup has to wait after recent losing stops, or None."""
+    same = [s for s in stops if s["side"] == side]
+    own = [s["age_s"] for s in same if s["symbol"] == symbol and s["age_s"] < STOP_COOLDOWN_S]
+    if own:
+        return f"{symbol} {side}: стоп {min(own) / 60:.0f} мин назад, пауза {STOP_COOLDOWN_S // 3600} ч"
+    n = sum(s["age_s"] < SIDE_COOLDOWN_S for s in same)
+    if n >= SIDE_COOLDOWN_STOPS:
+        return f"{n} стопа в сторону {side} за {SIDE_COOLDOWN_S // 3600} ч: рынок идёт против, пауза"
+    return None
 
 
 class StrategyAgent(BaseAgent):
@@ -40,6 +55,10 @@ class StrategyAgent(BaseAgent):
         if n >= MIN_TRADES_TO_JUDGE and avg_r < DISABLE_BELOW_R:
             return self.opinion(Stance.BLOCK, 1, f"{entry.strategy}: ожидание {avg_r:+.2f}R за {n} сделок, "
                                 "стратегия отключается", data=data | {"size_mult": 0.0, "disable": True})
+        if not entry.strategy.startswith("lab:"):
+            wait = stop_cooldown(ctx.recent_stops, ctx.symbol, entry.stance.value)
+            if wait:
+                return self.opinion(Stance.BLOCK, 1, wait, data=data | {"size_mult": 0.0})
         if mem_block:
             return self.opinion(Stance.BLOCK, 1, f"память: {rc.cases} похожих сделок {entry.strategy} закончились "
                                 f"в среднем {rc.avg_r:+.2f}R", data=data | {"size_mult": 0.0})

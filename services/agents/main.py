@@ -14,6 +14,7 @@ Run: python -m services.agents.main
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -23,6 +24,9 @@ import httpx
 import structlog
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from swarm_core.adapters.base import MarketDataAdapter
+from swarm_core.adapters.binance.client import BinanceFutures
+from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
 from swarm_core.agents.llm import LLMClient
@@ -31,6 +35,7 @@ from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
+    Account,
     AgentMessageRow,
     AgentRow,
     AuditLogRow,
@@ -47,13 +52,22 @@ from swarm_core.db.models import (
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import Instrument, OrderBook, OrderRequest, OrderType, Side
 from swarm_core.indicators.ta import Bar
+from swarm_core.lab import live as lab_live
+from swarm_core.lab import live_set
+from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
 from swarm_core.log import setup_logging
+from swarm_core.ml import live_filter as ml_filter
 from swarm_core.news.feeds import FeedPoller
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("agents")
 GROUP = "agents"
 CONTEXT_BARS = 300
+LAB_RETRY_S = 60
+LIMIT_MAX_DISTANCE = 0.009  # lab limit orders farther from the price are not sent (risk engine: 1% of mid)
+ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
+LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
+STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
 STRATEGIES = {
     "trend_pullback": "Откат по тренду к EMA21",
     "range_reversion": "Отбой от границы диапазона",
@@ -64,6 +78,7 @@ STRATEGIES = {
     "vwap_reversion": "Возврат к дневному VWAP",
 }
 NO_LLM = {"scalper", "risk_manager"}  # by design: these never call the LLM
+LAB_ADAPTERS: dict[str, type[MarketDataAdapter]] = {"binance": BinanceFutures, "bybit": BybitLinear}
 
 
 def _f(x: Decimal | None) -> float:
@@ -78,6 +93,11 @@ class AgentsService:
         self.llm = LLMClient(self.bus.r, self.cfg.anthropic_api_key, self.cfg.llm_model,
                              self.cfg.llm_daily_budget_usd, self.cfg.llm_effort)
         self.agents = build_agents(self.llm)
+        self._lab_hist: dict[str, tuple[Any, Any, int]] = {}  # 1h: (hour, candles, days asked for)
+        self._lab_5m: dict[str, Any] = {}
+        self._lab_failed: dict[str, datetime] = {}  # last failed history request per symbol
+        self._lab_known: set[str] | None = None  # live lab set of the previous decision, to log changes
+        self._lab_adapter: MarketDataAdapter | None = None
         self.news: list[NewsItem] = []
         self.venue = self.cfg.agent_venue if self.cfg.agent_venue in self.cfg.venues else self.cfg.venues[0]
         self.lock = asyncio.Lock()  # one decision or exit action at a time keeps portfolio views consistent
@@ -94,6 +114,7 @@ class AgentsService:
                                                     role=ORCHESTRATOR["role"]).on_conflict_do_nothing())
             for code, name in STRATEGIES.items():
                 await s.execute(insert(StrategyRow).values(code=code, name=name).on_conflict_do_nothing())
+            await live_set.seed(s, self.cfg)
             await s.commit()
         r = self.bus.r
         await r.set(S.AGENTS_ENABLED, "1" if self.cfg.agents_enabled else "0", nx=True)
@@ -141,18 +162,31 @@ class AgentsService:
         for st in (await s.scalars(select(StrategyRow))).all():
             out[st.code] = {"enabled": st.is_enabled, "disabled_reason": st.disabled_reason, "trades": 0,
                             "avg_r": 0.0, "winrate": 0.0}
+        # results count from the start of the current account (challenge): older trades ran under other rules
+        acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
+        account = await s.get(Account, uuid.UUID(acc.decode())) if acc else None
+        since = account.created_at if account else datetime(2000, 1, 1, tzinfo=UTC)
         q = (select(DecisionRow.strategy_code, func.count(), func.avg(DecisionRow.r_multiple))
-             .where(DecisionRow.r_multiple.is_not(None)).group_by(DecisionRow.strategy_code))
+             .where(DecisionRow.r_multiple.is_not(None), DecisionRow.ts >= since).group_by(DecisionRow.strategy_code))
         for code, n, avg_r in (await s.execute(q)).all():
             if code in out:
                 out[code]["trades"] = n
                 out[code]["avg_r"] = float(avg_r or 0)
-        wins = (select(DecisionRow.strategy_code, func.count()).where(DecisionRow.r_multiple > 0)
+        wins = (select(DecisionRow.strategy_code, func.count())
+                .where(DecisionRow.r_multiple > 0, DecisionRow.ts >= since)
                 .group_by(DecisionRow.strategy_code))
         for code, w in (await s.execute(wins)).all():
             if code in out and out[code]["trades"]:
                 out[code]["winrate"] = w / out[code]["trades"]
         return out
+
+    async def recent_stops(self, s, now: datetime) -> list[dict[str, Any]]:
+        rows = (await s.scalars(select(PositionRow).where(
+            PositionRow.venue == self.venue, PositionRow.closed_at >= now - timedelta(hours=STOPS_WINDOW_H),
+            PositionRow.close_reason.like("stop_loss%"), PositionRow.realized_pnl < PositionRow.fees)
+            .order_by(desc(PositionRow.closed_at)))).all()
+        return [{"symbol": p.symbol, "side": "long" if p.side == "buy" else "short",
+                 "age_s": (now - p.closed_at).total_seconds()} for p in rows]
 
     async def context(self, symbol: str, now: datetime) -> AgentContext | None:
         raw = await self.bus.get_json(f"md:instrument:{self.venue}:{symbol}")
@@ -180,6 +214,7 @@ class AgentsService:
                 if psym != symbol and psym not in peers:
                     peers[psym] = [b.close for b in await self.bars(s, psym, "1h", 101)]
             stats = await self.strategy_stats(s)
+            stops = await self.recent_stops(s, now)
         book_raw = await self.bus.get_json(S.book_key(self.venue, symbol))
         book = OrderBook.model_validate(book_raw) if book_raw else None
         return AgentContext(
@@ -191,7 +226,9 @@ class AgentsService:
             liquidations={side: Decimal(v or 0) for side, v in liq_rows},
             equity=Decimal(pf["equity"]) if pf else Decimal(0), positions=positions, peer_closes=peers,
             news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
-            strategy_stats=stats, memory=memory,
+            strategy_stats=stats, memory=memory, recent_stops=stops,
+            setup_risk_mult=self.cfg.setup_risk_mult, setup_risk=self.cfg.setup_risk,
+            htf=await self.htf_trend(symbol, now),
         )
 
     async def derivatives(self, symbol: str) -> dict[str, Any] | None:
@@ -224,6 +261,184 @@ class AgentsService:
                 out.append((f, float(r)))
         return out
 
+    # ---- strategy lab -----------------------------------------------------------------
+
+    async def lab_history(self, symbol: str, now: datetime, days: int = 0) -> Any:
+        """1h candles from the venue's REST API (the database keeps only a short backfill), cached per hour."""
+        import pandas as pd
+
+        hour = pd.Timestamp(now).floor("h")
+        cached = self._lab_hist.get(symbol)
+        if cached is not None and cached[0] == hour and cached[2] >= days:
+            return cached[1]
+        days = max(days, self.cfg.lab_history_days, cached[2] if cached else 0)
+        failed = self._lab_failed.get(symbol)
+        if failed is not None and now - failed < timedelta(seconds=LAB_RETRY_S):
+            return cached[1] if cached else None  # no timeout for every question of one decision
+        start = pd.Timestamp(now - timedelta(days=days))
+        try:
+            df = None
+            if cached is not None and cached[2] >= days and len(cached[1]) > 3:
+                # only the new hours: every coin asking for its whole history at once hits the venue's rate limit
+                old = cached[1].iloc[:-2]
+                new = await self.lab_fetch(symbol, "1h", cached[1].index[-2].to_pydatetime())
+                if len(new) and new.index[0] <= old.index[-1] + pd.Timedelta(hours=1):
+                    df = pd.concat([old, new[new.index > old.index[-1]]])
+                # otherwise the new bars do not join the old ones: load everything again
+            if df is None:
+                df = await self.lab_fetch(symbol, "1h", start.to_pydatetime())
+            df = df[df.index >= start]
+        except Exception as e:  # venue hiccup: no lab signal this cycle
+            self._lab_failed[symbol] = now
+            log.warning("lab_history_failed", symbol=symbol, error=str(e))
+            return cached[1] if cached else None
+        if len(df) and df.index[-1] + pd.Timedelta(hours=1) >= hour:  # the just-closed hour is in
+            self._lab_hist[symbol] = (hour, df, days)
+        return df
+
+    async def lab_fetch(self, symbol: str, tf: str, start: datetime) -> Any:
+        if self._lab_adapter is None:
+            self._lab_adapter = LAB_ADAPTERS[self.venue]()
+        rows = await self._lab_adapter.candles(symbol, tf, start)
+        return lab_live.bars_to_frame([Bar(ts=int(c.ts.timestamp()), open=float(c.open), high=float(c.high),
+                                           low=float(c.low), close=float(c.close), volume=float(c.volume),
+                                           buy_volume=float(c.buy_volume) if c.buy_volume is not None else None)
+                                       for c in rows])
+
+    async def lab_history_5m(self, symbol: str, now: datetime, bars: list[Bar]) -> Any:
+        """5m candles: REST history once, then the database bars of every decision on top. The bar that has just
+        closed is in the database first. Any hole in the series means a new REST request."""
+        import pandas as pd
+
+        key = f"{symbol}:5m"
+        step = pd.Timedelta(minutes=5)
+        fresh = lab_live.bars_to_frame(bars)
+        old = self._lab_5m.get(symbol)
+        start = pd.Timestamp(now) - pd.Timedelta(days=LAB_5M_DAYS)
+
+        def join(a: Any, b: Any) -> Any:
+            df = pd.concat([a, b]) if len(b) else a
+            df = df[~df.index.duplicated(keep="last")].sort_index()
+            return df[df.index >= start]
+
+        def whole(df: Any) -> bool:
+            return len(df) > 1 and bool((df.index[1:] - df.index[:-1] == step).all()) and (
+                pd.Timestamp(now) - df.index[-1] < 3 * step)
+
+        df = join(old, fresh) if old is not None else None
+        if df is None or not whole(df):
+            failed = self._lab_failed.get(key)
+            if failed is not None and now - failed < timedelta(seconds=LAB_RETRY_S):
+                return None
+            try:
+                df = join(await self.lab_fetch(symbol, "5m", now - timedelta(days=LAB_5M_DAYS)), fresh)
+            except Exception as e:  # venue hiccup: no signal this cycle
+                self._lab_failed[key] = now
+                log.warning("lab_history_failed", symbol=symbol, timeframe="5m", error=str(e))
+                return None
+            if not whole(df):
+                self._lab_failed[key] = now
+                return None
+        self._lab_5m[symbol] = df
+        return df
+
+    async def lab_base(self, code: str, tf: str, symbol: str, now: datetime, bars: list[Bar]) -> tuple[Any, str]:
+        base_tf = live_set.base_tf(tf)
+        if base_tf == "5m":
+            return await self.lab_history_5m(symbol, now, bars), base_tf
+        days = live_set.history_days(LAB_REGISTRY[code], tf, self.cfg.lab_history_days)
+        return await self.lab_history(symbol, now, days), base_tf
+
+    @staticmethod
+    def lab_strategy(code: str, tf: str) -> Any:
+        strat = LAB_REGISTRY[code]()
+        strat.timeframe = tf  # the timeframe it passed the lab on, the same switch the backtest uses
+        return strat
+
+    async def lab_set(self) -> dict[str, dict[str, Any]]:
+        """Live lab strategies as the dashboard left them, read for every decision."""
+        async with self.Session() as s:
+            live = {c: e for c, e in (await live_set.entries(s, self.cfg)).items() if e["enabled"]}
+        if self._lab_known is None or self._lab_known != set(live):
+            known = self._lab_known or set()
+            log.info("lab_set", strategies=sorted(live), added=sorted(set(live) - known),
+                     removed=sorted(known - set(live)))
+            self._lab_known = set(live)
+        return live
+
+    async def htf_trend(self, symbol: str, now: datetime) -> dict[str, float] | None:
+        """Daily and 4h trend on closed bars; None (no trend trades) when history is short or stale."""
+        import pandas as pd
+
+        base = await self.lab_history(symbol, now)
+        if base is None or base.empty or pd.Timestamp(now) - base.index[-1] > pd.Timedelta(hours=3):
+            return None
+        return lab_live.htf_trend(base, pd.Timestamp(now))
+
+    async def lab_signals(self, symbol: str, now: datetime, equity: float, risk: float,
+                          price: float | None = None, bars: list[Bar] | None = None) -> list[dict[str, Any]]:
+        """Signals of the enabled lab strategies whose bar has just closed; each strategy bar fires once."""
+        entries = {c: e for c, e in (await self.lab_set()).items() if symbol in e["symbols"]}
+        live = {c: e["timeframe"] for c, e in entries.items()}
+        import pandas as pd
+
+        out = []
+        for code, tf in live.items():
+            base, base_tf = await self.lab_base(code, tf, symbol, now, bars or [])
+            if base is None or base.empty:
+                continue
+            try:
+                sig = lab_live.evaluate(self.lab_strategy(code, tf), base, base_tf, pd.Timestamp(now), equity, risk)
+            except Exception as e:  # one broken strategy must not stop the decisions of the others
+                log.error("lab_strategy_failed", strategy=code, symbol=symbol, error=str(e))
+                continue
+            if sig.signal.value == "HOLD" or sig.bar_time is None:
+                continue
+            limit = sig.order_kind == "limit"
+            if not limit and price is not None and lab_live.drifted(sig, price):
+                continue  # not marked as fired: it counts again if the price comes back while the bar is the last one
+            if limit and price is not None and abs(float(sig.entry) - price) / price > LIMIT_MAX_DISTANCE:
+                continue  # cannot fill within one 5m bar, and the Risk Engine refuses limits over 1% from the market
+            fired = f"lab:fired:{code}:{self.venue}:{symbol}"
+            if await self.bus.r.get(fired) == sig.bar_time.encode():
+                continue
+            d = sig.as_dict() | {"risk_mult": float(entries[code].get("risk_mult") or 1.0)}
+            if ml_filter.applies(code):
+                h1 = await self.lab_history(symbol, now, ml_filter.HISTORY_DAYS)
+                res = ml_filter.score(h1, pd.Timestamp(now), code, 1 if sig.signal.value == "LONG" else -1,
+                                      float(sig.entry), float(sig.stop_loss))
+                await self.ml_log(code, symbol, sig, res)
+                if not res.take:
+                    await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
+                    continue
+                d["ml_filter"] = res.as_dict()
+                d["reason"] = f"{sig.reason}; {res.reason}"
+            await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
+            out.append(d)
+        return out
+
+    async def ml_log(self, code: str, symbol: str, sig: Any, res: Any) -> None:
+        """Every scored signal, taken or skipped: the record to compare the filter with what the market did."""
+        rec = {"ts": datetime.now(UTC).isoformat(), "strategy": code, "venue": self.venue, "symbol": symbol,
+               "side": sig.signal.value, "kind": sig.order_kind, "entry": sig.entry, "stop_loss": sig.stop_loss,
+               "take_profit": sig.take_profit, "bar_time": sig.bar_time} | res.as_dict()
+        log.info("ml_filter", **rec)
+        await self.bus.r.lpush(ML_FILTER_LOG, json.dumps(rec))
+        await self.bus.r.ltrim(ML_FILTER_LOG, 0, 4999)
+
+    async def lab_exit(self, m: dict[str, Any], now: datetime, bars: list[Bar] | None = None) -> dict[str, Any]:
+        import pandas as pd
+
+        code = m["strategy"].split(":", 1)[1]
+        if code not in LAB_REGISTRY:
+            return {"action": "hold", "reason": "стратегия не найдена"}
+        tf = m.get("lab_timeframe") or LAB_REGISTRY[code].timeframe
+        base, base_tf = await self.lab_base(code, tf, m["symbol"], now, bars or [])
+        if base is None or base.empty:
+            return {"action": "hold", "reason": "нет истории"}
+        return lab_live.manage(self.lab_strategy(code, tf), base, base_tf, pd.Timestamp(now),
+                               1 if m["side"] == "buy" else -1, float(m["entry"]), pd.Timestamp(m["opened_at"]))
+
     # ---- decisions --------------------------------------------------------------------
 
     async def decide(self, symbol: str, trigger: dict[str, Any]) -> None:
@@ -239,8 +454,11 @@ class AgentsService:
                 return
             if await self.bus.r.exists(S.managed_key(self.venue, symbol)):
                 return  # the Exit Agent owns this symbol until its position closes
+            ctx.lab = {"signals": await self.lab_signals(symbol, now, float(ctx.equity), float(ctx.risk_per_trade),
+                                                         ctx.last_close(), ctx.bars.get("5m"))}
             ops = await run_pipeline(await self.enabled_agents(), ctx)
-            d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold)
+            d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold,
+                          lab_standalone=self.cfg.lab_mode == "standalone")
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:
@@ -269,6 +487,11 @@ class AgentsService:
                     s.add(AuditLogRow(actor="agent:strategy", action="strategy_disable",
                                       target=strat.data["strategy"], before={}, after={"reason": strat.rationale}))
                 await s.commit()
+            lab_sig = next((((o.data or {}).get("lab") or {}) for o in ops if o.agent == "entry"), {})
+            if proposal is not None and lab_sig.get("order_kind") == "limit" and lab_sig.get("valid_until"):
+                await self.bus.set_json(f"agents:limit:{proposal.client_order_id}",
+                                        {"price": str(proposal.entry), "valid_until": lab_sig["valid_until"]},
+                                        ex=3600)
             await self.bus.publish(S.AGENT_ACTIONS, self._decision_event(row, ops, d.votes, proposal),
                                    kind="decision", maxlen=20_000)
             log.info("decision", symbol=symbol, status=d.status, summary=d.summary)
@@ -326,8 +549,18 @@ class AgentsService:
             if acc is None:
                 log.error("no_account")
                 return
+            lim = await self.bus.get_json(f"agents:limit:{p.client_order_id}")
+            if lim is not None and datetime.fromisoformat(lim["valid_until"]) <= datetime.now(UTC):
+                lim, p.status = None, "expired"  # the bar the limit order was meant for is over
+                await s.execute(update(DecisionRow).where(DecisionRow.id == p.decision_id).values(status="expired"))
+                await s.commit()
+                await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
+                return
             order = OrderRequest(client_order_id=p.client_order_id, account_id=uuid.UUID(acc.decode()),
-                                 venue=p.venue, symbol=p.symbol, side=Side(p.side), type=OrderType.MARKET,
+                                 venue=p.venue, symbol=p.symbol, side=Side(p.side),
+                                 type=OrderType.LIMIT if lim else OrderType.MARKET,
+                                 price=Decimal(lim["price"]) if lim else None,
+                                 expires_at=datetime.fromisoformat(lim["valid_until"]) if lim else None,
                                  qty=p.qty, stop_loss=p.stop_loss, take_profit=p.take_profit,
                                  source="agent:orchestrator", decision_id=p.decision_id)
             p.status = "submitted"
@@ -337,10 +570,13 @@ class AgentsService:
             s.add(AgentMessageRow(decision_id=p.decision_id, from_agent="orchestrator", to_agent="risk_engine",
                                   kind="order_request", content=order.model_dump(mode="json")))
             await s.commit()
+            live = await live_set.entries(s, self.cfg) if (p.strategy_code or "").startswith("lab:") else {}
+            lab_tf = live.get((p.strategy_code or "").removeprefix("lab:"), {}).get("timeframe")
             # remember what we sent; the position becomes "managed" once the fill event arrives
             await self.bus.set_json(f"agents:pending:{p.client_order_id}", {
                 "decision_id": str(p.decision_id), "venue": p.venue, "symbol": p.symbol, "side": p.side,
                 "initial_stop": str(p.stop_loss), "take_profit": str(p.take_profit), "strategy": p.strategy_code,
+                "lab_timeframe": lab_tf,
             }, ex=3600)
             await self.bus.publish(S.ORDER_REQUESTS, order, kind="order")
             await self.bus.publish(S.AGENT_ACTIONS, self._proposal_dict(p), kind="proposal")
@@ -375,6 +611,9 @@ class AgentsService:
                                                      "ts": datetime.now(UTC).isoformat()}, kind="entry")
         elif status == "rejected":
             await self._set_decision(meta["decision_id"], "rejected", f"Risk Engine: {ev.get('reason')}")
+            await self.bus.r.delete(f"agents:pending:{coid}")
+        elif status == "canceled":  # a limit order whose bar ended without a fill
+            await self._set_decision(meta["decision_id"], "expired", "лимитный ордер не исполнился")
             await self.bus.r.delete(f"agents:pending:{coid}")
 
     async def _set_decision(self, decision_id: str, status: str, note: str | None = None) -> None:
@@ -418,6 +657,8 @@ class AgentsService:
             if prow is None:
                 return
             ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None}
+            if str(m.get("strategy", "")).startswith("lab:"):
+                ctx.lab = {"exit": await self.lab_exit(m, now, ctx.bars.get("5m"))}
             o = await self.agents["exit"].run(ctx)
             action = o.data.get("action")
             if action == "move_stop":

@@ -5,6 +5,10 @@ description = "Multi-agent autonomous trading platform (paper trading by default
 requires-python = ">=3.12"
 dependencies = ["swarm-core"]
 
+[project.optional-dependencies]
+ml = ["swarm-core[ml]"]  # ml-trainer image only (infra/Dockerfile.ml)
+rl = ["swarm-core[rl]"]
+
 [tool.uv.workspace]
 members = ["packages/core"]
 

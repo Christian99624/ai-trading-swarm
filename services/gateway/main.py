@@ -38,7 +38,7 @@ from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
-from services.gateway import agents_api, analytics_api
+from services.gateway import agents_api, analytics_api, lab_api
 from services.gateway.deps import Session, _d, api, bus, cfg, default_account
 
 log = structlog.get_logger("gateway")
@@ -55,6 +55,7 @@ app = FastAPI(title="AI Trading Swarm Gateway", version="0.2.0", lifespan=lifesp
 app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods=["*"], allow_headers=["*"])
 app.include_router(agents_api.router)
 app.include_router(analytics_api.router)
+app.include_router(lab_api.router)
 
 
 # ---- system --------------------------------------------------------------------------
@@ -66,9 +67,16 @@ async def health() -> dict[str, Any]:
     return {"ok": True, "ts": datetime.now(UTC).isoformat()}
 
 
+@app.get(f"{api}/bybit-demo")
+async def bybit_demo_status() -> dict[str, Any]:
+    """State of the Bybit demo follower (services/bybit_demo): balance, positions, recent actions."""
+    st = await bus.get_json("bybitdemo:status")
+    return st or {"enabled": False, "ok": False, "error": "bybit-demo service is not running"}
+
+
 @app.get(f"{api}/system/mode")
 async def mode() -> dict[str, Any]:
-    return {"mode": "paper", "live_trading_enabled": cfg.live_trading_enabled}
+    return {"mode": cfg.execution_mode, "live_trading_enabled": cfg.live_trading_enabled}
 
 
 @app.get(f"{api}/venues")
