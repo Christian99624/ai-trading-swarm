@@ -124,3 +124,18 @@ def test_meta_walk_forward_scores_only_with_past_outcomes(monkeypatch):
     assert samples[seen[0]].known_at <= samples[first].trade.signal_time - M.EMBARGO
     assert np.isnan(res.proba[: first]).all()
     assert (res.base[~np.isnan(res.base)] > 0).all()
+
+
+def test_metric_features_use_only_published_rows():
+    rng = np.random.default_rng(5)
+    idx = pd.date_range("2025-01-01", periods=288 * 12, freq="5min", tz="UTC")
+    m = pd.DataFrame({"oi": 1000 * np.exp(np.cumsum(rng.normal(0, 0.002, len(idx)))), "oi_value": 1.0,
+                      "ls_top": rng.uniform(0.8, 1.2, len(idx)), "ls_all": rng.uniform(0.8, 1.2, len(idx)),
+                      "taker_ratio": rng.uniform(0.8, 1.2, len(idx))}, index=idx)
+    close_t = pd.date_range("2025-01-05", periods=48, freq="1h", tz="UTC")
+    full = F.metric_features(m, close_t, close_t)
+    for k in (5, 20, 40):
+        cut = m[m.index + F.METRIC_LAG <= close_t[k]]
+        part = F.metric_features(cut, close_t[: k + 1], close_t[: k + 1])
+        assert np.allclose(full.iloc[k].to_numpy(float), part.iloc[k].to_numpy(float), equal_nan=True)
+    assert full["oi_chg1h"].notna().all()

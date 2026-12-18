@@ -13,6 +13,10 @@ f = sub.add_parser("download-funding")
 f.add_argument("--symbols", nargs="*", default=SYMBOLS)
 f.add_argument("--start", default="2021-01")
 f.add_argument("--end", default="2026-11")
+mt = sub.add_parser("download-metrics", help="daily Binance metrics archives (5m open interest, L/S ratios)")
+mt.add_argument("--symbols", nargs="*", default=SYMBOLS)
+mt.add_argument("--start", default="2021-12-01")
+mt.add_argument("--end", default="2026-11-30")
 b = sub.add_parser("build")
 b.add_argument("--symbols", nargs="*", default=SYMBOLS)
 b.add_argument("--tf", default="1h")
@@ -31,6 +35,8 @@ a = p.parse_args()
 if a.cmd == "download-funding":
     files = dataset.download_funding(a.symbols, a.start, a.end)
     print(f"{len(files)} monthly funding archives")
+elif a.cmd == "download-metrics":
+    print(f"{dataset.download_metrics(a.symbols, a.start, a.end)} daily metrics archives")
 elif a.cmd == "meta":
     from swarm_core.ml import meta
 

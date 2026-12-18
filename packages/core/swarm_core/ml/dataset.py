@@ -53,6 +53,64 @@ def download_funding(symbols: Iterable[str], start: str, end: str, root: Path | 
     return got
 
 
+def download_metrics(symbols: Iterable[str], start: str, end: str, root: Path | None = None,
+                     workers: int = 16) -> int:
+    """Daily Binance USD-M `metrics` archives (5m open interest, long/short ratios, taker buy/sell ratio).
+    Published from December 2021. Returns the number of files present."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+
+    out = (root or D.default_dir()) / "raw-metrics"
+    out.mkdir(parents=True, exist_ok=True)
+    days = pd.date_range(start, end, freq="D")
+    jobs = [(sym, d.strftime("%Y-%m-%d")) for sym in symbols for d in days]
+
+    def get(job: tuple[str, str]) -> bool:
+        sym, day = job
+        path = out / f"{sym}-metrics-{day}.zip"
+        if path.exists():
+            return True
+        with httpx.Client(timeout=60, follow_redirects=True) as http:
+            for base in D.MIRRORS:
+                try:
+                    r = http.get(f"{base}/data/futures/um/daily/metrics/{sym}/{path.name}")
+                except httpx.HTTPError:
+                    continue
+                if r.status_code == 200:
+                    path.write_bytes(r.content)
+                    return True
+        return False
+
+    with ThreadPoolExecutor(workers) as ex:
+        return sum(ex.map(get, jobs))
+
+
+def load_metrics(symbol: str, root: Path | None = None) -> pd.DataFrame | None:
+    """5m metrics indexed by their timestamp (UTC): oi, oi_value, ls_top (top-trader position ratio), ls_all
+    (account ratio), taker_ratio (taker buy/sell volume)."""
+    import zipfile
+
+    files = sorted(((root or D.default_dir()) / "raw-metrics").glob(f"{symbol}-metrics-*.zip"))
+    if not files:
+        return None
+    parts = []
+    for f in files:
+        with zipfile.ZipFile(f) as z:
+            with z.open(z.namelist()[0]) as fh:
+                parts.append(pd.read_csv(fh))
+    df = pd.concat(parts, ignore_index=True)
+    df.index = pd.to_datetime(df["create_time"], utc=True)
+    out = pd.DataFrame({
+        "oi": pd.to_numeric(df["sum_open_interest"], errors="coerce"),
+        "oi_value": pd.to_numeric(df["sum_open_interest_value"], errors="coerce"),
+        "ls_top": pd.to_numeric(df["sum_toptrader_long_short_ratio"], errors="coerce"),
+        "ls_all": pd.to_numeric(df["count_long_short_ratio"], errors="coerce"),
+        "taker_ratio": pd.to_numeric(df["sum_taker_long_short_vol_ratio"], errors="coerce"),
+    }, index=df.index)
+    return out[~out.index.duplicated()].sort_index()
+
+
 def load_funding(symbol: str, root: Path | None = None) -> pd.Series | None:
     files = sorted(((root or D.default_dir()) / "raw-funding").glob(f"{symbol}-fundingRate-*.zip"))
     if not files:

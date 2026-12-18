@@ -53,7 +53,8 @@ def block(df: pd.DataFrame) -> pd.DataFrame:
     return out.replace([np.inf, -np.inf], np.nan)
 
 
-def build(base: pd.DataFrame, base_tf: str = "5m", tf: str = "1h", funding: pd.Series | None = None) -> pd.DataFrame:
+def build(base: pd.DataFrame, base_tf: str = "5m", tf: str = "1h", funding: pd.Series | None = None,
+          metrics: pd.DataFrame | None = None) -> pd.DataFrame:
     """Feature matrix on `tf` bars from `base` candles. `funding`: settled rates indexed by settlement time."""
     rows = base if tf == base_tf else resample(base, tf)
     rows = rows[rows.index + pd.Timedelta(seconds=TF_SECONDS[tf]) <= base.index[-1] + pd.Timedelta(
@@ -84,4 +85,30 @@ def build(base: pd.DataFrame, base_tf: str = "5m", tf: str = "1h", funding: pd.S
     else:
         feats["funding"] = np.nan
         feats["funding_mean3"] = np.nan
+    if metrics is not None and len(metrics):
+        feats = feats.join(metric_features(metrics, close_t, feats.index))
     return feats
+
+
+METRIC_LAG = pd.Timedelta(minutes=5)  # a 5m metrics row is used only one bar after its timestamp
+
+
+def metric_features(m: pd.DataFrame, close_t: pd.DatetimeIndex, index: pd.Index) -> pd.DataFrame:
+    """Open interest and positioning (Binance metrics, 5m): OI change over 1h / 24h and its z-score against the
+    last week, top-trader and all-account long/short ratios, taker buy/sell ratio over the last hour."""
+    m = m.sort_index()
+    loi = np.log(m["oi"].where(m["oi"] > 0))
+    d = pd.DataFrame({
+        "oi_chg1h": loi.diff(12), "oi_chg24h": loi.diff(288),
+        "ls_top": np.log(m["ls_top"]), "ls_all": np.log(m["ls_all"]),
+        "ls_top_chg24h": np.log(m["ls_top"]).diff(288),
+        "taker_ratio1h": np.log(m["taker_ratio"]).rolling(12, min_periods=6).mean(),
+    }, index=m.index)
+    d["oi_z"] = (d["oi_chg1h"] - d["oi_chg1h"].rolling(2016, min_periods=500).mean()) / d["oi_chg1h"].rolling(
+        2016, min_periods=500).std()
+    d = d.replace([np.inf, -np.inf], np.nan)
+    d["t"] = d.index + METRIC_LAG
+    left = pd.DataFrame({"t": close_t})
+    j = pd.merge_asof(left, d.reset_index(drop=True), on="t", direction="backward",
+                      tolerance=pd.Timedelta(hours=2))
+    return j.drop(columns="t").set_index(index)
