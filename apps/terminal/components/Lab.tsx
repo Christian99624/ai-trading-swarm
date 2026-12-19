@@ -8,6 +8,7 @@ import { AutoAddSwitch, LabLiveDialog, RemoveLabDialog } from "@/components/LabL
 import { LabRunBar } from "@/components/LabRunBar";
 import { pnlClass, signed } from "@/lib/format";
 import type { LabPaperTrade, LabResults, LabStats, LabStrategy } from "@/lib/types";
+import { C } from "@/lib/theme";
 
 const VERDICTS = [["all", "все"], ["PASS", "PASS"], ["WATCH", "WATCH"], ["REJECT", "REJECT"]] as const;
 const SOURCES = [["all", "все"], ["freqtrade", "freqtrade"], ["jesse", "jesse"], ["spagnola", "intraday"],
@@ -29,7 +30,8 @@ const EXIT_NAMES: Record<string, string> = {
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 const ratio = (v: number | null | undefined) => (v == null ? "—" : !Number.isFinite(v) ? "∞" : v.toFixed(2));
-const verdictCls = (v: string) => (v === "PASS" ? "text-up" : v === "WATCH" ? "text-accent" : "text-down");
+/** Verdict as a pill: green PASS, white WATCH, red REJECT. */
+export const verdictPill = (v: string) => `pill ${v === "PASS" ? "pill-ok" : v === "WATCH" ? "pill-wait" : "pill-no"}`;
 
 const day = (d: string) => d.slice(0, 10);
 const srcName = (src: string) => {
@@ -56,6 +58,8 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
   const [sel, setSel] = useState<string | null>(null);
   const [adding, setAdding] = useState<LabStrategy | null>(null);
   const [removing, setRemoving] = useState<LabStrategy | null>(null);
+  const [query, setQuery] = useState("");
+  const [wide, setWide] = useState(false);
   const reload = () => api.labResults(tf).then((d) => { setDoc(d); setErr(null); }).catch((e) => setErr((e as Error).message));
 
   useEffect(() => {
@@ -67,56 +71,70 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
   const rows = useMemo(() => {
     if (!doc) return [];
     return doc.strategies
-      .filter((s) => (verdict === "all" || s.verdict === verdict) && (source === "all" || sourceOf(s) === source))
+      .filter((s) => (verdict === "all" || (verdict === "live" ? !!doc.live.entries[s.code] : s.verdict === verdict))
+        && (source === "all" || sourceOf(s) === source)
+        && (!query.trim() || `${s.code} ${s.name}`.toLowerCase().includes(query.trim().toLowerCase())))
       .sort((a, b) => SORTS[sort](b) - SORTS[sort](a));
-  }, [doc, verdict, source, sort]);
+  }, [doc, verdict, source, sort, query]);
 
-  if (err) return <div className="p-3 space-y-2 text-[11px]"><LabRunBar onDone={reload} /><div className="text-down">{err}</div></div>;
+  if (err) return <div className="space-y-3"><LabRunBar onDone={reload} /><div className="text-down">{err}</div></div>;
   if (!doc) return <div className="p-3 text-dim">загрузка…</div>;
   const chosen = doc.strategies.find((s) => s.code === sel) ?? null;
   const counts = { PASS: 0, WATCH: 0, REJECT: 0 } as Record<string, number>;
   doc.strategies.forEach((s) => { counts[s.verdict] += 1; });
 
-  return (
-    <div className="p-2 space-y-3 text-[11px]">
-      <LabRunBar onDone={() => { void reload(); onFresh?.(); }} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Seg items={VERDICTS} value={verdict} onChange={setVerdict} />
-        <Seg items={SOURCES} value={source} onChange={setSource} />
-        <span className="text-dim">
-          {doc.symbols.join(", ")} · {doc.venue} · IS {day(doc.start)}…{day(doc.oos_start)} · OOS {day(doc.oos_start)}…{day(doc.end)} ·
-          комиссия {pct(doc.costs.taker, 2)} + проскальзывание {pct(doc.costs.slippage, 2)} · риск {pct(doc.risk_per_trade, 0)}
-        </span>
-        <span className="ml-auto">
-          <span className="text-up">PASS {counts.PASS}</span> · <span className="text-accent">WATCH {counts.WATCH}</span> ·{" "}
-          <span className="text-down">REJECT {counts.REJECT}</span>
-        </span>
-      </div>
-      <div className="text-dim">
-        Отбор только по out-of-sample (2024+): ≥ {doc.acceptance.min_trades} сделок, PF ≥ {doc.acceptance.min_profit_factor},
-        Sharpe ≥ {doc.acceptance.min_sharpe}, просадка ≤ {pct(doc.acceptance.max_drawdown, 0)}. PASS дополнительно требует
-        прибыль in-sample и просадку ≤ 10% (лимит риска)
-        {doc.validation && <>, а также проверку на переобучение: walk-forward в плюсе ≥ {pct(doc.validation.thresholds.min_wf_positive, 0)} окон,
-          Deflated Sharpe ≥ {doc.validation.thresholds.min_dsr} с учётом {doc.validation.n_trials} проверенных вариантов,
-          PBO ≤ {pct(doc.validation.thresholds.max_pbo, 0)}, прибыль при издержках ×{doc.validation.thresholds.cost_stress}
-          {doc.validation.lab_pbo && <> (PBO всей лаборатории: {pct(doc.validation.lab_pbo.pbo, 0)})</>}</>}
-        . Сейчас в торговле:{" "}
-        <span className="text-text">{doc.live.strategies.map((c) => {
-          const syms = doc.live.per_strategy?.[c];
-          return syms ? `${c} (${syms.map((x) => x.replace("USDT", "")).join(" ")})` : c;
-        }).join(", ") || "—"}</span>, режим {doc.live.mode}.
-      </div>
-      <AutoAddSwitch on={doc.live.auto_add} onChange={reload} />
+  const liveCount = Object.keys(doc.live.entries).length;
+  const verdicts: [string, string][] = [["all", `Все ${doc.strategies.length}`], ["PASS", `PASS ${counts.PASS}`],
+    ["WATCH", `WATCH ${counts.WATCH}`], ["REJECT", `REJECT ${counts.REJECT}`], ["live", `В торговле ${liveCount}`]];
 
+  return (
+    <div className="space-y-4 text-[12px]">
+      <div className="panel px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className="min-w-0">
+          <div className="font-bold text-[13px]">{doc.symbols.length} монет · {doc.venue}{tf ? ` · тест ${tf}` : ""}</div>
+          <div className="text-dim font-semibold text-[11.5px]">обучение {day(doc.start).slice(0, 4)}–{day(doc.oos_start).slice(0, 4)} · проверка {day(doc.oos_start).slice(0, 4)}–{day(doc.end).slice(0, 4)} · с издержками</div>
+        </div>
+        <Count label="PASS" value={counts.PASS} cls="text-up" />
+        <Count label="WATCH" value={counts.WATCH} cls="text-warn" />
+        <Count label="REJECT" value={counts.REJECT} cls="text-down" />
+        <Count label="В торговле" value={liveCount} cls="text-accent" />
+        <div className="ml-auto"><AutoAddSwitch on={doc.live.auto_add} onChange={reload} /></div>
+      </div>
+      <LabRunBar onDone={() => { void reload(); onFresh?.(); }} />
+
+      <div className="panel overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+          <Seg items={verdicts} value={verdict} onChange={setVerdict} />
+          <Seg items={SOURCES} value={source} onChange={setSource} />
+          <input className="input !w-52 ml-auto max-md:ml-0 max-md:!w-full" placeholder="Поиск стратегии" value={query}
+            onChange={(e) => setQuery(e.target.value)} />
+          <button className="btn border border-[#e3e7ef] bg-panel text-[12px]" onClick={() => setWide((w) => !w)}>
+            {wide ? "Меньше колонок" : "Все колонки"}</button>
+        </div>
+        <details className="px-4 pb-2.5 text-[11.5px] text-[#6b7488]">
+          <summary className="cursor-pointer font-semibold text-accent">Как отбираем стратегии</summary>
+          <div className="mt-1.5 leading-relaxed">
+            {doc.symbols.join(", ")} · комиссия {pct(doc.costs.taker, 2)} + проскальзывание {pct(doc.costs.slippage, 2)} · риск {pct(doc.risk_per_trade, 0)}.{" "}
+            Отбор только по проверочному периоду ({day(doc.oos_start).slice(0, 4)}+): ≥ {doc.acceptance.min_trades} сделок, PF ≥ {doc.acceptance.min_profit_factor},
+            Sharpe ≥ {doc.acceptance.min_sharpe}, просадка ≤ {pct(doc.acceptance.max_drawdown, 0)}. PASS дополнительно требует
+            прибыль на обучении и просадку ≤ 10% (лимит риска)
+            {doc.validation && <>, а также проверку на переобучение: walk-forward в плюсе ≥ {pct(doc.validation.thresholds.min_wf_positive, 0)} окон,
+              Deflated Sharpe ≥ {doc.validation.thresholds.min_dsr} с учётом {doc.validation.n_trials} проверенных вариантов,
+              PBO ≤ {pct(doc.validation.thresholds.max_pbo, 0)}, прибыль при издержках ×{doc.validation.thresholds.cost_stress}
+              {doc.validation.lab_pbo && <> (PBO всей лаборатории: {pct(doc.validation.lab_pbo.pbo, 0)})</>}</>}
+            . Режим торговли: {doc.live.mode}.
+          </div>
+        </details>
+        <div className="overflow-x-auto">
       <table className="grid-table">
         <thead><tr>
-          <th>Торговля</th><th>Стратегия</th><th>Источник</th><th>TF</th>
+          <th>Торговля</th><th>Стратегия</th>{wide && <th>Источник</th>}<th>TF</th>
           <Th k="verdict" sort={sort} setSort={setSort}>Вердикт</Th>
-          <Th k="is_pf" sort={sort} setSort={setSort}>IS PF</Th><th>IS доход</th>
-          <Th k="trades" sort={sort} setSort={setSort}>OOS сделок</Th><th>Винрейт</th>
+          {wide && <><Th k="is_pf" sort={sort} setSort={setSort}>IS PF</Th><th>IS доход</th></>}
+          <Th k="trades" sort={sort} setSort={setSort}>Сделок</Th>{wide && <th>Винрейт</th>}
           <Th k="oos_pf" sort={sort} setSort={setSort}>PF</Th><Th k="oos_ret" sort={sort} setSort={setSort}>Доход</Th>
           <Th k="oos_dd" sort={sort} setSort={setSort}>Макс. DD</Th><Th k="oos_sharpe" sort={sort} setSort={setSort}>Sharpe</Th>
-          <th title="средний выигрыш / средний проигрыш">R:R</th><th title="PF без комиссий и проскальзывания">PF до издержек</th>
+          {wide && <><th title="средний выигрыш / средний проигрыш">R:R</th><th title="PF без комиссий и проскальзывания">PF до издержек</th></>}
           <th title="доля 3-месячных окон walk-forward в плюсе">WF+</th>
           <th title="Deflated Sharpe: вероятность, что Sharpe не случайность среди всех проверенных вариантов">DSR</th>
           <th title="вероятность переобучения внутри семейства вариантов (меньше — лучше)">PBO</th>
@@ -126,31 +144,34 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
             const o = s.out_of_sample;
             return (
               <tr key={s.code} onClick={() => setSel(sel === s.code ? null : s.code)}
-                className={`cursor-pointer ${sel === s.code ? "bg-panel2" : ""}`}>
+                className={`cursor-pointer ${sel === s.code ? "[&>td]:!bg-[#f2f6ff]" : ""}`}>
                 <td onClick={(e) => e.stopPropagation()}>
                   <LiveButton s={s} live={doc.live} onAdd={() => setAdding(s)} onRemove={() => setRemoving(s)} />
                 </td>
-                <td>{s.name} <span className="text-dim">{s.code}</span></td>
-                <td className="text-dim">{sourceOf(s) === "variant" ? `улучш. ${s.variant_of}` : srcName(s.source)}</td>
-                <td className="text-dim">{s.timeframe}{tf && s.native_timeframe && s.native_timeframe !== tf
-                  ? <span title="родной таймфрейм стратегии"> ({s.native_timeframe})</span> : null}</td>
-                <td className={verdictCls(s.verdict)} title={s.verdict_reasons.join("; ")}>{s.verdict}</td>
-                <td className="tabular-nums">{ratio(s.in_sample.profit_factor)}</td>
-                <td className={`tabular-nums ${pnlClass(s.in_sample.return_pct)}`}>{pct(s.in_sample.return_pct)}</td>
+                <td><b className="font-bold">{s.code}</b><div className="text-dim text-[11px] font-semibold max-w-[260px] truncate">{s.name}</div></td>
+                {wide && <td className="text-dim">{sourceOf(s) === "variant" ? `улучш. ${s.variant_of}` : srcName(s.source)}</td>}
+                <td className="mono">{s.timeframe}{tf && s.native_timeframe && s.native_timeframe !== tf
+                  ? <span className="text-dim" title="родной таймфрейм стратегии"> ({s.native_timeframe})</span> : null}</td>
+                <td title={s.verdict_reasons.join("; ")}><span className={verdictPill(s.verdict)}>{s.verdict}</span></td>
+                {wide && <><td className="tabular-nums">{ratio(s.in_sample.profit_factor)}</td>
+                  <td className={`tabular-nums ${pnlClass(s.in_sample.return_pct)}`}>{pct(s.in_sample.return_pct)}</td></>}
                 <td className="tabular-nums">{o.trades}</td>
-                <td className="tabular-nums">{pct(o.win_rate, 0)}</td>
-                <td className="tabular-nums">{ratio(o.profit_factor)}</td>
+                {wide && <td className="tabular-nums">{pct(o.win_rate, 0)}</td>}
+                <td className="tabular-nums font-bold">{ratio(o.profit_factor)}</td>
                 <td className={`tabular-nums ${pnlClass(o.return_pct)}`}>{pct(o.return_pct)}</td>
                 <td className="tabular-nums text-down">{pct(o.max_drawdown)}</td>
                 <td className="tabular-nums">{ratio(o.sharpe)}</td>
-                <td className="tabular-nums">{ratio(o.avg_rr)}</td>
-                <td className="tabular-nums text-dim">{ratio(s.out_of_sample_before_costs.profit_factor)}</td>
+                {wide && <><td className="tabular-nums">{ratio(o.avg_rr)}</td>
+                  <td className="tabular-nums text-dim">{ratio(s.out_of_sample_before_costs.profit_factor)}</td></>}
                 <ValCells s={s} th={doc.validation?.thresholds} />
               </tr>
             );
           })}
+          {rows.length === 0 && <tr><td colSpan={20} className="text-dim text-center !py-6">по фильтру ничего не найдено</td></tr>}
         </tbody>
       </table>
+        </div>
+      </div>
 
       {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict}
         reasons={adding.verdict_reasons} timeframe={tf ?? adding.timeframe} all={Object.keys(adding.per_symbol)}
@@ -159,10 +180,10 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
         onSave={(syms) => api.labAdd(adding.code, tf, syms)} onDone={reload} />}
       {removing && <RemoveLabDialog code={removing.code} name={removing.name}
         onClose={() => setRemoving(null)} onDone={reload} />}
-      {chosen && <Detail s={chosen} oosStart={doc.oos_start} />}
+      {chosen && <Drawer onClose={() => setSel(null)}><Detail s={chosen} oosStart={doc.oos_start} /></Drawer>}
 
-      <div>
-        <Title>Портфели (риск {pct(doc.risk_per_trade, 0)} на сделку каждой стратегии)</Title>
+      <div className="panel overflow-x-auto">
+        <div className="px-4 pt-3 pb-2 font-bold text-[13px]">Портфели <span className="text-dim font-semibold text-[11.5px]">риск {pct(doc.risk_per_trade, 0)} на сделку каждой стратегии</span></div>
         <table className="grid-table">
           <thead><tr><th>Портфель</th><th>Состав</th><th>IS PF</th><th>OOS сделок</th><th>PF</th><th>Доход</th>
             <th>CAGR</th><th>Макс. DD</th><th>Sharpe</th></tr></thead>
@@ -186,9 +207,9 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
         </table>
       </div>
 
-      {!tf && <div>
-        <Title>Paper-сделки стратегий лаборатории</Title>
-        {paper.length === 0 ? <div className="text-dim">закрытых paper-сделок пока нет</div> : (
+      {!tf && <div className="panel overflow-x-auto">
+        <div className="px-4 pt-3 pb-2 font-bold text-[13px]">Сделки стратегий лаборатории</div>
+        {paper.length === 0 ? <div className="px-4 pb-4 text-dim">закрытых сделок пока нет</div> : (
           <table className="grid-table">
             <thead><tr><th>Стратегия</th><th>Инструмент</th><th>Сторона</th><th>Открыта</th><th>Закрыта</th>
               <th>Причина</th><th>PnL, USDT</th></tr></thead>
@@ -218,9 +239,9 @@ function LiveButton({ s, live, onAdd, onRemove }: {
   if (e) {
     return (
       <span className="whitespace-nowrap">
-        <span className={e.enabled ? "text-up" : "text-warn"}
-          title={`${e.symbols.join(", ")} · ${e.timeframe}`}>{e.enabled ? "✓ в торговле" : "выключена"} {e.timeframe}</span>{" "}
-        <button className="btn bg-panel2 border border-line !py-0 !px-1.5" title="Убрать из торговли"
+        <span className={`pill ${e.enabled ? "pill-run" : "pill-wait"}`}
+          title={`${e.symbols.join(", ")} · ${e.timeframe}`}>{e.enabled ? "● торгует" : "выключена"} {e.timeframe}</span>{" "}
+        <button className="btn bg-panel border border-[#e3e7ef] !py-0 !px-2 text-dim hover:text-down" title="Убрать из торговли"
           aria-label={`Убрать ${s.code} из торговли`} onClick={onRemove}>−</button>
       </span>
     );
@@ -228,8 +249,8 @@ function LiveButton({ s, live, onAdd, onRemove }: {
   const why = live.blocked[s.code];
   return (
     <span title={why ? `Добавить нельзя: ${why}` : "Добавить в торговлю"}>
-      <button className={`btn border border-line !py-0 !px-2 ${why ? "bg-panel2" : "bg-up/15 text-up"}`} disabled={!!why}
-        aria-label={`Добавить ${s.code} в торговлю`} onClick={onAdd}>+</button>
+      <button className={`btn border !py-0.5 !px-2.5 text-[11.5px] ${why ? "bg-panel2 border-line text-dim" : "bg-panel border-[#e3e7ef] hover:border-accent hover:text-accent"}`} disabled={!!why}
+        aria-label={`Добавить ${s.code} в торговлю`} onClick={onAdd}>+ В торговлю</button>
     </span>
   );
 }
@@ -250,15 +271,15 @@ function Detail({ s, oosStart }: { s: LabStrategy; oosStart: string }) {
     </tr>
   );
   return (
-    <div className="border border-line rounded p-2 space-y-2">
+    <div className="space-y-3 text-[12px]">
       <div className="flex flex-wrap gap-2 items-baseline">
-        <span className="text-[13px]">{s.name}</span><span className="text-dim">{s.code}</span>
-        <span className={verdictCls(s.verdict)}>{s.verdict}</span>
+        <span className="text-[16px] font-extrabold">{s.name}</span><span className="text-dim">{s.code}</span>
+        <span className={verdictPill(s.verdict)}>{s.verdict}</span>
         <span className="text-dim">{s.source} · лицензия {s.license} · {s.market} · {s.timeframe} · {s.sides} · {s.sizing}</span>
       </div>
       <div>{s.summary}</div>
       {s.verdict_reasons.length > 0 && <div className="text-dim">Причины: {s.verdict_reasons.join("; ")}</div>}
-      <div className="grid grid-cols-1 xl:grid-cols-[3fr_2fr] gap-3">
+      <div className="grid grid-cols-1 gap-3">
         <div>
           <Title>Equity, USDT (линия — начало out-of-sample)</Title>
           <Equity points={s.equity} oosStart={oosStart} />
@@ -281,7 +302,7 @@ function Detail({ s, oosStart }: { s: LabStrategy; oosStart: string }) {
           {statRow("Out-of-sample 2024+", s.out_of_sample, s.out_of_sample_before_costs)}
         </tbody>
       </table>
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3">
         <div>
           <Title>По инструментам (OOS)</Title>
           <table className="grid-table">
@@ -322,19 +343,19 @@ function Equity({ points, oosStart }: { points: [string, number][]; oosStart: st
     if (!box.current) return;
     const c: IChartApi = createChart(box.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
+      layout: { background: { type: ColorType.Solid, color: C.chart }, textColor: C.dim, fontSize: 10,
         fontFamily: CHART_FONT, attributionLogo: false },
-      grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
-      rightPriceScale: { borderColor: "#25252a" }, timeScale: { borderColor: "#25252a" },
+      grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
+      rightPriceScale: { borderColor: C.line }, timeScale: { borderColor: C.line },
     });
     const ts = (d: string) => (Date.parse(d) / 1000) as UTCTimestamp;
     const cut = ts(oosStart);
     const is = points.filter(([d]) => ts(d) <= cut);
     const oos = points.filter(([d]) => ts(d) >= cut);
     if (is.length && oos.length && ts(oos[0][0]) > cut) oos.unshift(is[is.length - 1]);
-    c.addSeries(LineSeries, { color: "#7c7c86", lineWidth: 2, priceLineVisible: false })
+    c.addSeries(LineSeries, { color: C.dim, lineWidth: 2, priceLineVisible: false })
       .setData(is.map(([d, v]) => ({ time: ts(d), value: v })));
-    c.addSeries(LineSeries, { color: "#ff7a1a", lineWidth: 2, priceLineVisible: false })
+    c.addSeries(LineSeries, { color: C.accent, lineWidth: 2, priceLineVisible: false })
       .setData(oos.map(([d, v]) => ({ time: ts(d), value: v })));
     c.timeScale().fitContent();
     const cancelFont = applyChartFont(c);
@@ -347,7 +368,7 @@ function Th({ k, sort, setSort, children }: {
   k: SortKey; sort: SortKey; setSort: (k: SortKey) => void; children: React.ReactNode;
 }) {
   return (
-    <th className={`cursor-pointer ${sort === k ? "text-accent" : ""}`} onClick={() => setSort(k)}>
+    <th className={`cursor-pointer ${sort === k ? "text-text" : ""}`} onClick={() => setSort(k)}>
       {children}{sort === k ? " ↓" : ""}
     </th>
   );
@@ -357,10 +378,10 @@ function Seg({ items, value, onChange }: {
   items: readonly (readonly [string, string])[]; value: string; onChange: (v: string) => void;
 }) {
   return (
-    <div className="flex border border-line rounded overflow-hidden">
+    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={v} onClick={() => onChange(v)}
-          className={`px-2 py-0.5 ${v === value ? "bg-accent text-black font-semibold" : "text-dim hover:text-text"}`}>
+          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -369,7 +390,33 @@ function Seg({ items, value, onChange }: {
 }
 
 function Title({ children }: { children: React.ReactNode }) {
-  return <div className="text-dim text-[10px] uppercase tracking-wider mb-1">{children}</div>;
+  return <div className="text-[#6b7488] text-[11.5px] font-bold mb-1">{children}</div>;
+}
+
+function Count({ label, value, cls }: { label: string; value: number; cls: string }) {
+  return (
+    <div className="pl-5 border-l border-line">
+      <div className="text-[11px] text-dim font-semibold">{label}</div>
+      <div className={`text-[16px] font-extrabold ${cls}`}>{value}</div>
+    </div>
+  );
+}
+
+/** Strategy report as a side drawer, so the table keeps its place. */
+function Drawer({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-40 bg-[#0f172930] flex justify-end" onClick={onClose}>
+      <div className="w-[640px] max-w-full h-screen bg-panel shadow-2xl overflow-y-auto overflow-x-hidden p-5 [&_table]:block [&_table]:overflow-x-auto [&_table]:max-w-full" onClick={(e) => e.stopPropagation()}>
+        <button className="float-right text-dim hover:text-text text-[18px] leading-none" aria-label="Закрыть" onClick={onClose}>×</button>
+        {children}
+      </div>
+    </div>
+  );
 }
 
 function ValCells({ s, th }: { s: LabStrategy; th?: { max_pbo: number; min_dsr: number; min_wf_positive: number } }) {

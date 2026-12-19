@@ -1,5 +1,6 @@
 "use client";
 
+import { CoinLink } from "@/components/CoinLink";
 import {
   AreaSeries, ColorType, CrosshairMode, LineSeries, createChart, type IChartApi, type UTCTimestamp,
 } from "lightweight-charts";
@@ -7,10 +8,12 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
-import type { AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat } from "@/lib/types";
+import type { AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, Position } from "@/lib/types";
+import { useStore } from "@/lib/store";
+import { C, alpha } from "@/lib/theme";
 
-const PERIODS = [[1, "24ч"], [7, "7д"], [30, "30д"], [0, "всё"]] as const;
-const SOURCES = [["all", "все"], ["agents", "агенты"], ["manual", "ручные"]] as const;
+const PERIODS = [[1, "24ч"], [7, "7д"], [30, "30д"], [0, "Всё"]] as const;
+const SOURCES = [["all", "Все сделки"], ["agents", "Агенты и лаборатория"], ["manual", "Ручные"]] as const;
 type Source = (typeof SOURCES)[number][0];
 
 const STRATEGY_NAMES: Record<string, string> = {
@@ -23,7 +26,7 @@ const EXIT_NAMES: Record<string, string> = {
   "kill switch flatten": "Kill Switch", flatten: "Закрытие всех", system: "Система",
 };
 const AGENT_NAMES: Record<string, string> = {
-  market_analyst: "Market Analyst", entry: "Entry", scalper: "Scalper", news: "News", hedge: "Hedge",
+  market_regime: "Market Regime", liquidity: "Liquidity", orchestrator: "Orchestrator", market_analyst: "Market Analyst", entry: "Entry", scalper: "Scalper", news: "News", hedge: "Hedge",
   strategy: "Strategy", risk_manager: "Risk Manager", exit: "Exit",
 };
 const STATUS_NAMES: Record<string, string> = {
@@ -40,9 +43,18 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-export function AnalyticsPanel({ children }: { children?: React.ReactNode } = {}) {
+const TABS = [["overview", "Обзор"], ["strategies", "Стратегии"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
+  ["decisions", "Решения агентов"]] as const;
+type Tab = (typeof TABS)[number][0];
+
+/** "Анализ": period and source in the page heading, then tabs so each question has its own screen. */
+export function AnalyticsPanel({ hero, positions, strategies, decisions }: {
+  hero: (controls: React.ReactNode) => React.ReactNode; positions: React.ReactNode; strategies: React.ReactNode;
+  decisions: React.ReactNode;
+}) {
   const [days, setDays] = useState<number>(30);
   const [source, setSource] = useState<Source>("all");
+  const [tab, setTab] = useState<Tab>("overview");
   const [sum, setSum] = useState<AnalyticsSummary | null>(null);
   const [eq, setEq] = useState<EquityPoint[]>([]);
   const [strat, setStrat] = useState<GroupStat[]>([]);
@@ -51,6 +63,8 @@ export function AnalyticsPanel({ children }: { children?: React.ReactNode } = {}
   const [hours, setHours] = useState<HourStat[]>([]);
   const [agents, setAgents] = useState<AgentStat[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const openPositions = useStore((st) => st.positions);
+  const closed = useStore((st) => st.trades);
 
   useEffect(() => {
     let live = true;
@@ -74,51 +88,172 @@ export function AnalyticsPanel({ children }: { children?: React.ReactNode } = {}
 
   const s = sum?.summary;
   const e = sum?.equity;
+  const totalDecisions = Object.values(sum?.decisions ?? {}).reduce((a, b) => a + b, 0);
+  const since = days ? Date.now() - days * 86400_000 : 0;
+  const periodTrades = closed.filter((t) => t.closed_at && new Date(t.closed_at).getTime() >= since
+    && (source === "all" || (source === "manual" ? t.source === "manual" : t.source !== "manual")));
+  const badge: Partial<Record<Tab, number>> = {
+    strategies: strat.length, trades: s?.trades, positions: openPositions.length, decisions: totalDecisions,
+  };
+
   return (
-    <div className="p-2 space-y-3 text-[11px]">
-      <div className="flex items-center gap-4 max-md:flex-wrap max-md:gap-2">
-        <Seg items={PERIODS} value={days} onChange={setDays} />
-        <Seg items={SOURCES} value={source} onChange={setSource} />
-        <span className="text-dim">график и просадка по всему счёту, остальное по выбранным сделкам</span>
-        {err && <span className="text-down">{err}</span>}
-      </div>
-
-      <div className="grid grid-cols-5 xl:grid-cols-10 gap-2 max-md:grid-cols-2">
-        <Tile label="Чистый PnL" value={s ? signed(s.net_pnl) : "—"} cls={pnlClass(s?.net_pnl)} sub="USDT, после комиссий" />
-        <Tile label="Доходность" value={pct(e?.return_pct, 2)} cls={pnlClass(e?.return_pct)} sub={`за ${e?.days ?? 0} дн.`} />
-        <Tile label="Сделок" value={s ? String(s.trades) : "—"} sub={s ? `${s.wins} / ${s.losses} (+/−)` : ""} />
-        <Tile label="Винрейт" value={pct(s?.win_rate)} />
-        <Tile label="Profit factor" value={ratio(s?.profit_factor)} sub="прибыль / убыток" />
-        <Tile label="Ожидание" value={s?.expectancy == null ? "—" : signed(s.expectancy)} cls={pnlClass(s?.expectancy)} sub="USDT на сделку" />
-        <Tile label="Средний R" value={s?.avg_r == null ? "—" : s.avg_r.toFixed(2)} cls={pnlClass(s?.avg_r)} sub="сделки агентов" />
-        <Tile label="Макс. просадка" value={pct(e?.max_drawdown_pct, 2)} cls={e && e.max_drawdown_pct > 0 ? "text-down" : ""} sub={`сейчас ${pct(e?.current_drawdown_pct, 2)}`} />
-        <Tile label="Sharpe" value={ratio(e?.sharpe)} sub={e?.sharpe == null ? "нужно ≥ 7 дней" : "дневной, годовой"} />
-        <Tile label="Sortino" value={ratio(e?.sortino)} sub={`серия убытков ${s?.max_loss_streak ?? 0}`} />
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-[3fr_2fr] gap-3">
-        <div className="space-y-1">
-          <Title>Кривая equity, USDT</Title>
-          <EquityChart points={eq} />
-          <Title>Просадка от пика</Title>
-          <DrawdownChart points={eq} />
+    <div className="text-[12px]">
+      {hero(
+        <div className="flex items-center gap-3 flex-wrap">
+          {err && <span className="text-down text-[11px]">{err}</span>}
+          <Seg items={PERIODS} value={days} onChange={setDays} />
+          <Seg items={SOURCES} value={source} onChange={setSource} />
+        </div>,
+      )}
+      <div className="px-6 pb-6 space-y-4 max-md:px-2 max-md:space-y-3">
+        <div className="panel flex px-2 overflow-x-auto no-scrollbar">
+          {TABS.map(([k, label]) => (
+            <button key={k} onClick={() => setTab(k)} data-active={tab === k} className="tab whitespace-nowrap flex items-center gap-1.5">
+              {label}
+              {badge[k] != null && <span className={`text-[10.5px] rounded-full px-1.5 ${tab === k ? "bg-[#e8eefc] text-accent" : "bg-[#f2f4f8] text-dim"}`}>{badge[k]}</span>}
+            </button>
+          ))}
         </div>
-        <div className="space-y-3">
-          <Title>Воронка решений</Title>
-          <Funnel sum={sum} />
-          <Title>PnL по часу входа (UTC)</Title>
-          <Hours rows={hours} />
+
+        {tab === "overview" && (<>
+          <div className="grid grid-cols-6 gap-4 max-xl:grid-cols-3 max-md:grid-cols-2 max-md:gap-2">
+            <Tile label="Чистый PnL" value={s ? signed(s.net_pnl) : "—"} cls={pnlClass(s?.net_pnl)} sub={s ? `после комиссий ${num(s.fees)}` : ""} />
+            <Tile label="Доходность" value={pct(e?.return_pct, 2)} cls={pnlClass(e?.return_pct)} sub={e?.start ? `с ${num(e.start, 0)} за ${e.days} дн.` : ""} />
+            <Tile label="Винрейт" value={pct(s?.win_rate)} sub={s ? `${s.wins} прибыльных из ${s.trades}` : ""} />
+            <Tile label="Profit factor" value={ratio(s?.profit_factor)} sub="прибыль / убыток" />
+            <Tile label="Макс. просадка" value={e ? `−${pct(e.max_drawdown_pct, 2)}` : "—"} cls={e && e.max_drawdown_pct > 0 ? "text-down" : ""}
+              sub={e ? `сейчас −${pct(e.current_drawdown_pct, 2)}` : ""} />
+            <div className="panel px-4 py-3">
+              <div className="text-[12px] text-[#6b7488] font-semibold">Качество</div>
+              <div className="grid grid-cols-1 gap-y-0.5 mt-1.5 text-[12px] text-[#6b7488] font-semibold">
+                <span className="flex justify-between gap-1">Sharpe<b className="mono text-text font-semibold">{ratio(e?.sharpe)}</b></span>
+                <span className="flex justify-between gap-1">Sortino<b className="mono text-text font-semibold">{ratio(e?.sortino)}</b></span>
+                <span className="flex justify-between gap-1">Ожидание<b className={`mono font-semibold ${pnlClass(s?.expectancy) || "text-text"}`}>{s?.expectancy == null ? "—" : signed(s.expectancy)}</b></span>
+                <span className="flex justify-between gap-1">Ср. R<b className={`mono font-semibold ${pnlClass(s?.avg_r) || "text-text"}`}>{s?.avg_r == null ? "—" : s.avg_r.toFixed(2)}</b></span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-[2fr_1fr] gap-4 max-xl:grid-cols-1">
+            <Card title="Капитал и просадка" hint="весь счёт, USDT">
+              <EquityChart points={eq} />
+              <div className="px-4 pt-2 text-[11px] text-dim font-semibold">Просадка от пика</div>
+              <DrawdownChart points={eq} />
+            </Card>
+            <Card title="Куда уходят сигналы" hint={days ? `${days} дн.` : "всё время"}><Funnel sum={sum} /></Card>
+          </div>
+
+          <div className="grid grid-cols-3 gap-4 max-xl:grid-cols-1">
+            <Card title="PnL по стратегиям" hint="USDT"><StrategyBars rows={strat} /></Card>
+            <Card title="PnL по часу входа" hint="UTC · где теряем"><Hours rows={hours} /></Card>
+            <Card title="Лучшие и худшие сделки"><BestWorst rows={periodTrades} /></Card>
+          </div>
+        </>)}
+
+        {tab === "strategies" && (
+          <div className="grid grid-cols-1 gap-4">
+            <Card title="Стратегии в торговле" hint="сравнение с бэктестом, всё время">{strategies}</Card>
+            <div className="grid grid-cols-2 gap-4 max-xl:grid-cols-1">
+              <Card title="По стратегиям" hint="за период"><GroupTable rows={strat} names={STRATEGY_NAMES} /></Card>
+              <Card title="По причине выхода"><GroupTable rows={exits} names={EXIT_NAMES} /></Card>
+            </div>
+          </div>
+        )}
+
+        {tab === "trades" && (
+          <div className="grid grid-cols-[1fr_1.4fr] gap-4 max-xl:grid-cols-1">
+            <Card title="По монетам"><GroupTable rows={inst} /></Card>
+            <Card title="Закрытые сделки" hint={`${periodTrades.length} за период`}><TradesTable rows={periodTrades} /></Card>
+          </div>
+        )}
+
+        {tab === "positions" && <Card title="Открытые позиции" hint="стоп ▮  вход │  цена ●  тейк ▮">{positions}</Card>}
+
+        {tab === "decisions" && (
+          <div className="grid grid-cols-[1.3fr_1fr] gap-4 max-xl:grid-cols-1">
+            <Card title="Как голосуют агенты" hint="«за» = голосовал за сторону сделки"><AgentsTable rows={agents} /></Card>
+            <Card title="Последние решения" hint="клик открывает трейс">{decisions}</Card>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Card({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <section className="panel min-w-0 overflow-hidden">
+      <div className="flex items-center gap-2 px-4 pt-3 pb-2">
+        <span className="font-bold text-[13px]">{title}</span>
+        {hint && <span className="text-dim text-[11.5px] font-semibold">{hint}</span>}
+      </div>
+      <div className="overflow-x-auto">{children}</div>
+    </section>
+  );
+}
+
+/** Net PnL per strategy as bars either side of zero, best on top. */
+function StrategyBars({ rows }: { rows: GroupStat[] }) {
+  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок за период нет</div>;
+  const sorted = [...rows].sort((a, b) => b.net_pnl - a.net_pnl).slice(0, 9);
+  const max = Math.max(1e-9, ...sorted.map((r) => Math.abs(r.net_pnl)));
+  return (
+    <div className="px-4 pb-4 space-y-1.5">
+      {sorted.map((r) => (
+        <div key={r.key} className="grid grid-cols-[130px_1fr_70px] items-center gap-2" title={`${r.trades} сделок · винрейт ${pct(r.win_rate, 0)} · PF ${ratio(r.profit_factor)}`}>
+          <span className="truncate font-semibold">{r.key.replace(/^lab:/, "")}</span>
+          <div className="relative h-3.5">
+            <div className="absolute left-1/2 top-0 bottom-0 w-px bg-line" />
+            <div className={`absolute top-0 bottom-0 rounded ${r.net_pnl >= 0 ? "bg-up/85 left-1/2" : "bg-down/85 right-1/2"}`}
+              style={{ width: `${(Math.abs(r.net_pnl) / max) * 50}%` }} />
+          </div>
+          <span className={`mono text-right font-semibold ${pnlClass(r.net_pnl)}`}>{signed(r.net_pnl)}</span>
         </div>
-      </div>
+      ))}
+    </div>
+  );
+}
 
-      {children}
+function BestWorst({ rows }: { rows: Position[] }) {
+  const pnl = (t: Position) => Number(t.net_pnl ?? t.realized_pnl);
+  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок за период нет</div>;
+  const sorted = [...rows].sort((a, b) => pnl(b) - pnl(a));
+  const pick = sorted.length <= 6 ? sorted : [...sorted.slice(0, 3), ...sorted.slice(-3)];
+  return (
+    <table className="grid-table">
+      <tbody>
+        {pick.map((t) => (
+          <tr key={t.id}>
+            <td><CoinLink symbol={t.symbol} venue={t.venue}>{t.symbol.replace(/USDT$/, "")}</CoinLink> <span className={`text-[11px] font-bold ${t.side === "buy" ? "text-up" : "text-down"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</span></td>
+            <td><span className="chip">{t.source.replace(/^(lab|agents):/, "")}</span></td>
+            <td className={`mono text-right font-bold ${pnlClass(pnl(t))}`}>{signed(pnl(t))}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-        <div><Title>По стратегиям</Title><GroupTable rows={strat} names={STRATEGY_NAMES} /></div>
-        <div><Title>По инструментам</Title><GroupTable rows={inst} /></div>
-        <div><Title>По агентам</Title><AgentsTable rows={agents} /></div>
-        <div><Title>По причине выхода</Title><GroupTable rows={exits} names={EXIT_NAMES} /></div>
-      </div>
+function TradesTable({ rows }: { rows: Position[] }) {
+  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок за период нет</div>;
+  const pnl = (t: Position) => Number(t.net_pnl ?? t.realized_pnl);
+  return (
+    <div className="max-h-[560px] overflow-auto">
+      <table className="grid-table">
+        <thead><tr><th>Закрыта</th><th>Монета</th><th>Сторона</th><th>Стратегия</th><th>Выход</th><th className="!text-right">PnL</th></tr></thead>
+        <tbody>
+          {[...rows].sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? "")).slice(0, 200).map((t) => (
+            <tr key={t.id}>
+              <td className="text-dim mono">{new Date(t.closed_at ?? t.opened_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
+              <td><CoinLink symbol={t.symbol} venue={t.venue}>{t.symbol.replace(/USDT$/, "")}</CoinLink></td>
+              <td className={`font-bold text-[11px] ${t.side === "buy" ? "text-up" : "text-down"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</td>
+              <td><span className="chip">{t.source.replace(/^(lab|agents):/, "")}</span></td>
+              <td className="text-dim">{EXIT_NAMES[t.close_reason ?? ""] ?? t.close_reason ?? "—"}</td>
+              <td className={`mono text-right font-bold ${pnlClass(pnl(t))}`}>{signed(pnl(t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -127,10 +262,10 @@ function Seg<T extends string | number>({ items, value, onChange }: {
   items: readonly (readonly [T, string])[]; value: T; onChange: (v: T) => void;
 }) {
   return (
-    <div className="flex border border-line rounded overflow-hidden">
+    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={String(v)} onClick={() => onChange(v)}
-          className={`px-2 py-0.5 ${v === value ? "bg-accent text-black font-semibold" : "text-dim hover:text-text"}`}>
+          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -138,28 +273,24 @@ function Seg<T extends string | number>({ items, value, onChange }: {
   );
 }
 
-function Title({ children }: { children: React.ReactNode }) {
-  return <div className="text-dim text-[10px] uppercase tracking-wider mb-1">{children}</div>;
-}
-
 function Tile({ label, value, sub, cls = "" }: { label: string; value: string; sub?: string; cls?: string }) {
   return (
-    <div className="bg-panel2 border border-line rounded px-2 py-1.5">
-      <div className="text-dim text-[10px] uppercase tracking-wider">{label}</div>
-      <div className={`text-[15px] tabular-nums ${cls}`}>{value}</div>
-      {sub && <div className="text-dim text-[10px]">{sub}</div>}
+    <div className="panel px-4 py-3">
+      <div className="text-[12px] text-[#6b7488] font-semibold">{label}</div>
+      <div className={`text-[22px] font-extrabold tracking-[-0.02em] mt-1 ${cls}`}>{value}</div>
+      {sub && <div className="text-dim text-[11.5px] font-semibold mt-0.5">{sub}</div>}
     </div>
   );
 }
 
 const CHART_OPTS = {
   autoSize: true,
-  layout: { background: { type: ColorType.Solid, color: "#0d0d0f" }, textColor: "#7c7c86", fontSize: 10,
+  layout: { background: { type: ColorType.Solid, color: C.chart }, textColor: C.dim, fontSize: 10,
     fontFamily: CHART_FONT, attributionLogo: false },
-  grid: { vertLines: { visible: false }, horzLines: { color: "#16161a" } },
+  grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
   crosshair: { mode: CrosshairMode.Magnet },
-  rightPriceScale: { borderColor: "#25252a" },
-  timeScale: { borderColor: "#25252a", timeVisible: true, secondsVisible: false },
+  rightPriceScale: { borderColor: C.line },
+  timeScale: { borderColor: C.line, timeVisible: true, secondsVisible: false },
 } as const;
 
 function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points: EquityPoint[]) {
@@ -184,12 +315,12 @@ function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points:
 
 function EquityChart({ points }: { points: EquityPoint[] }) {
   const box = useChart((c) => {
-    const s = c.addSeries(LineSeries, { color: "#ff7a1a", lineWidth: 2, priceLineVisible: false });
+    const s = c.addSeries(LineSeries, { color: C.accent, lineWidth: 2, priceLineVisible: false });
     return (pts) => s.setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: p.equity })));
   }, points);
   return (
     <div className="relative">
-      <div ref={box} className="h-48 border border-line rounded" />
+      <div ref={box} className="h-64 mx-2" />
       {points.length === 0 && <Overlay text="нет снимков equity за период" />}
     </div>
   );
@@ -198,84 +329,69 @@ function EquityChart({ points }: { points: EquityPoint[] }) {
 function DrawdownChart({ points }: { points: EquityPoint[] }) {
   const box = useChart((c) => {
     const s = c.addSeries(AreaSeries, {
-      lineColor: "#ef4444", topColor: "rgba(239,68,68,0.05)", bottomColor: "rgba(239,68,68,0.35)", lineWidth: 2,
+      lineColor: C.down, topColor: alpha(C.down, 0.05), bottomColor: alpha(C.down, 0.3), lineWidth: 2,
       invertFilledArea: true, priceLineVisible: false,
       priceFormat: { type: "custom", formatter: (v: number) => `${v.toFixed(2)}%`, minMove: 0.01 },
     });
     return (pts) => s.setData(pts.map((p) => ({ time: p.ts as UTCTimestamp, value: -p.drawdown_pct * 100 })));
   }, points);
-  return <div ref={box} className="h-20 border border-line rounded" />;
+  return <div ref={box} className="h-24 mx-2 mb-2" />;
 }
 
 function Overlay({ text }: { text: string }) {
   return <div className="absolute inset-0 flex items-center justify-center text-dim pointer-events-none">{text}</div>;
 }
 
+/** Where the signals go: every stage keeps fewer of them; the vetoes say who stopped the rest. */
 function Funnel({ sum }: { sum: AnalyticsSummary | null }) {
-  if (!sum) return <div className="text-dim">загрузка…</div>;
-  const entries = Object.entries(sum.decisions).sort((a, b) => b[1] - a[1]);
-  const total = entries.reduce((a, [, v]) => a + v, 0);
+  if (!sum) return <div className="px-4 pb-4 text-dim">загрузка…</div>;
+  const d = sum.decisions;
+  const total = Object.values(d).reduce((a, b) => a + b, 0);
+  if (!total) return <div className="px-4 pb-4 text-dim">решений за период нет</div>;
+  const setups = total - (d.no_trade ?? 0);
+  const passed = setups - (d.rejected ?? 0) - (d.expired ?? 0);
+  const traded = (d.executed ?? 0) + (d.open ?? 0) + (d.closed ?? 0) + (d.submitted ?? 0);
+  const stages: [string, number, string][] = [
+    ["Решений агентов", total, "#c9d6f5"], ["Был сетап", setups, "#9fb6f3"], ["Прошли риск и вето", passed, "#5f88f3"],
+    ["Исполнено", traded, C.accent],
+  ];
   const vetoes = Object.entries(sum.vetoes).sort((a, b) => b[1] - a[1]);
-  if (!total) return <div className="text-dim">решений за период нет</div>;
-  const traded = (sum.decisions.executed ?? 0) + (sum.decisions.open ?? 0) + (sum.decisions.closed ?? 0);
-  const vetoTotal = vetoes.reduce((a, [, v]) => a + v, 0);
   return (
-    <div className="space-y-1">
-      <Hourglass total={total} traded={traded} vetoes={vetoTotal} rejected={sum.decisions.rejected ?? 0} />
-      {entries.map(([k, v]) => (
-        <div key={k} className="grid grid-cols-[110px_1fr_48px] items-center gap-2" title={`${STATUS_NAMES[k] ?? k}: ${v} из ${total}`}>
-          <span className="text-dim">{STATUS_NAMES[k] ?? k}</span>
-          <div className="h-2 bg-panel2 rounded"><div className="h-2 rounded bg-accent" style={{ width: `${(v / total) * 100}%` }} /></div>
-          <span className="tabular-nums text-right">{v}</span>
-        </div>
-      ))}
-      {vetoes.length > 0 && (
-        <div className="text-dim pt-1">
-          Вето: {vetoes.map(([k, v]) => `${AGENT_NAMES[k] ?? k} ${v}`).join(" · ")}
-        </div>
-      )}
+    <div className="px-4 pb-4">
+      <div className="space-y-2.5">
+        {stages.map(([label, v, color]) => (
+          <div key={label}>
+            <div className="flex justify-between text-[12px] font-semibold text-[#4a5468]">
+              <span>{label}</span>
+              <span><b className="mono text-text">{v}</b><span className="text-dim ml-1.5">{((v / total) * 100).toFixed(v / total < 0.1 ? 1 : 0)}%</span></span>
+            </div>
+            <div className="h-2 rounded-full bg-[#f2f4f8] mt-1 overflow-hidden">
+              <div className="h-full rounded-full" style={{ width: `${Math.max(1.5, (v / total) * 100)}%`, background: color }} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-1.5 items-center mt-4 text-[11.5px] font-semibold text-[#6b7488]">
+        <span>Отказы:</span>
+        {(d.rejected ?? 0) > 0 && <span className="pill pill-no">Risk Engine {d.rejected}</span>}
+        {(d.expired ?? 0) > 0 && <span className="pill pill-off">истекло {d.expired}</span>}
+        {vetoes.map(([k, v]) => <span key={k} className="pill pill-wait">{AGENT_NAMES[k] ?? k} {v}</span>)}
+        {!vetoes.length && !(d.rejected ?? 0) && <span className="text-dim">нет</span>}
+      </div>
     </div>
-  );
-}
-
-/** Decision funnel drawn as an hourglass: every decision enters at the top, the trades leave at the bottom. */
-function Hourglass({ total, traded, vetoes, rejected }: { total: number; traded: number; vetoes: number; rejected: number }) {
-  let seed = 7;
-  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const outShare = Math.max(0.12, Math.min(1, traded / Math.max(1, total)) ** 0.35);
-  const lines = Array.from({ length: 220 }, () => {
-    const y = 12 + rnd() * 196;
-    const top = y < 110;
-    const t = Math.abs(y - 110) / 98;
-    const spread = (16 + t * 210) * (top ? 1 : outShare);
-    return { x: 260 + (rnd() - 0.5) * 2 * spread, y, o: 0.05 + rnd() * 0.14 };
-  });
-  return (
-    <svg viewBox="0 0 520 220" className="w-full h-auto max-h-64" role="img" aria-label="воронка решений">
-      {lines.map((l, i) => (
-        <line key={i} x1={260 + (l.x - 260) * 0.12} y1={110} x2={l.x} y2={l.y} stroke="#ffd9b8" strokeOpacity={l.o} />
-      ))}
-      <ellipse cx={260} cy={12} rx={230} ry={9} fill="none" stroke="#ff7a1a" strokeOpacity={0.45} />
-      <ellipse cx={260} cy={208} rx={230 * outShare} ry={9} fill="none" stroke="#ff7a1a" strokeOpacity={0.45} />
-      <circle cx={260} cy={110} r={5} fill="#fff" />
-      <text x={6} y={34} fill="#9a9aa3" fontSize={11}>IN · {total} решений</text>
-      <text x={6} y={200} fill="#9a9aa3" fontSize={11}>OUT · {traded} сделок</text>
-      <text x={292} y={106} fill="#ff7a1a" fontSize={11}>RISK ENGINE · {rejected} отказов</text>
-      <text x={292} y={121} fill="#7c7c86" fontSize={10}>вето агентов {vetoes}</text>
-    </svg>
   );
 }
 
 function Hours({ rows }: { rows: HourStat[] }) {
   const max = Math.max(1e-9, ...rows.map((r) => Math.abs(r.net_pnl)));
-  if (!rows.some((r) => r.trades)) return <div className="text-dim">сделок за период нет</div>;
+  if (!rows.some((r) => r.trades)) return <div className="px-4 pb-4 text-dim">сделок за период нет</div>;
   return (
-    <div>
-      <div className="grid grid-cols-24 gap-[2px] h-16 items-center" style={{ gridTemplateColumns: "repeat(24, 1fr)" }}>
+    <div className="px-4 pb-4">
+      <div className="grid gap-[3px] h-44 items-center" style={{ gridTemplateColumns: "repeat(24, 1fr)" }}>
         {rows.map((r) => {
-          const h = (Math.abs(r.net_pnl) / max) * 50;
+          const h = (Math.abs(r.net_pnl) / max) * 48;
           return (
-            <div key={r.hour} className="relative h-16 hover:bg-panel2 rounded-sm"
+            <div key={r.hour} className="relative h-44 hover:bg-panel2 rounded-sm"
               title={`${String(r.hour).padStart(2, "0")}:00 UTC · сделок ${r.trades} · PnL ${signed(r.net_pnl)} · винрейт ${pct(r.win_rate, 0)}`}>
               <div className="absolute left-0 right-0 top-1/2 border-t border-line" />
               {r.trades > 0 && (
@@ -286,13 +402,13 @@ function Hours({ rows }: { rows: HourStat[] }) {
           );
         })}
       </div>
-      <div className="flex justify-between text-dim text-[10px] tabular-nums"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
+      <div className="flex justify-between text-dim text-[10.5px] mono mt-1"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
     </div>
   );
 }
 
 function GroupTable({ rows, names = {} }: { rows: GroupStat[]; names?: Record<string, string> }) {
-  if (!rows.length) return <div className="text-dim">сделок за период нет</div>;
+  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок за период нет</div>;
   return (
     <table className="grid-table">
       <thead><tr><th></th><th>Сделок</th><th>Винрейт</th><th>PF</th><th>Ср. R</th><th>Ср. время</th><th>PnL</th></tr></thead>
@@ -314,7 +430,7 @@ function GroupTable({ rows, names = {} }: { rows: GroupStat[]; names?: Record<st
 }
 
 function AgentsTable({ rows }: { rows: AgentStat[] }) {
-  if (!rows.length) return <div className="text-dim">агенты ещё не запускались</div>;
+  if (!rows.length) return <div className="px-4 pb-4 text-dim">агенты ещё не запускались</div>;
   return (
     <table className="grid-table">
       <thead><tr>
@@ -325,7 +441,7 @@ function AgentsTable({ rows }: { rows: AgentStat[] }) {
       <tbody>
         {rows.map((r) => (
           <tr key={r.agent}>
-            <td>{AGENT_NAMES[r.agent] ?? r.agent}</td>
+            <td className="font-semibold">{AGENT_NAMES[r.agent] ?? r.agent}</td>
             <td className="tabular-nums">{r.runs}</td>
             <td className="tabular-nums">{r.votes_with || "—"}</td>
             <td className="tabular-nums">{pct(r.win_rate_with, 0)}</td>

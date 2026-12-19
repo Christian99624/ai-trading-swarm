@@ -1,5 +1,6 @@
 "use client";
 
+import { CoinLink } from "@/components/CoinLink";
 import { useEffect, useState } from "react";
 import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
 import { api } from "@/lib/api";
@@ -19,10 +20,10 @@ export function BottomTabs() {
 
   return (
     <div className="panel flex flex-col min-h-0 h-full max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]">
-      <div className="flex border-b border-line text-[11px] overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
+      <div className="flex border-b border-line px-2 overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
         {TABS.map((t) => (
-          <button key={t} className="tab" data-active={tab === t} onClick={() => setTab(t)}>
-            {t}{count[t] ? ` (${count[t]})` : ""}
+          <button key={t} className="tab flex items-center gap-1.5" data-active={tab === t} onClick={() => setTab(t)}>
+            {t}{count[t] ? <span className={`text-[10.5px] rounded-full px-1.5 ${tab === t ? "bg-[#e8eefc] text-accent" : "bg-[#f2f4f8] text-dim"}`}>{count[t]}</span> : null}
           </button>
         ))}
       </div>
@@ -71,8 +72,8 @@ function PositionsTable({ rows }: { rows: Position[] }) {
       <tbody>
         {rows.map((p) => (
           <tr key={p.id}>
-            <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
-            <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
+            <td><CoinLink symbol={p.symbol} venue={p.venue} /> <span className="text-dim">{p.venue}</span></td>
+            <td><span className={`pill ${p.side === "buy" ? "pill-ok" : "pill-no"}`}>{p.side === "buy" ? "LONG" : "SHORT"}</span></td>
             <td className="tabular-nums">{p.qty}</td>
             <td className="tabular-nums">{fmtPrice(p.avg_entry)}</td>
             <td className="tabular-nums">{fmtPrice(p.mark)}</td>
@@ -101,7 +102,7 @@ function OrdersTable() {
         {orders.map((o) => (
           <tr key={o.id}>
             <td className="text-dim">{time(o.created_at)}</td>
-            <td>{o.symbol} <span className="text-dim">{o.venue}</span></td>
+            <td><CoinLink symbol={o.symbol} venue={o.venue} className="!font-normal" /> <span className="text-dim">{o.venue}</span></td>
             <td className={o.side === "buy" ? "text-up" : "text-down"}>{o.side.toUpperCase()}</td>
             <td>{o.type}</td>
             <td className="tabular-nums">{o.requested_qty}</td>
@@ -130,8 +131,8 @@ function TradesTable({ rows }: { rows: Position[] }) {
         {rows.map((p) => (
           <tr key={p.id}>
             <td className="text-dim">{p.closed_at ? time(p.closed_at) : ""}</td>
-            <td>{p.symbol} <span className="text-dim">{p.venue}</span></td>
-            <td className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</td>
+            <td><CoinLink symbol={p.symbol} venue={p.venue} /> <span className="text-dim">{p.venue}</span></td>
+            <td><span className={`pill ${p.side === "buy" ? "pill-ok" : "pill-no"}`}>{p.side === "buy" ? "LONG" : "SHORT"}</span></td>
             <td className="tabular-nums">{p.qty}</td>
             <td className="tabular-nums">{fmtPrice(p.avg_entry)}</td>
             <td className="tabular-nums">{fmtPrice(p.exit_price)}</td>
@@ -193,7 +194,7 @@ function RiskGauges() {
         })}
       </div>
       <div className="text-[11px] space-y-1">
-        <div className="text-dim text-[10px] uppercase tracking-wider">Данные бирж</div>
+        <div className="text-dim text-[10.5px]">Данные бирж</div>
         {o.feeds.map((f) => {
           const bad = f.age_s === null || f.age_s > o.feed_stale_alert_s;
           return (
@@ -228,7 +229,7 @@ function LimitsForm() {
           <input className="input" value={limits[k] ?? ""} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} /></label>
       ))}
       <div className="col-span-4 flex items-center gap-2 max-md:col-span-2 max-md:flex-wrap">
-        <button className="btn bg-accent text-black" onClick={async () => {
+        <button className="btn bg-accent text-white" onClick={async () => {
           try { setLimits(await api.putLimits(limits)); setMsg("сохранено, записано в аудит"); }
           catch (e) { setMsg((e as Error).message); }
         }}>Сохранить лимиты</button>

@@ -45,7 +45,7 @@ export const api = {
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
-  trades: () => req<Position[]>("/trades"),
+  trades: (limit?: number) => req<Position[]>(`/trades${limit ? `?limit=${limit}` : ""}`),
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),
@@ -92,9 +92,10 @@ export const api = {
   agentSettings: () => req<AgentSettings>("/agents/settings"),
   putAgentSettings: (body: { enabled?: boolean; approval?: "auto" | "manual" }) =>
     req<AgentSettings>("/agents/settings", { method: "PUT", body: JSON.stringify(body) }),
-  decisions: (q: { symbol?: string; trades_only?: boolean; limit?: number } = {}) => {
+  decisions: (q: { symbol?: string; status?: string; trades_only?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.symbol) p.set("symbol", q.symbol);
+    if (q.status) p.set("status", q.status);
     if (q.trades_only) p.set("trades_only", "true");
     p.set("limit", String(q.limit ?? 200));
     return req<DecisionSummary[]>(`/decisions?${p}`);
