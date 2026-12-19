@@ -32,6 +32,8 @@ from swarm_core.risk.state import get_kill_switch, restore_kill_switch, set_kill
 
 log = structlog.get_logger("risk")
 GROUP = "risk"
+BOOK_WAIT_TRIES = 6  # a late book at a bar close: up to 3 s more before "market data stale"
+BOOK_WAIT_S = 0.5
 
 
 class RiskService:
@@ -79,6 +81,18 @@ class RiskService:
             orders_last_minute=recent, spread_bps=spread_bps,
         )
 
+    async def fresh_context(self, order: OrderRequest, max_age_s: float) -> RiskContext:
+        """At a bar close every coin's candle lands at once and the book of a coin can be a few seconds late; wait
+        for it briefly instead of refusing the order (3 of 18 decisions were lost to this on the demo). A feed that
+        stays silent is still refused."""
+        ctx = await self.context(order)
+        for _ in range(BOOK_WAIT_TRIES):
+            if ctx.book_age_s is not None and ctx.book_age_s <= max_age_s and ctx.mid_price:
+                break
+            await asyncio.sleep(BOOK_WAIT_S)
+            ctx = await self.context(order)
+        return ctx
+
     async def handle(self, data: dict) -> None:
         order = OrderRequest.model_validate(data)
         inst_raw = await self.bus.get_json(f"md:instrument:{order.venue.value}:{order.symbol}")
@@ -86,12 +100,13 @@ class RiskService:
             await self._reject(order, "unknown instrument", [])
             return
         instrument = Instrument.model_validate(inst_raw)
+        limits = await self.limits(order.account_id)
         try:
-            ctx = await self.context(order)
+            ctx = await self.fresh_context(order, limits.max_book_age_s)
         except RuntimeError as e:
             await self._reject(order, str(e), [])
             return
-        decision = evaluate(order, instrument, ctx, await self.limits(order.account_id))
+        decision = evaluate(order, instrument, ctx, limits)
         rules = [asdict(r) for r in decision.rules]
         async with self.Session() as s:
             s.add(RiskCheckRow(client_order_id=order.client_order_id, verdict=decision.verdict.value,
