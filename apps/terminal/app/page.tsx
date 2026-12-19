@@ -30,6 +30,7 @@ export default function Terminal() {
     void refresh();
     void refreshStatus();
     void refreshAgents();
+    void useStore.getState().loadActivity();
     const status = setInterval(refreshStatus, 3000);
     const agentsTimer = setInterval(refreshAgents, 15000);
     const offStatus = hub.onStatus(setWs);

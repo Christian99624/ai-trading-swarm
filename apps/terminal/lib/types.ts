@@ -222,3 +222,18 @@ export interface BybitDemoStatus {
   unrealized_pnl?: string; ratio?: string; kill_switch?: boolean; since?: string;
   positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
 }
+
+export interface LimitOrder {
+  client_order_id: string; venue: Venue; symbol: string; side: Side; price: string | null; qty: string;
+  filled_qty: string; avg_price: string | null; stop_loss: string | null; take_profit: string | null;
+  status: string; reason: string | null; strategy: string | null; valid_until: string | null;
+  created_at: string; updated_at: string | null;
+}
+
+export interface ScanSetup { symbol: string; setup: string; side: string | null; status: string | null; why: string }
+
+/** One line of the bots' journal, as the agents service keeps it. */
+export type Activity =
+  | { kind: "scan"; ts: string; bar: string; coins: number; checked: number; in_position: number; no_setup: number;
+      setups: ScanSetup[]; lab: Record<string, number>; seconds: number }
+  | { kind: "lab_heartbeat"; ts: string; strategies: Record<string, Record<string, number>> };

@@ -635,23 +635,68 @@ async def test_lab_5m_history_survives_a_hole_in_the_venue_data():
 
 
 async def test_lab_heartbeat_logs_counts_hourly():
-    from services.agents.main import AgentsService
-
-    store = {}
-
-    class R:
-        async def set(self, k, v, ex=None):
-            store[k] = v
-
-    class Bus:
-        r = R()
-    svc = AgentsService.__new__(AgentsService)
-    svc.bus, svc._lab_beat, svc._lab_beat_at = Bus(), {}, None
+    svc = _activity_svc([])
     t0 = datetime(2026, 12, 19, 12, tzinfo=UTC)
     await svc.lab_heartbeat(t0)
     svc.lab_note("hold", "js_dual_thrust")
     svc.lab_note("hold", "js_dual_thrust")
     await svc.lab_heartbeat(t0 + timedelta(minutes=30))
-    assert "lab:heartbeat" not in store
+    assert svc.bus.events == []
     await svc.lab_heartbeat(t0 + timedelta(hours=1))
-    assert '"js_dual_thrust:hold": 2' in store["lab:heartbeat"] and svc._lab_beat == {}
+    (kind, d), = svc.bus.events
+    assert kind == "lab_heartbeat" and d["strategies"] == {"js_dual_thrust": {"hold": 2}} and svc._lab_beat == {}
+
+class _ActivityBus:
+    def __init__(self):
+        self.events, self.kept = [], []
+        bus = self
+
+        class R:
+            async def lpush(self, k, v):
+                bus.kept.insert(0, v)
+
+            async def ltrim(self, k, a, b):
+                del bus.kept[b + 1:]
+
+            async def set(self, k, v, ex=None):
+                pass
+        self.r = R()
+
+    async def publish(self, stream, data, kind=None, **kw):
+        self.events.append((kind, data))
+
+
+def _activity_svc(symbols):
+    from types import SimpleNamespace
+
+    from services.agents.main import AgentsService
+
+    svc = AgentsService.__new__(AgentsService)
+    svc.cfg = SimpleNamespace(symbols=symbols)
+    svc.bus, svc._cycle, svc._lab_beat, svc._lab_beat_at = _ActivityBus(), None, {}, None
+    return svc
+
+
+async def test_journal_gets_one_line_per_bar_when_every_coin_answered():
+    svc = _activity_svc(["BTCUSDT", "ETHUSDT", "SOLUSDT"])
+    assert svc.cycle_start(1000) is None
+    await svc.cycle_note(symbol="BTCUSDT", status="no_trade", summary="нет сетапа: …")
+    svc.lab_note("hold", "js_dual_thrust")
+    await svc.cycle_note(symbol="ETHUSDT", status="no_trade", summary="вето hedge: …", setup="breakout", side="long")
+    assert svc.bus.events == []
+    await svc.cycle_note(symbol="SOLUSDT", in_position=True)
+    (kind, d), = svc.bus.events
+    assert kind == "scan" and d["checked"] == 2 and d["in_position"] == 1 and d["no_setup"] == 1
+    assert d["setups"] == [{"symbol": "ETHUSDT", "setup": "breakout", "side": "long", "status": "no_trade",
+                            "why": "вето hedge: …"}]
+    assert d["lab"] == {"hold": 1} and '"kind": "scan"' in svc.bus.kept[0]
+
+
+async def test_journal_reports_an_incomplete_bar_when_the_next_one_starts():
+    svc = _activity_svc(["BTCUSDT", "ETHUSDT"])
+    svc.cycle_start(1000)
+    await svc.cycle_note(symbol="BTCUSDT", status="no_trade")
+    prev = svc.cycle_start(1300)
+    await svc.cycle_flush(prev)
+    await svc.cycle_flush(prev)  # sent once
+    assert [k for k, _ in svc.bus.events] == ["scan"] and svc.bus.events[0][1]["checked"] == 1

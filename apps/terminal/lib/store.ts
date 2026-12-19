@@ -1,5 +1,6 @@
 "use client";
 import { create } from "zustand";
+import { activityLines } from "./activity";
 import { api } from "./api";
 import type {
   AgentInfo, AgentSettings, DecisionSummary, Instrument, KillSwitch, Order, OrderEvent, Portfolio, Position,
@@ -37,6 +38,7 @@ interface State {
   setPortfolio: (p: Portfolio) => void;
   select: (s: Selection) => void;
   pushLog: (e: Omit<LogEntry, "id" | "ts">) => void;
+  loadActivity: () => Promise<void>;
   onOrderEvent: (e: OrderEvent) => void;
   refresh: () => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -79,6 +81,9 @@ export const useStore = create<State>((set, get) => ({
       const what = d.action === "added" ? `добавлена в торговлю${d.auto ? " автоматически (PASS)" : ""}`
         : d.action === "removed" ? "убрана из торговли" : "изменены монеты";
       pushLog({ kind: "agent", tone: d.action === "added" ? "up" : "warn", text: `ЛАБОРАТОРИЯ ${d.code}: ${what}` });
+    } else if (kind === "scan" || kind === "lab_heartbeat") {
+      const lines = activityLines({ kind, ...d });
+      set((s) => ({ log: [...lines.reverse().map((l) => ({ ...l, id: ++logId })), ...s.log].slice(0, 300) }));
     } else if (kind === "lab_monitor") {
       if (d.action === "paused") pushLog({ kind: "agent", tone: "warn",
         text: `ЛАБОРАТОРИЯ ${d.code}: ${d.auto ? "автопауза" : "пауза"}${d.reason ? ` — ${d.reason}` : ""}` });
@@ -97,6 +102,17 @@ export const useStore = create<State>((set, get) => ({
   select: (selection) => set({ selection }),
   setWs: (wsConnected) => set({ wsConnected }),
   pushLog: (e) => set((s) => ({ log: [{ ...e, id: ++logId, ts: Date.now() }, ...s.log].slice(0, 300) })),
+  loadActivity: async () => {
+    try {
+      const rows = await api.activity(120);  // newest first: the journal is not empty after a reload
+      const past = rows.flatMap((a) => activityLines(a).reverse()).map((l) => ({ ...l, id: ++logId }));
+      set((s) => {
+        const newest = past.length ? past[0].ts : 0;
+        const live = s.log.filter((e) => e.ts > newest);
+        return { log: [...live, ...past].slice(0, 300) };
+      });
+    } catch { /* older gateway without the journal: live lines only */ }
+  },
   onOrderEvent: (e) => {
     const tone = e.status === "filled" ? "up" : e.status === "rejected" ? "down" : e.status === "canceled" ? "warn" : "dim";
     const who = e.source?.startsWith("system:") ? e.source.slice(7).toUpperCase() : (e.source ?? "");
