@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,6 +23,9 @@ log = structlog.get_logger(__name__)
 REST = "https://api.bybit.com"
 WS_LINEAR = "wss://stream.bybit.com/v5/public/linear"
 KLINE_LIMIT = 1000
+SYMBOLS_PER_WS = 5
+BOOK_EMIT_S = 0.25  # Bybit pushes orderbook.50 every 20 ms; the platform needs a fresh book, not every delta
+TICKER_EMIT_S = 1.0
 
 
 class BybitLinear(MarketDataAdapter):
@@ -69,7 +73,7 @@ class BybitLinear(MarketDataAdapter):
         self, symbol: str, timeframe: str, start: datetime, end: datetime | None = None
     ) -> list[Candle]:
         step = TIMEFRAMES[timeframe] * 1000
-        cursor = int(start.timestamp() * 1000)
+        cursor = int(start.timestamp() * 1000) // step * step  # off the bar grid, a bar is lost at every page edge
         end_ms = int((end or datetime.now(UTC)).timestamp() * 1000)
         out: dict[int, Candle] = {}
         while cursor < end_ms:
@@ -85,16 +89,28 @@ class BybitLinear(MarketDataAdapter):
         return [out[k] for k in sorted(out) if k + step <= now_ms]
 
     async def stream(self, symbols: list[str], timeframes: list[str]) -> AsyncIterator[MarketEvent]:
+        """One WebSocket per `SYMBOLS_PER_WS` symbols, all feeding one queue, so a slow consumer never stops the
+        sockets from being read (Bybit drops a connection whose reader falls behind: close code 1006)."""
         syms = [s.upper() for s in symbols]
+        queue: asyncio.Queue[MarketEvent] = asyncio.Queue()
+        groups = [syms[i:i + SYMBOLS_PER_WS] for i in range(0, len(syms), SYMBOLS_PER_WS)]
+        tasks = [asyncio.create_task(self._ws(g, timeframes, queue, n)) for n, g in enumerate(groups)]
+        tasks.append(asyncio.create_task(_report_backlog(queue, "bybit")))
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            for t in tasks:
+                t.cancel()
+
+    async def _ws(self, syms: list[str], timeframes: list[str], queue: asyncio.Queue[MarketEvent], n: int) -> None:
         args = [f"orderbook.{self.depth}.{s}" for s in syms]
         args += [f"publicTrade.{s}" for s in syms]
         args += [f"tickers.{s}" for s in syms]
         args += [f"allLiquidation.{s}" for s in syms]
         args += [f"kline.{parse.INTERVALS[tf]}.{s}" for s in syms for tf in timeframes]
-
-        async for ws in reconnecting(WS_LINEAR, name="bybit"):
-            books = {s: parse.LocalBook(s) for s in syms}
-            tickers = parse.TickerState()
+        async for ws in reconnecting(WS_LINEAR, name=f"bybit{n}"):
+            state = _State(syms)
             # Bybit caps args per request; subscribe in chunks of 10
             for i in range(0, len(args), 10):
                 await ws.send(orjson.dumps({"op": "subscribe", "args": args[i : i + 10]}).decode())
@@ -108,17 +124,27 @@ class BybitLinear(MarketDataAdapter):
                             log.error("bybit.subscribe_failed", msg=msg)
                         continue
                     try:
-                        for ev in _route(msg, topic, books, tickers):
-                            yield ev
+                        for ev in _route(msg, topic, state):
+                            queue.put_nowait(ev)
                     except _Resync:
                         log.warning("bybit.book_gap", topic=topic)
                         break  # reconnect -> fresh snapshots
                     except (KeyError, ValueError) as e:
                         log.warning("bybit.parse_error", topic=topic, error=str(e))
             except websockets.ConnectionClosed as e:
-                log.warning("bybit.ws_closed", code=e.code)
+                log.warning("bybit.ws_closed", group=n, code=e.code)
             finally:
                 pinger.cancel()
+
+    async def positioning(self, symbol: str, limit: int = 3) -> list[dict]:
+        """Bybit account long/short ratio (buyRatio / sellRatio of accounts) per 5m period."""
+        out = []
+        for item in await self._get("/v5/market/account-ratio", {"category": "linear", "symbol": symbol,
+                                                                  "period": "5min", "limit": limit}):
+            buy, sell = Decimal(item["buyRatio"]), Decimal(item["sellRatio"])
+            out.append({"ts": datetime.fromtimestamp(int(item["timestamp"]) / 1000, UTC),
+                        "ls_account": (buy / sell).quantize(Decimal("1E-8")) if sell > 0 else None})
+        return sorted(out, key=lambda r: r["ts"])
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -134,22 +160,51 @@ async def _ping(ws) -> None:
         await ws.send('{"op":"ping"}')
 
 
-def _route(msg, topic: str, books, tickers):
+class _State:
+    """Per-connection books and tickers. Deltas are applied as they come; the full book and the ticker are only
+    emitted every BOOK_EMIT_S / TICKER_EMIT_S per symbol (the rest of the platform reads the latest one)."""
+
+    def __init__(self, syms: list[str]) -> None:
+        self.books = {s: parse.LocalBook(s) for s in syms}
+        self.tickers = parse.TickerState()
+        self.book_at: dict[str, float] = {}
+        self.ticker_at: dict[str, float] = {}
+
+    @staticmethod
+    def due(store: dict[str, float], key: str, every: float) -> bool:
+        now = time.monotonic()
+        if now - store.get(key, -1e9) >= every:
+            store[key] = now
+            return True
+        return False
+
+
+def _route(msg, topic: str, st: _State):
     data, ts = msg["data"], int(msg["ts"])
     kind = topic.split(".", 1)[0]
     if kind == "orderbook":
-        book = books[data["s"]]
+        book = st.books[data["s"]]
         if not book.apply(msg["type"], data):
             raise _Resync
-        yield book.snapshot(parse.ms(int(msg.get("cts", ts))))
+        if st.due(st.book_at, data["s"], BOOK_EMIT_S) or msg["type"] == "snapshot":
+            yield book.snapshot(parse.ms(int(msg.get("cts", ts))))
     elif kind == "publicTrade":
         for item in data:
             yield parse.public_trade(item)
     elif kind == "tickers":
-        yield tickers.apply(data, ts)
+        snap = st.tickers.apply(data, ts)
+        if st.due(st.ticker_at, data["symbol"], TICKER_EMIT_S):
+            yield snap
     elif kind == "allLiquidation":
         for item in data:
             yield parse.liquidation(item)
     elif kind == "kline":
         for item in data:
             yield parse.kline_ws(topic, item)
+
+
+async def _report_backlog(queue: asyncio.Queue, name: str) -> None:
+    while True:
+        await asyncio.sleep(60)
+        if queue.qsize() > 1000:
+            log.warning(f"{name}.backlog", events=queue.qsize())

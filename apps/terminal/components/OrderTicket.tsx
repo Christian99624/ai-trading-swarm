@@ -76,7 +76,7 @@ export function OrderTicket() {
       <div className="panel-title">Ордер · {sel.venue.toUpperCase()} {sel.symbol}</div>
       <div className="p-2 space-y-2">
         <div className="grid grid-cols-2 gap-1">
-          <button className={`btn ${side === "buy" ? "bg-up text-black" : "bg-panel2 text-dim"}`} onClick={() => setSide("buy")}>BUY / LONG</button>
+          <button className={`btn ${side === "buy" ? "bg-up text-white" : "bg-panel2 text-dim"}`} onClick={() => setSide("buy")}>BUY / LONG</button>
           <button className={`btn ${side === "sell" ? "bg-down text-white" : "bg-panel2 text-dim"}`} onClick={() => setSide("sell")}>SELL / SHORT</button>
         </div>
         <div className="flex gap-2 text-[11px]">
@@ -114,7 +114,7 @@ export function OrderTicket() {
           <span>Убыток на SL</span><span className="text-right text-down">{lossAtSl !== null ? num(lossAtSl) : "—"}</span>
           <span>R/R</span><span className="text-right text-text">{rr !== null ? rr.toFixed(2) : "—"}</span>
         </div>
-        <button className={`btn w-full ${side === "buy" ? "bg-up text-black" : "bg-down text-white"}`}
+        <button className={`btn w-full ${side === "buy" ? "bg-up text-white" : "bg-down text-white"}`}
           disabled={busy || !qty || kill?.on} onClick={submit}>
           {kill?.on ? "KILL SWITCH ВКЛЮЧЁН" : busy ? "Проверка риска…" : `${side === "buy" ? "КУПИТЬ" : "ПРОДАТЬ"} ${qty || ""}`}
         </button>

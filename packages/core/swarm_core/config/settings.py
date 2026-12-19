@@ -19,7 +19,10 @@ class Settings(BaseSettings):
     venues: list[str] = Field(default=["binance", "bybit"])
     symbols: list[str] = Field(
         default=["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
-                 "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"]
+                 "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT",
+                 # 18.12.2026: +15 by 24h turnover on Bybit, listed on both venues
+                 "ENAUSDT", "NEARUSDT", "WLDUSDT", "1000PEPEUSDT", "ADAUSDT", "SUIUSDT", "AAVEUSDT", "INJUSDT",
+                 "UNIUSDT", "AVAXUSDT", "ONDOUSDT", "XLMUSDT", "FILUSDT", "HBARUSDT", "ARBUSDT"]
     )
     timeframes: list[str] = Field(default=["1m", "5m", "15m", "1h", "4h"])
     backfill_days: int = 7
@@ -66,6 +69,15 @@ class Settings(BaseSettings):
     agent_venue: str = "bybit"  # venue the agents trade on (paper)
     agent_timeframe: str = "5m"  # decisions run on each closed candle of this timeframe
     agents_approval: str = "auto"  # auto: paper orders go straight to Risk | manual: Semi-Auto, user confirms
+    # Entry Agent setups risk this share of risk_per_trade: at 1% their 2021-2026 backtest draws down ~30%,
+    # above the 10% platform limit. Strategy Lab trades keep the full risk_per_trade.
+    setup_risk_mult: Decimal = Decimal("0.25")
+    # setups that lose in the 2021-2026 test even with the ML filter (PF 0.5-0.7): minimum risk, 0.1% at 1%
+    setup_risk: dict[str, Decimal] = Field(default={"breakout": Decimal("0.1"), "range_reversion": Decimal("0.1"),
+                                                    "vwap_reversion": Decimal("0.1")})
+    # breakout on a stop so tight that fees and slippage eat over a quarter of the risk loses -0.62R a trade in
+    # the 2024-26 test; with the cap it loses -0.18R (16% of the trades are left). Checked before entry.
+    setup_max_cost_r: dict[str, Decimal] = Field(default={"breakout": Decimal("0.25")})
     consensus_threshold: float = 0.45
     proposal_ttl_s: int = 120
     news_poll_s: int = 120

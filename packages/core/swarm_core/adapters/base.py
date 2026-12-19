@@ -37,5 +37,10 @@ class MarketDataAdapter(abc.ABC):
     def stream(self, symbols: list[str], timeframes: list[str]) -> AsyncIterator[MarketEvent]:
         """Live, normalized events. Reconnects internally; yields forever."""
 
+    async def positioning(self, symbol: str, limit: int = 3) -> list[dict]:
+        """Long/short ratios and taker buy/sell ratio per 5m period: dicts with ts (datetime, period start),
+        ls_account, ls_top_position, taker_buy_sell (Decimal or None). Default: not offered."""
+        return []
+
     async def aclose(self) -> None:  # pragma: no cover - default no-op
         return None

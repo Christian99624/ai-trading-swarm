@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 from sqlalchemy import Integer, cast, desc, func, literal_column, select
 from swarm_core.analytics.metrics import Trade, agent_attribution, by_hour, equity_stats, group, summarize
-from swarm_core.db.models import BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow
+from swarm_core.db.models import Account, BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow
 
 from services.gateway.deps import Session, api, default_account
 
@@ -68,8 +68,15 @@ async def _equity_points(acc: UUID, days: int, bucket_minutes: int) -> tuple[lis
             start = await s.scalar(select(BalanceSnapshotRow.equity)
                                    .where(BalanceSnapshotRow.account_id == acc, BalanceSnapshotRow.ts < since)
                                    .order_by(desc(BalanceSnapshotRow.ts)).limit(1))
+        if start is None:  # no snapshot before the period: the account itself starts inside it
+            start = await s.scalar(select(Account.starting_balance).where(Account.id == acc))
         pts = [(b, Decimal(eq)) for b, eq in (await s.execute(q)).all()]
     return pts, start
+
+
+async def _account_start(acc: UUID) -> datetime | None:
+    async with Session() as s:
+        return await s.scalar(select(Account.created_at).where(Account.id == acc))
 
 
 def _bucket_for(days: int) -> int:
@@ -82,7 +89,8 @@ async def summary(days: int = Query(30, ge=0, le=3650), source: Source = "all") 
     acc = await default_account()
     trades = await load_trades(acc, days, source)
     pts, start = await _equity_points(acc, days, STATS_BUCKET_MIN)
-    since = _since(days)
+    # decisions carry no account: count them from the start of this account, not from older ones
+    since = max((t for t in (_since(days), await _account_start(acc)) if t is not None), default=None)
     async with Session() as s:
         dq = select(DecisionRow.status, func.count()).group_by(DecisionRow.status)
         vq = (select(DecisionStepRow.agent_code, func.count()).where(DecisionStepRow.stance == "block")

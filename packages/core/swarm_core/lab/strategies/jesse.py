@@ -46,6 +46,7 @@ def _plan(df, long, exit_long, short=None, exit_short=None, sl=None, tp=None, ex
 
 class JsDonchian(LabStrategy):
     code = "js_donchian"
+    limit_entry = True
     name = "Donchian breakout + SMA200"
     source = f"{REPO}/Donchian/__init__.py"
     license = LICENSE
@@ -249,6 +250,7 @@ class JsTradingViewRSI(LabStrategy):
 
 class JsDualThrust(LabStrategy):
     code = "js_dual_thrust"
+    limit_entry = True
     name = "Dual Thrust"
     source = f"{REPO}/DUAL_THRUST/__init__.py"
     license = LICENSE

@@ -8,7 +8,7 @@ Consensus:
 - Entry must propose a side with levels
 - the Market Analyst must not point the opposite way
 - weighted score of directional votes (agreeing +, opposing -, neutral 0) must reach the threshold
-- size = Risk Manager qty x Hedge size_mult x Strategy size_mult, floored to the lot size
+- size = Risk Manager qty x min(1, Hedge size_mult x Strategy size_mult), floored to the lot size
 """
 
 from __future__ import annotations
@@ -86,10 +86,12 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
     if rm is None or "qty" not in rm.data:
         return Decision("no_trade", "Risk Manager не дал размер", opinions=opinions, votes=votes)
     qty = Decimal(rm.data["qty"])
+    mult = Decimal(1)
     for code in ("hedge", "strategy"):
         o = by.get(code)
         if o is not None:
-            qty *= Decimal(str(o.data.get("size_mult", 1.0)))
+            mult *= Decimal(str(o.data.get("size_mult", 1.0)))
+    qty *= min(mult, Decimal(1))  # Risk Manager qty already uses the full risk budget: a good streak never exceeds it
     qty = (qty / lot_size).to_integral_value(rounding=ROUND_DOWN) * lot_size
     if qty <= 0:
         return Decision("no_trade", "размер после корректировок меньше лота", opinions=opinions, votes=votes)

@@ -23,6 +23,20 @@ dependencies = [
   "ta-lib>=0.6",
 ]
 
+[project.optional-dependencies]
+# ML/RL plan (docs/ml-rl-plan.md). Only the ml-trainer image installs these; trading containers stay lean.
+ml = [
+  "lightgbm>=4.5",
+  "scikit-learn>=1.6",
+  "pyarrow>=18",
+]
+# Stage 5 (RL). Stable-Baselines3 pulls PyTorch; install the CPU wheel from download.pytorch.org first,
+# the PyPI wheel brings ~3 GB of CUDA libraries the VPS cannot use.
+rl = [
+  "gymnasium>=1.0",
+  "stable-baselines3>=2.4",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { AutoAddSwitch, LAB_COINS, LabLiveDialog, RemoveLabDialog } from "@/components/LabLive";
+import { verdictPill } from "@/components/Lab";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -22,8 +23,19 @@ const SHORT_NAME: Record<string, string> = {
 
 const STATUS: Record<string, string> = {
   no_trade: "нет сделки", proposed: "предложено", awaiting_user: "ждёт", submitted: "отправлено",
-  executed: "в позиции", rejected: "отклонено", expired: "истекло", closed: "закрыто",
+  executed: "в позиции", open: "в работе", rejected: "отклонено", expired: "истекло", closed: "закрыто",
 };
+const STATUS_PILL: Record<string, { cls: string; icon: string }> = {
+  no_trade: { cls: "pill-off", icon: "·" }, proposed: { cls: "pill-wait", icon: "◔" }, awaiting_user: { cls: "pill-wait", icon: "◔" },
+  submitted: { cls: "pill-run", icon: "◌" }, executed: { cls: "pill-run", icon: "◌" }, open: { cls: "pill-run", icon: "◌" }, closed: { cls: "pill-ok", icon: "✓" },
+  rejected: { cls: "pill-no", icon: "✕" }, expired: { cls: "pill-off", icon: "◷" },
+};
+
+/** Decision status as a block-explorer pill: purple in progress, green done, white waiting, red refused. */
+export function StatusPill({ status }: { status: string }) {
+  const p = STATUS_PILL[status] ?? { cls: "pill-off", icon: "·" };
+  return <span className={`pill ${p.cls}`}><span aria-hidden>{p.icon}</span>{STATUS[status] ?? status}</span>;
+}
 
 function ago(ts: string): string {
   const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
@@ -141,7 +153,7 @@ export function ProposalsPanel() {
               <span className="text-up"><span className="text-dim">TP </span>{fmtPrice(p.take_profit)}</span>
             </div>
             <div className="flex gap-1">
-              <button className="btn flex-1 bg-up/80 text-black !py-0.5" onClick={() => act(() => api.confirmProposal(p.id))}>
+              <button className="btn flex-1 bg-up text-white !py-0.5" onClick={() => act(() => api.confirmProposal(p.id))}>
                 Подтвердить
               </button>
               <button className="btn flex-1 bg-panel2 border border-line !py-0.5" onClick={() => act(() => api.rejectProposal(p.id))}>
@@ -183,12 +195,10 @@ export function DecisionLog() {
               <tr key={d.id} className="cursor-pointer hover:bg-panel2" onClick={() => setOpen(d.id)}>
                 <td className="tabular-nums text-dim">{new Date(d.ts).toLocaleTimeString("en-GB")}</td>
                 <td>{d.symbol} {d.side && <span className={d.side === "long" ? "text-up" : "text-down"}>{d.side.toUpperCase()}</span>}</td>
-                <td className={d.status === "no_trade" ? "text-dim" : d.status === "rejected" ? "text-down" : "text-accent"}>
-                  {STATUS[d.status] ?? d.status}
-                </td>
+                <td><StatusPill status={d.status} /></td>
                 <td className="space-x-1">
                   {d.steps.map((s) => (
-                    <span key={s.agent} className={`px-1 rounded bg-panel2 ${STANCE[s.stance].cls}`}
+                    <span key={s.agent} className={`chip ${STANCE[s.stance].cls}`}
                       title={`${s.agent}: ${s.stance} ${Math.round(s.confidence * 100)}%`}>{SHORT_NAME[s.agent] ?? s.agent}</span>
                   ))}
                 </td>
@@ -216,55 +226,78 @@ export function DecisionTrace() {
   }, [id]);
   if (!id) return null;
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
-      <div className="panel w-[880px] max-w-[calc(100vw-12px)] max-h-[85vh] flex flex-col max-md:max-h-[92dvh]" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 bg-[#0f172955] backdrop-blur-[3px] z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
+      <div className="panel !bg-bg w-[880px] max-w-[calc(100vw-12px)] max-h-[85vh] flex flex-col max-md:max-h-[92dvh]" onClick={(e) => e.stopPropagation()}>
         <div className="panel-title">
           Трейс решения {d && `· ${d.symbol} · ${new Date(d.ts).toLocaleString("en-GB")}`}
           <button className="ml-auto text-dim hover:text-text normal-case" onClick={() => setOpen(null)}>✕</button>
         </div>
         {!d ? <div className="p-4 text-dim">{err ?? "загрузка…"}</div> : (
-          <div className="overflow-auto p-3 space-y-3 text-[11px]">
-            <div className="flex gap-4 flex-wrap">
-              <span>Статус: <span className="text-accent">{STATUS[d.status] ?? d.status}</span></span>
-              {d.strategy && <span>Стратегия: {d.strategy}</span>}
-              {d.confidence !== null && <span>Консенсус: {num(d.confidence, 2)}</span>}
-              {d.order && <span>Ордер: {d.order.status}{d.order.avg_price ? ` @ ${fmtPrice(d.order.avg_price)}` : ""}
-                {d.order.reason ? ` · ${d.order.reason}` : ""}</span>}
-              {d.r_multiple && <span className={pnlClass(d.r_multiple)}>Итог: {signed(d.r_multiple, 2)}R ({signed(d.realized_pnl)} USDT)</span>}
+          <div className="overflow-auto p-4 space-y-4 text-[11.5px]">
+            <div className="flex gap-3 flex-wrap items-center">
+              <StatusPill status={d.status} />
+              {d.strategy && <span className="chip">{d.strategy}</span>}
+              {d.confidence !== null && <span className="text-dim">консенсус <span className="text-text tabular-nums">{num(d.confidence, 2)}</span></span>}
+              {d.r_multiple && <span className={`tabular-nums ${pnlClass(d.r_multiple)}`}>{signed(d.r_multiple, 2)}R · {signed(d.realized_pnl)} USDT</span>}
             </div>
-            <div className="text-text">{d.summary}</div>
+            <div className="text-[20px] font-extrabold tracking-[-0.02em] leading-snug">{d.summary}</div>
             {d.proposal && (
-              <div className="grid grid-cols-5 gap-2 tabular-nums bg-panel2 p-2 rounded max-md:grid-cols-2">
-                <span>{d.proposal.side === "buy" ? "LONG" : "SHORT"} {num(d.proposal.qty, 4)}</span>
-                <span>вход {fmtPrice(d.proposal.entry)}</span>
-                <span className="text-down">SL {fmtPrice(d.proposal.stop_loss)}</span>
-                <span className="text-up">TP {fmtPrice(d.proposal.take_profit)}</span>
-                <span>R:R {num(d.proposal.rr, 2)}</span>
+              <div className="grid grid-cols-5 gap-px bg-line rounded-md overflow-hidden tabular-nums max-md:grid-cols-2">
+                {[["Сторона", d.proposal.side === "buy" ? "LONG" : "SHORT", d.proposal.side === "buy" ? "text-up" : "text-down"],
+                  ["Объём", num(d.proposal.qty, 4), ""], ["Вход", fmtPrice(d.proposal.entry), ""],
+                  ["Стоп", fmtPrice(d.proposal.stop_loss), "text-down"], ["Тейк", fmtPrice(d.proposal.take_profit), "text-up"],
+                ].map(([k, v, c]) => (
+                  <div key={k} className="bg-panel2 px-3 py-2">
+                    <div className="text-dim text-[10.5px] font-sans">{k}</div><div className={`text-[13px] ${c}`}>{v}</div>
+                  </div>
+                ))}
               </div>
             )}
-            <div className="space-y-2">
-              {d.steps.map((s) => (
-                <div key={s.order} className="border border-line rounded p-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-dim tabular-nums">{s.order + 1}.</span>
-                    <span className="font-semibold">{s.agent}</span>
-                    <span className={STANCE[s.stance].cls}>{STANCE[s.stance].label}</span>
-                    <span className="text-dim">{Math.round(s.confidence * 100)}%</span>
-                    {typeof s.output.vote === "number" && <span className="text-dim">голос {signed(s.output.vote, 3)}</span>}
-                    <span className="ml-auto text-dim">{s.latency_ms} мс
-                      {s.llm_model ? ` · ${s.llm_model} ${s.llm_input_tokens}/${s.llm_output_tokens} tok $${num(s.llm_cost_usd ?? 0, 4)}` : ""}
-                    </span>
+            <div>
+              <div className="text-[12px] font-bold text-[#6b7488] mb-2">
+                Путь решения · {d.steps.length} шагов{d.order ? " → исполнение" : ""}
+              </div>
+              <div className="relative pl-5">
+                <div className="absolute left-[5px] top-3 bottom-3 dotted-v" />
+                {d.steps.map((s) => (
+                  <div key={s.order} className="relative mb-2">
+                    <span className="absolute -left-[18px] top-[16px] w-[7px] h-[7px] rounded-full bg-accent" />
+                    <div className="bg-panel border border-line rounded-xl shadow-[0_1px_3px_#0f172910]">
+                      <div className="px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold">{s.agent}</span>
+                          <span className="text-dim">/</span>
+                          <span className={`mono ${STANCE[s.stance].cls}`}>{STANCE[s.stance].label}</span>
+                          <span className="chip tabular-nums">{Math.round(s.confidence * 100)}%</span>
+                          {typeof s.output.vote === "number" && <span className="chip tabular-nums">голос {signed(s.output.vote, 3)}</span>}
+                          <span className="ml-auto text-dim tabular-nums text-[10.5px]">{s.latency_ms} мс
+                            {s.llm_model ? ` · ${s.llm_model} ${s.llm_input_tokens}/${s.llm_output_tokens} tok $${num(s.llm_cost_usd ?? 0, 4)}` : ""}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[#4a5468]">{s.rationale}</div>
+                        {s.error && <div className="text-down mt-1">ошибка: {s.error}</div>}
+                        {s.output.data && Object.keys(s.output.data).length > 0 && (
+                          <details className="mt-1">
+                            <summary className="text-dim cursor-pointer">данные</summary>
+                            <pre className="text-[10px] text-dim whitespace-pre-wrap">{JSON.stringify(s.output.data, null, 1)}</pre>
+                          </details>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-1">{s.rationale}</div>
-                  {s.error && <div className="text-down mt-1">ошибка: {s.error}</div>}
-                  {s.output.data && Object.keys(s.output.data).length > 0 && (
-                    <details className="mt-1">
-                      <summary className="text-dim cursor-pointer">данные</summary>
-                      <pre className="text-[10px] text-dim whitespace-pre-wrap">{JSON.stringify(s.output.data, null, 1)}</pre>
-                    </details>
-                  )}
-                </div>
-              ))}
+                ))}
+                {d.order && (
+                  <div className="relative">
+                    <span className="absolute -left-[18px] top-[14px] w-[7px] h-[7px] rounded-full bg-up" />
+                    <div className="bg-panel border border-line rounded-xl shadow-[0_1px_3px_#0f172910] px-3 py-2 flex items-center gap-2">
+                      <span className="font-medium">Исполнение</span><span className="text-dim">/ {d.venue}</span>
+                      <span className="chip">{d.order.status}</span>
+                      {d.order.avg_price && <span className="tabular-nums">@ {fmtPrice(d.order.avg_price)}</span>}
+                      {d.order.reason && <span className="text-dim">{d.order.reason}</span>}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
             {d.messages.length > 0 && (
               <details>
@@ -292,6 +325,11 @@ export function StrategiesTable() {
   const [edit, setEdit] = useState<StrategyInfo | null>(null);
   const [removing, setRemoving] = useState<StrategyInfo | null>(null);
   const [auto, setAuto] = useState<boolean | null>(null);
+  // Coins the lab tests (LAB_SYMBOLS on the server); the built-in list is only a fallback while it loads.
+  const [labCoins, setLabCoins] = useState<string[]>(LAB_COINS);
+  useEffect(() => {
+    void api.labResults().then((d) => { if (d.live?.symbols?.length) setLabCoins(d.live.symbols); }).catch(() => {});
+  }, []);
   const load = () => {
     void api.strategies().then(setRows).catch(() => {});
     void api.labLive().then((d) => setAuto(d.auto_add)).catch(() => {});
@@ -309,7 +347,7 @@ export function StrategiesTable() {
       <span className="text-dim">Добавить стратегию: вкладка «Лаборатория», кнопка «+»</span>
     </div>
     {edit && <LabLiveDialog code={lab(edit)} name={edit.name} verdict={edit.verdict} reasons={[]} editing
-      timeframe={edit.timeframe ?? ""} all={LAB_COINS} initial={edit.symbols ?? []} onClose={() => setEdit(null)}
+      timeframe={edit.timeframe ?? ""} all={[...new Set([...labCoins, ...(edit.symbols ?? [])])]} initial={edit.symbols ?? []} onClose={() => setEdit(null)}
       onSave={(s) => api.labSymbols(lab(edit), s)} onDone={load} />}
     {removing && <RemoveLabDialog code={lab(removing)} name={removing.name} onClose={() => setRemoving(null)} onDone={load} />}
     <table className="grid-table text-[11px]">
@@ -320,8 +358,7 @@ export function StrategiesTable() {
             <td>{r.name} <span className="text-dim">{lab(r)}</span></td>
             <td className={r.source === "lab" ? "text-accent" : "text-dim"}>{r.source === "lab" ? "Лаборатория" : "Агенты"}
               {r.added_by === "agent:lab" && <span className="text-dim"> · авто</span>}</td>
-            <td className={r.verdict === "PASS" ? "text-up" : r.verdict === "REJECT" ? "text-down" : r.verdict ? "text-accent" : "text-dim"}>
-              {r.verdict ?? "—"}</td>
+            <td>{r.verdict ? <span className={verdictPill(r.verdict)}>{r.verdict}</span> : <span className="text-dim">—</span>}</td>
             <td className="text-dim">{r.timeframe ?? "—"}</td>
             <td className="text-dim">{r.symbols ? r.symbols.map((x) => x.replace("USDT", "")).join(" ") : "все"}</td>
             <td className={r.enabled ? "text-up" : "text-down"} title={r.disabled_reason ?? ""}>

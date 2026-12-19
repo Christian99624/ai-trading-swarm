@@ -12,7 +12,8 @@ from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Stance
 from swarm_core.indicators.ta import correlation, returns
 
 HIGH_CORR = 0.8
-MAX_CORRELATED_SAME_SIDE = 2
+MAX_CORRELATED_SAME_SIDE = 2  # Strategy Lab trades (their backtest held several at once)
+MAX_CORRELATED_SETUPS = 1  # Entry Agent setups: one bet per market direction, not the same short on three coins
 
 
 class HedgeAgent(BaseAgent):
@@ -49,8 +50,9 @@ class HedgeAgent(BaseAgent):
         if side is None:
             return self.opinion(Stance.INFO, 1, "нет сигнала на вход, только отчёт по корреляциям",
                                 data=data | {"size_mult": 1.0})
-        if same_side_corr >= MAX_CORRELATED_SAME_SIDE:
-            return self.opinion(Stance.BLOCK, 1, f"уже {same_side_corr} сильно коррелированных позиции в ту же сторону",
+        lab = (entry.strategy or "").startswith("lab:")
+        if same_side_corr >= (MAX_CORRELATED_SAME_SIDE if lab else MAX_CORRELATED_SETUPS):
+            return self.opinion(Stance.BLOCK, 1, f"сильно коррелированных позиций в ту же сторону уже: {same_side_corr}",
                                 data=data | {"size_mult": 0.0})
         if same_side_corr == 1:
             return self.opinion(Stance.INFO, 1, "есть коррелированная позиция в ту же сторону: размер уменьшен вдвое",

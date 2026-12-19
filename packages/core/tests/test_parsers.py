@@ -2,6 +2,7 @@
 
 from decimal import Decimal as D
 
+import pytest
 from swarm_core.adapters.binance import parse as bn
 from swarm_core.adapters.bybit import parse as bb
 from swarm_core.domain.models import Side
@@ -79,3 +80,124 @@ def test_bybit_ticker_merge():
               "openInterest": "500"}, 1)
     snap = st.apply({"symbol": "BTCUSDT", "markPrice": "101"}, 2)
     assert snap.mark_price == D("101") and snap.open_interest == D("500")
+
+
+def test_bybit_book_and_ticker_are_thinned_but_deltas_applied(monkeypatch):
+    from swarm_core.adapters.bybit import client as bc
+
+    clock = [100.0]
+    monkeypatch.setattr(bc.time, "monotonic", lambda: clock[0])
+    st = bc._State(["BTCUSDT"])
+
+    def book(kind, u, bids):
+        return {"topic": "orderbook.50.BTCUSDT", "type": kind, "ts": 1700000000000,
+                "data": {"s": "BTCUSDT", "u": u, "b": bids, "a": [["101", "1"]]}}
+
+    out = list(bc._route(book("snapshot", 1, [["100", "1"]]), "orderbook.50.BTCUSDT", st))
+    assert len(out) == 1  # snapshot always goes out
+    clock[0] += 0.05
+    assert list(bc._route(book("delta", 2, [["100.5", "2"]]), "orderbook.50.BTCUSDT", st)) == []
+    clock[0] += 0.3
+    [b] = list(bc._route(book("delta", 3, [["100", "0"]]), "orderbook.50.BTCUSDT", st))
+    assert [str(x.price) for x in b.bids] == ["100.5"]  # the skipped delta was still applied
+    tick = {"topic": "tickers.BTCUSDT", "ts": 1700000000000, "data": {"symbol": "BTCUSDT", "markPrice": "100"}}
+    assert len(list(bc._route(tick, "tickers.BTCUSDT", st))) == 1
+    tick["data"] = {"symbol": "BTCUSDT", "markPrice": "101"}
+    assert list(bc._route(tick, "tickers.BTCUSDT", st)) == []
+    clock[0] += 1.1
+    [t] = list(bc._route({**tick, "data": {"symbol": "BTCUSDT", "fundingRate": "0.0001"}}, "tickers.BTCUSDT", st))
+    assert str(t.mark_price) == "101" and str(t.funding_rate) == "0.0001"
+
+
+async def test_market_data_batches_trades(monkeypatch):
+    from swarm_core.bus import streams as S
+
+    from services.market_data.main import MarketDataService
+
+    sent = []
+
+    class Pipe:
+        def xadd(self, stream, fields, **kw):
+            sent.append((stream, fields["kind"]))
+
+        async def execute(self):
+            return None
+
+    class R:
+        def pipeline(self, transaction=False):
+            return Pipe()
+
+    svc = MarketDataService.__new__(MarketDataService)
+    svc._trades = [{"kind": "trade", "data": b"{}"}] * 3
+    svc.bus = type("B", (), {"r": R()})()
+    await svc.flush_trades()
+    assert sent == [(S.MD_TRADES, "trade")] * 3 and svc._trades == []
+
+
+async def test_market_data_streams_while_backfilling(monkeypatch):
+    import asyncio
+
+    from services.market_data import main as M
+
+    seen, filled = [], []
+
+    class Fake:
+        async def stream(self, symbols, tfs):
+            for i in range(3):
+                yield i
+            raise RuntimeError("stop")
+
+    async def bootstrap(name, adapter, backfill=True):
+        assert backfill is False
+
+    async def backfill(name, adapter, symbols):
+        await asyncio.sleep(5)
+        filled.append(1)
+
+    async def on_event(ev):
+        seen.append(ev)
+
+    svc = M.MarketDataService.__new__(M.MarketDataService)
+    svc.cfg = type("C", (), {"symbols": ["BTCUSDT"], "timeframes": ["1m"]})()
+
+    class R:
+        async def set(self, *a, **k):
+            return None
+
+    svc.bus = type("B", (), {"r": R()})()
+    monkeypatch.setitem(M.ADAPTERS, "fake", Fake)
+    monkeypatch.setattr(svc, "bootstrap", bootstrap)
+    monkeypatch.setattr(svc, "backfill", backfill)
+    monkeypatch.setattr(svc, "on_event", on_event)
+    with pytest.raises(RuntimeError):
+        await svc._run_venue_once("fake")
+    assert seen == [0, 1, 2] and not filled  # live events did not wait for the history
+
+
+async def test_positioning_parsers():
+    import httpx
+    from swarm_core.adapters.binance.client import BinanceFutures
+    from swarm_core.adapters.bybit.client import BybitLinear
+
+    def bn_handler(req: httpx.Request) -> httpx.Response:
+        key = "buySellRatio" if "taker" in req.url.path else "longShortRatio"
+        val = {"globalLongShortAccountRatio": "1.5", "topLongShortPositionRatio": "0.9",
+               "takerlongshortRatio": "1.1"}[req.url.path.rsplit("/", 1)[1]]
+        return httpx.Response(200, json=[{"symbol": "BTCUSDT", key: val, "timestamp": 1700000100000},
+                                         {"symbol": "BTCUSDT", key: val, "timestamp": 1700000400000}])
+
+    bn = BinanceFutures(http=httpx.AsyncClient(base_url="https://fapi.binance.com",
+                                               transport=httpx.MockTransport(bn_handler)))
+    rows = await bn.positioning("BTCUSDT", 2)
+    assert len(rows) == 2 and rows[0]["ls_account"] == D("1.5") and rows[0]["ls_top_position"] == D("0.9")
+    assert rows[1]["taker_buy_sell"] == D("1.1") and rows[0]["ts"] < rows[1]["ts"]
+
+    def bb_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"retCode": 0, "result": {"list": [
+            {"symbol": "BTCUSDT", "buyRatio": "0.6", "sellRatio": "0.4", "timestamp": "1700000400000"},
+            {"symbol": "BTCUSDT", "buyRatio": "0.5", "sellRatio": "0.5", "timestamp": "1700000100000"}]}})
+
+    bb = BybitLinear(http=httpx.AsyncClient(base_url="https://api.bybit.com",
+                                            transport=httpx.MockTransport(bb_handler)))
+    rows = await bb.positioning("BTCUSDT", 2)
+    assert [r["ls_account"] for r in rows] == [D("1"), D("1.5")]

@@ -23,6 +23,7 @@ from swarm_core.db.models import (
     AuditLogRow,
     BalanceSnapshotRow,
     CandleRow,
+    DecisionRow,
     FillRow,
     FlowBarRow,
     InstrumentRow,
@@ -76,7 +77,7 @@ async def bybit_demo_status() -> dict[str, Any]:
 
 @app.get(f"{api}/system/mode")
 async def mode() -> dict[str, Any]:
-    return {"mode": "paper", "live_trading_enabled": cfg.live_trading_enabled}
+    return {"mode": cfg.execution_mode, "live_trading_enabled": cfg.live_trading_enabled}
 
 
 @app.get(f"{api}/venues")
@@ -191,13 +192,22 @@ def _order_dict(r: OrderRow) -> dict[str, Any]:
 @app.get(f"{api}/orders")
 async def orders(status: str | None = None, limit: int = Query(200, le=1000)) -> list[dict[str, Any]]:
     async with Session() as s:
-        q = select(OrderRow).order_by(desc(OrderRow.created_at)).limit(limit)
+        q = (select(OrderRow, DecisionRow.strategy_code)
+             .outerjoin(DecisionRow, DecisionRow.id == OrderRow.decision_id)
+             .order_by(desc(OrderRow.created_at)).limit(limit))
         if status == "open":
             q = q.where(OrderRow.status.in_(["new", "partially_filled"]), OrderRow.type == "limit")
         elif status:
             q = q.where(OrderRow.status == status)
-        rows = (await s.scalars(q)).all()
-    return [_order_dict(r) for r in rows]
+        rows = (await s.execute(q)).all()
+    out = []
+    for r, strategy in rows:
+        d = _order_dict(r) | {"strategy": strategy or None, "valid_until": None}
+        if r.type == "limit" and r.status in ("new", "partially_filled"):
+            lim = await bus.get_json(f"agents:limit:{r.client_order_id}")  # a lab limit rests until its bar ends
+            d["valid_until"] = (lim or {}).get("valid_until")
+        out.append(d)
+    return out
 
 
 @app.get(f"{api}/orders/{{client_order_id}}/risk")

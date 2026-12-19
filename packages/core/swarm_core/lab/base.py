@@ -125,6 +125,16 @@ class LabStrategy:
     def plan(self, data: Data) -> Plan:
         raise NotImplementedError
 
+    live_limits: ClassVar[bool] = False  # True: `pending` gives the resting orders, so it can trade live
+    # True: live, a market entry becomes a limit at the signal close for the next bar (maker fee instead of
+    # taker; backtested on 2024-26: same trades, 0-6% unfilled, higher PF for every strategy that sets it)
+    limit_entry: ClassVar[bool] = False
+
+    def pending(self, data: Data) -> list[Order]:
+        """Stop/limit orders that would rest during the bar after the last closed one (live trading of strategies
+        whose plan only knows an order once the next bar has touched it). Default: none."""
+        return []
+
     def frame(self, data: Data) -> pd.DataFrame:
         return data.get(self.timeframe)
 

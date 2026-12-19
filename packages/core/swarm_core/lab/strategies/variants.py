@@ -39,25 +39,33 @@ def with_stop(cls: type[LabStrategy]) -> type[LabStrategy]:
 
     return type(cls.__name__ + "Stop", (cls,), {
         "code": cls.code + "_stop", "name": cls.name + " +stop 3ATR", "sizing": "risk", "plan": plan,
+        "live_limits": False,
         "variant_of": cls.code,
         "improvement": "защитный стоп 3 x ATR14 и размер по риску 1% вместо всего баланса без стопа",
     })
 
 
 def with_cost_filter(cls: type[LabStrategy]) -> type[LabStrategy]:
-    def plan(self, data: Data) -> Plan:
-        p = cls.plan(self, data)
+    def keep(self, data: Data, orders: list) -> list:
         c = self.frame(data)["close"].to_numpy(float)
-        keep = []
-        for od in p.orders:
+        out = []
+        for od in orders:
             ref = od.price if od.price is not None else c[od.i]
             if od.sl is not None and abs(ref - od.sl) / ref >= MIN_STOP_FRAC:
-                keep.append(od)
-        p.orders = keep
+                out.append(od)
+        return out
+
+    def plan(self, data: Data) -> Plan:
+        p = cls.plan(self, data)
+        p.orders = keep(self, data, p.orders)
         return p
 
+    def pending(self, data: Data) -> list:
+        return keep(self, data, cls.pending(self, data))
+
     return type(cls.__name__ + "Cost", (cls,), {
-        "code": cls.code + "_cf", "name": cls.name + " +cost filter", "plan": plan, "variant_of": cls.code,
+        "code": cls.code + "_cf", "name": cls.name + " +cost filter", "plan": plan, "pending": pending,
+        "variant_of": cls.code,
         "improvement": "пропуск сетапов со стопом ближе 0.6% цены: на Binance комиссии и проскальзывание "
                        "съедают там больше 0.23R",
     })
@@ -76,7 +84,8 @@ def with_trend_filter(cls: type[LabStrategy]) -> type[LabStrategy]:
         return p
 
     return type(cls.__name__ + "Trend", (cls,), {
-        "code": cls.code + "_trend", "name": cls.name + " +trend 1D SMA100", "plan": plan, "variant_of": cls.code,
+        "code": cls.code + "_trend", "name": cls.name + " +trend 1D SMA100", "plan": plan, "live_limits": False,
+        "variant_of": cls.code,
         "improvement": "лонги только когда дневное закрытие выше SMA100, шорты только ниже (фильтр режима)",
     })
 

@@ -58,10 +58,35 @@ export function EventLog() {
         {log.map((e) => (
           <div key={e.id} className="flex gap-2 px-2 text-[11px] leading-[18px]">
             <span className="text-dim tabular-nums">{new Date(e.ts).toLocaleTimeString("en-GB")}</span>
-            <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : e.kind === "agent" ? "bg-up/15 text-up" : "bg-line text-dim"}`}>{e.kind}</span>
+            <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : e.kind === "agent" ? "bg-up/15 text-up" : e.kind === "bot" ? "bg-accent/10 text-dim" : "bg-line text-dim"}`}>{e.kind}</span>
             <span className={tone[e.tone]}>{e.text}</span>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** Terminal side rail: agents, order book and event log as tabs instead of a tall stack; proposals stay on top. */
+export function SideRail({ agents, proposals, log }: { agents: React.ReactNode; proposals: React.ReactNode; log: React.ReactNode }) {
+  const [tab, setTab] = useState<"agents" | "book" | "log">("agents");
+  const logCount = useStore((s) => s.log.length);
+  return (
+    <div className="flex flex-col gap-3 min-h-0 h-full max-md:h-auto">
+      {proposals}
+      <div className="panel flex flex-col min-h-0 flex-1 overflow-hidden max-md:flex-none">
+        <div className="flex border-b border-line px-2 shrink-0">
+          {([["agents", "Агенты"], ["book", "Стакан"], ["log", "Журнал"]] as const).map(([k, l]) => (
+            <button key={k} className="tab flex items-center gap-1.5" data-active={tab === k} onClick={() => setTab(k)}>
+              {l}{k === "log" && logCount > 0 && <span className="text-[10.5px] rounded-full px-1.5 bg-[#f2f4f8] text-dim">{logCount}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="embed flex-1 min-h-0 overflow-auto flex flex-col">
+          {tab === "agents" && agents}
+          {tab === "book" && <OrderBookPanel />}
+          {tab === "log" && log}
+        </div>
       </div>
     </div>
   );

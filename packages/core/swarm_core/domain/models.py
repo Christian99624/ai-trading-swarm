@@ -189,6 +189,7 @@ class OrderRequest(BaseModel):
     reduce_only: bool = False
     source: str = "manual"  # manual | agent:<code>
     decision_id: UUID | None = None
+    expires_at: datetime | None = None  # LIMIT: cancel what is not filled by then
 
     @field_validator("qty")
     @classmethod

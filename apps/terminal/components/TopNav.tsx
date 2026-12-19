@@ -1,19 +1,49 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SwarmMark } from "./Brand";
+import { useStore } from "@/lib/store";
+import { api } from "@/lib/api";
+
+/** Per-timeframe test summary for the menu: verdict counts, strategies trading on it, when it was computed. */
+export interface TfStat { tf: string; pass: number; watch: number; total: number; live: number; at: string | null }
+let tfCache: { at: number; p: Promise<Record<string, TfStat>> } | null = null;
+function fetchTfStats(): Promise<Record<string, TfStat>> {
+  if (tfCache && Date.now() - tfCache.at < 240_000) return tfCache.p;
+  const p = Promise.all(TEST_TFS.map((tf) => api.labResults(tf).then((r) => {
+    const c = (v: string) => r.strategies.filter((s) => s.verdict === v).length;
+    const live = Object.values(r.live?.entries ?? {}).filter((e) => e.timeframe === tf).length;
+    return { tf, pass: c("PASS"), watch: c("WATCH"), total: r.strategies.length, live, at: r.generated_at } as TfStat;
+  }).catch(() => ({ tf, pass: 0, watch: 0, total: 0, live: 0, at: null }))))
+    .then((ls) => Object.fromEntries(ls.map((x) => [x.tf, x])));
+  tfCache = { at: Date.now(), p };
+  return p;
+}
+export function useTfStats(): Record<string, TfStat> {
+  const [stats, setStats] = useState<Record<string, TfStat>>({});
+  useEffect(() => {
+    const load = () => { void fetchTfStats().then(setStats); };
+    load();
+    const t = setInterval(load, 300_000);
+    return () => clearInterval(t);
+  }, []);
+  return stats;
+}
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "terminal" | "analysis" | "lab" | `test:${string}`;
+export type View = "home" | "terminal" | "analysis" | "lab" | "news" | `test:${string}`;
 
-const KEY = "swarm.view.v1";
+const KEY = "swarm.view.v2";
+const OLD_KEY = "swarm.view.v1";
 
 /** Top-level page and the open timeframe-test tabs, kept across reloads. */
 export function useViews() {
-  const [view, setView] = useState<View>("terminal");
-  const [tests, setTests] = useState<string[]>([...TEST_TFS]);
+  const [view, setView] = useState<View>("home");
+  const [tests, setTests] = useState<string[]>(["15m"]);
   useEffect(() => {
     try {
-      const s = JSON.parse(localStorage.getItem(KEY) ?? "null");
+      // v2 added "Главная" as the start page: carry the open test tabs over, start on the new page once
+      const s = JSON.parse(localStorage.getItem(KEY) ?? "null") ?? { tests: JSON.parse(localStorage.getItem(OLD_KEY) ?? "null")?.tests };
       if (s?.view) setView(s.view);
       if (Array.isArray(s?.tests)) setTests(s.tests.filter((t: string) => (TEST_TFS as readonly string[]).includes(t)));
     } catch { /* first visit */ }
@@ -21,52 +51,118 @@ export function useViews() {
   useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ view, tests })); }, [view, tests]);
 
   function open(tf: string) {
-    setTests((t) => (t.includes(tf) ? t : TEST_TFS.filter((x) => x === tf || t.includes(x))));
+    setTests((t) => [tf, ...t.filter((x) => x !== tf)]);
     setView(`test:${tf}`);
   }
-  function close(tf: string) {
-    setTests((t) => t.filter((x) => x !== tf));
-    if (view === `test:${tf}`) setView("analysis");
-  }
-  return { view, setView, tests, open, close };
+  return { view, setView, tests, open };
 }
 
-export function TopNav({ view, setView, tests, open, close }: ReturnType<typeof useViews>) {
-  const [menu, setMenu] = useState(false);
-  const closed = TEST_TFS.filter((t) => !tests.includes(t));
+export function TopNav({ view, setView, tests, open }: ReturnType<typeof useViews>) {
   const Tab = ({ v, children }: { v: View; children: React.ReactNode }) => (
     <button onClick={() => setView(v)} data-active={view === v}
       className="topnav-tab shrink-0">{children}</button>
   );
   return (
-    <nav className="flex items-stretch h-8 border-b border-line bg-[#0d0d0f] text-[11px] px-1 max-md:h-10 max-md:text-[12px] max-md:px-0">
+    <nav className="hidden max-md:flex items-stretch h-10 border-b border-line bg-panel text-[12px]">
       <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
+        <Tab v="home">Главная</Tab>
         <Tab v="terminal">Терминал</Tab>
         <Tab v="analysis">Анализ</Tab>
         <Tab v="lab">Лаборатория</Tab>
-        <span className="w-px bg-line my-2 mx-1 shrink-0" />
-        {tests.map((tf) => (
-          <span key={tf} className="flex items-stretch shrink-0">
-            <Tab v={`test:${tf}`}><span className="text-accent mr-1">◷</span>Тест {tf}</Tab>
-            <button title="закрыть вкладку" onClick={() => close(tf)}
-              className="px-1 -ml-2 text-[#4a4a52] hover:text-text max-md:px-2 max-md:-ml-1">×</button>
-          </span>
-        ))}
-      </div>
-      <div className="relative flex items-stretch shrink-0 max-md:border-l max-md:border-line">
-        <button className="px-3 text-accent disabled:text-dim whitespace-nowrap" disabled={!closed.length} onClick={() => setMenu((m) => !m)}>
-          + тест
-        </button>
-        {menu && closed.length > 0 && (
-          <div className="absolute top-8 left-0 z-30 panel p-1 flex gap-1 max-md:top-10 max-md:left-auto max-md:right-0 max-md:flex-wrap max-md:w-max max-md:max-w-[90vw]">
-            {closed.map((tf) => (
-              <button key={tf} className="btn bg-panel2 border border-line" onClick={() => { open(tf); setMenu(false); }}>
-                {tf}
-              </button>
-            ))}
-          </div>
-        )}
+        <Tab v="news">Новости</Tab>
+        <button onClick={() => open(last(tests))} data-active={view.startsWith("test:")} className="topnav-tab shrink-0">Тесты</button>
       </div>
     </nav>
+  );
+}
+
+/** Desktop navigation: a light sidebar with the pages, the open timeframe tests and the connection status. */
+export function SideNav({ view, setView, tests, open }: ReturnType<typeof useViews>) {
+  const venues = useStore((s) => s.venues);
+  const ws = useStore((s) => s.wsConnected);
+  const Item = ({ v, icon, children }: { v: View; icon: string; children: React.ReactNode }) => (
+    <button onClick={() => setView(v)} data-active={view === v} className="nav-item">
+      <span className="ic" aria-hidden>{icon}</span>{children}
+    </button>
+  );
+  const up = venues.filter((v) => v.connected).length;
+  return (
+    <aside className="w-[232px] shrink-0 bg-[#f7f8fb] border-r border-line flex flex-col px-3.5 py-4 overflow-y-auto max-md:hidden">
+      <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] bg-panel border border-line">
+        <span className="w-[26px] h-[26px] rounded-[8px] grid place-items-center text-white bg-[linear-gradient(135deg,#1f5cff,#6b93ff)]">
+          <SwarmMark size={15} />
+        </span>
+        <div className="leading-tight">
+          <div className="font-extrabold text-[13.5px]">Swarm Trading</div>
+          <div className="text-[10.5px] text-dim font-semibold">terminal beta</div>
+        </div>
+      </div>
+      <div className="nav-group">Рабочее пространство</div>
+      <Item v="home" icon="▦">Главная</Item>
+      <Item v="terminal" icon="◫">Терминал</Item>
+      <Item v="analysis" icon="∿">Анализ</Item>
+      <Item v="lab" icon="⚗">Лаборатория</Item>
+      <Item v="news" icon="✉">Новости</Item>
+      <TestsMenu view={view} tests={tests} open={open} />
+      <div className="mt-auto pt-4">
+        <div className="p-3 rounded-xl bg-panel border border-line">
+          <div className="text-[11px] text-dim font-semibold">Соединение</div>
+          <div className="font-bold mt-1 flex items-center gap-1.5">
+            <span className={`w-[7px] h-[7px] rounded-full ${up === venues.length && ws ? "bg-up" : "bg-warn"}`} />
+            {venues.length ? `Биржи ${up}/${venues.length}` : "Биржи —"} · WS {ws ? "ok" : "нет"}
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+/** Tests in the sidebar: one item, with the timeframe switch under it (a dot marks a timeframe with a PASS or a live strategy). */
+function TestsMenu({ view, tests, open }: Pick<ReturnType<typeof useViews>, "view" | "tests" | "open">) {
+  const stats = useTfStats();
+  const cur = view.startsWith("test:") ? view.slice(5) : null;
+  return (
+    <>
+      <div className="nav-group">Тесты</div>
+      <button onClick={() => open(cur ?? last(tests))} data-active={!!cur} className="nav-item">
+        <span className="ic" aria-hidden>◷</span>Тесты по ТФ
+        {cur && <span className="ml-auto text-[11px] font-bold text-accent">{cur}</span>}
+      </button>
+      <div className="mx-2.5 mt-1 flex gap-0.5 bg-[#eef0f5] rounded-[9px] p-[3px] text-[11px] font-bold">
+        {TEST_TFS.map((tf) => {
+          const st = stats[tf];
+          return (
+            <button key={tf} onClick={() => open(tf)} title={st ? `PASS ${st.pass} · WATCH ${st.watch}` : ""}
+              className={`relative flex-1 py-1 rounded-[7px] ${cur === tf ? "seg-on text-accent" : "text-[#6b7488] hover:text-text"}`}>
+              {tf}
+              {st && (st.pass > 0 || st.live > 0) && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-up" />}
+            </button>
+          );
+        })}
+      </div>
+      <div className="px-2.5 mt-1.5 text-[10.5px] text-dim font-semibold"><span className="text-up">●</span> есть PASS или стратегия в торговле</div>
+    </>
+  );
+}
+
+/** The timeframe test opened last (kept first in `tests`), 15m by default. */
+const last = (tests: string[]) => tests[0] ?? "15m";
+
+/** The timeframe switch at the top of a test page. */
+export function TfSwitch({ tf, open }: { tf: string; open: (tf: string) => void }) {
+  const stats = useTfStats();
+  return (
+    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] text-[12.5px] font-bold">
+      {TEST_TFS.map((t) => {
+        const st = stats[t];
+        return (
+          <button key={t} onClick={() => open(t)} title={st ? `PASS ${st.pass} · WATCH ${st.watch} · в торговле ${st.live}` : ""}
+            className={`relative px-3 py-1 rounded-[7px] ${t === tf ? "seg-on text-accent" : "text-[#6b7488] hover:text-text"}`}>
+            {t}
+            {st && (st.pass > 0 || st.live > 0) && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-up" />}
+          </button>
+        );
+      })}
+    </div>
   );
 }

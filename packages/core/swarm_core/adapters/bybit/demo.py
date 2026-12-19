@@ -116,6 +116,26 @@ class BybitDemoClient:
         res = await self._call("POST", "/v5/order/create", params)
         return str(res.get("orderId", ""))
 
+    async def limit(self, symbol: str, side: str, qty: Decimal, price: Decimal, link_id: str,
+                    stop_loss: Decimal | None = None, take_profit: Decimal | None = None) -> str:
+        """Resting limit order (GTC; our engine cancels it when its bar is over); SL/TP attach on fill."""
+        params: dict[str, Any] = {
+            "category": "linear", "symbol": symbol, "side": side, "orderType": "Limit", "qty": fmt(qty),
+            "price": fmt(price), "timeInForce": "GTC", "reduceOnly": False, "positionIdx": 0,
+            "orderLinkId": link_id[:36]}
+        if stop_loss is not None or take_profit is not None:
+            params["tpslMode"] = "Full"
+            if stop_loss is not None:
+                params["stopLoss"] = fmt(stop_loss)
+            if take_profit is not None:
+                params["takeProfit"] = fmt(take_profit)
+        res = await self._call("POST", "/v5/order/create", params)
+        return str(res.get("orderId", ""))
+
+    async def cancel(self, symbol: str, link_id: str) -> None:
+        await self._call("POST", "/v5/order/cancel", {"category": "linear", "symbol": symbol,
+                                                      "orderLinkId": link_id[:36]})
+
     async def trading_stop(self, symbol: str, stop_loss: Decimal | None, take_profit: Decimal | None) -> None:
         await self._call("POST", "/v5/position/trading-stop", {
             "category": "linear", "symbol": symbol, "tpslMode": "Full", "positionIdx": 0,

@@ -129,3 +129,26 @@ def test_net_exposure_reduces_same_direction_but_allows_hedge(btc):
 def test_expired_token_rejected():
     tok = issue_token(b"s", "c1", Side.BUY, D("1"), ttl_s=-1)
     assert not verify_token(b"s", tok, "c1", Side.BUY, D("1"))
+
+
+async def test_risk_waits_briefly_for_a_late_book_at_bar_close(monkeypatch):
+    from types import SimpleNamespace
+
+    import services.risk.main as rm
+
+    monkeypatch.setattr(rm, "BOOK_WAIT_S", 0)
+    svc = rm.RiskService.__new__(rm.RiskService)
+    ages = iter([9.0, 7.0, 1.0])
+
+    async def context(order):
+        return SimpleNamespace(book_age_s=next(ages), mid_price=100)
+    svc.context = context
+    ctx = await svc.fresh_context(object(), 5.0)
+    assert ctx.book_age_s == 1.0
+
+    svc.context = lambda order: _const(SimpleNamespace(book_age_s=60.0, mid_price=100))
+    assert (await svc.fresh_context(object(), 5.0)).book_age_s == 60.0  # a silent feed is still refused later
+
+
+async def _const(v):
+    return v

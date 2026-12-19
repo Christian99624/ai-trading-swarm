@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -325,3 +326,171 @@ def test_bybit_history_loader(tmp_path, monkeypatch):
     df = D.load("BTCUSDT", "5m", tmp_path)
     assert len(df) == 2 and df.index.is_monotonic_increasing and df["buy_volume"].iloc[0] == 2
     assert (tmp_path / "bybit-BTCUSDT-5m.pkl").exists()
+
+
+def test_htf_trend_uses_closed_bars_only():
+    n = 24 * 130 + 10  # ends 10 hours into a day
+    close = np.linspace(100, 200, n)
+    df = frame([(c, c, c, c) for c in close])
+    now = df.index[-1] + pd.Timedelta(hours=1)
+    t = live.htf_trend(df, now)
+    assert t["day_close"] == pytest.approx(close[24 * 130 - 1])  # yesterday, not the running day
+    assert t["h4_close"] == pytest.approx(close[24 * 130 + 7])  # 04:00-08:00 bar, not the running one
+    assert t["day_close"] > t["day_sma100"] and t["h4_close"] > t["h4_ema55"]
+    assert live.htf_trend(df.iloc[-24 * 60:], now) is None
+
+
+def test_stale_signal_is_not_chased():
+    sig = live.LiveSignal("js_turtle_trend", live.Signal.SHORT, "t", entry=100.0, stop_loss=110.0)
+    assert not live.drifted(sig, 101.0) and not live.drifted(sig, 98.0)
+    assert live.drifted(sig, 104.0) and live.drifted(sig, 96.0)
+
+
+def test_live_blockers_and_symbols():
+    from swarm_core.lab import live_set
+
+    ok = {c for c, k in REGISTRY.items() if live_set.blocker(k) is None}
+    assert {"ft_binhv45", "js_dual_thrust", "js_donchian_stop", "js_turtle_trend", "ft_adxsma"} <= ok
+    assert "js_donchian_stop" in live_set.blocker(REGISTRY["js_donchian"])
+    assert live_set.blocker(REGISTRY["ft_binhv45"], "3m")
+    assert live_set.history_days(REGISTRY["js_dual_thrust"], "4h", 150) == 150
+    assert live_set.history_days(REGISTRY["ft_multima"], "4h", 150) > 380
+    r = {"per_symbol": {s: {"out_of_sample": {"trades": 5, "net_pnl": p}} for s, p in (("A", 1), ("B", -1), ("C", 2))}}
+    assert live_set.lab_symbols(r, ["A", "B"]) == ["A"]
+    assert live_set.lab_symbols(r, ["B"]) == ["B"]
+
+
+def test_every_addable_strategy_enters_at_market_with_a_stop(base):
+    """Live trading places market orders with a stop: the dashboard offers only strategies that do the same."""
+    from swarm_core.lab import live_set
+
+    for code, cls in REGISTRY.items():
+        if live_set.blocker(cls):
+            continue
+        plan = cls().plan(Data(base, "5m"))
+        kinds = ("market", "limit") if cls.live_limits else ("market",)  # limits rest via `pending`
+        assert all(o.kind in kinds for o in plan.orders) and plan.tp_line is None, code
+
+
+def test_next_lab_run_is_three_in_the_morning_in_amsterdam():
+    from services.lab.main import next_run
+
+    at = lambda *a: datetime(*a, tzinfo=UTC)  # noqa: E731
+    assert next_run(at(2026, 12, 17, 12, 40)) == at(2026, 12, 18, 2)
+    assert next_run(at(2026, 12, 18, 1, 59)) == at(2026, 12, 18, 2)
+    assert next_run(at(2026, 12, 18, 2)) == at(2026, 12, 19, 2)
+    assert next_run(at(2026, 7, 1, 12)) == at(2026, 7, 2, 1)  # summer time
+
+
+async def test_bybit_history_is_appended_and_checked(tmp_path):
+    from types import SimpleNamespace
+
+    from swarm_core.lab.data import load, update_bybit
+
+    asked = []
+
+    class Adapter:
+        last = None
+
+        async def candles(self, symbol, tf, start, end):
+            asked.append(pd.Timestamp(start))
+            idx = pd.date_range(start, min(pd.Timestamp(end), self.last or pd.Timestamp(end)), freq="3min")
+            return [SimpleNamespace(ts=t.to_pydatetime(), open=1, high=2, low=0.5, close=1.5, volume=4) for t in idx]
+
+    t0 = pd.Timestamp("2026-12-01", tz="UTC")
+    ad = Adapter()
+    df = await update_bybit(ad, "BTCUSDT", "3m", t0 + pd.Timedelta(days=5), tmp_path, 0, t0)
+    assert len(asked) == 3 and (df.index[1:] - df.index[:-1] == pd.Timedelta("3min")).all()
+    asked.clear()
+    df = await update_bybit(ad, "BTCUSDT", "3m", t0 + pd.Timedelta(days=6), tmp_path, 0)
+    assert asked == [t0 + pd.Timedelta(days=5)]  # only the new day, starting with the last stored bar
+    assert len(df) == 6 * 480 + 1 and not df.index.duplicated().any() and df["buy_volume"].iloc[0] == 2
+    assert len(pd.read_pickle(tmp_path / "bybit-BTCUSDT-3m.pkl")) == len(df)
+    ad.last = t0 + pd.Timedelta(days=6)
+    with pytest.raises(RuntimeError, match="history ends"):  # the venue did not return the new bars
+        await update_bybit(ad, "BTCUSDT", "3m", t0 + pd.Timedelta(days=8), tmp_path, 0)
+    assert load is not None
+
+
+def test_lab_job_writes_the_same_numbers_as_the_backtest(base, tmp_path, monkeypatch):
+    from swarm_core.lab import runner
+
+    from services.lab import job
+
+    monkeypatch.setattr(runner.D, "load", lambda sym, tf, root=None: base)
+    monkeypatch.setattr(runner, "START", base.index[0] + pd.Timedelta(days=60))
+    monkeypatch.setattr(runner, "OOS_START", base.index[0] + pd.Timedelta(days=160))
+    monkeypatch.setattr(runner, "END", base.index[-1])
+    codes = ("js_sma_cross", "js_sma_cross_stop", "ft_cluc")
+    few = [REGISTRY[c] for c in codes]
+    monkeypatch.setattr(job, "ALL", few)
+    monkeypatch.setattr(runner, "ALL", few)
+    job.stage([None, "5m", "1h"], "5m", base.index[-1], 10, 70, tmp_path, ["BTCUSDT"])
+    drop = ("runtime_s",)
+    for tf, name in ((None, "results.json"), ("5m", "results-5m.json"), ("1h", "results-1h.json")):
+        got = json.loads((tmp_path / name).read_text())
+        want = json.loads(json.dumps(runner.backtest(list(codes), ["BTCUSDT"], tf=tf)))
+        strip = lambda d: {s["code"]: {k: v for k, v in s.items() if k not in drop} for s in d["strategies"]}  # noqa: E731
+        assert strip(got) == strip(want), name
+    monkeypatch.setenv("LAB_RESULTS_DIR", str(tmp_path))
+    assert runner.results_path("1h").parent == tmp_path and runner.results_path("4h") == runner.RESULTS_PATH.with_name(
+        "results-4h.json")
+
+
+def test_lab_run_in_two_stages_gives_the_same_reports(base, tmp_path, monkeypatch):
+    """Stage 1: lab strategies' main report; stage 2: agents' setups on coin chunks joined into it + the tests."""
+    from swarm_core.lab import runner
+
+    from services.lab import job
+
+    monkeypatch.setattr(runner.D, "load", lambda sym, tf, root=None: base)
+    monkeypatch.setattr(runner, "START", base.index[0] + pd.Timedelta(days=60))
+    monkeypatch.setattr(runner, "OOS_START", base.index[0] + pd.Timedelta(days=160))
+    monkeypatch.setattr(runner, "END", base.index[-1])
+    codes = ("js_sma_cross", "ft_cluc", "ag_breakout")
+    few = [REGISTRY[c] for c in codes]
+    monkeypatch.setattr(job, "ALL", few)
+    monkeypatch.setattr(runner, "ALL", few)
+    syms = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    job.stage([None], "5m", base.index[-1], 10, 99, tmp_path, syms, agents=False)
+    first = json.loads((tmp_path / "results.json").read_text())
+    assert [s["code"] for s in first["strategies"]] == ["js_sma_cross", "ft_cluc"]
+    job.stage([None, "1h"], "5m", base.index[-1], 5, 80, tmp_path, syms, lab=False)
+    got = {s["code"]: s for s in json.loads((tmp_path / "results.json").read_text())["strategies"]}
+    assert list(got) == list(codes) and "_daily" not in got["ag_breakout"]
+    want = {s["code"]: s for s in json.loads(json.dumps(runner.backtest(list(codes), syms)))["strategies"]}
+    for k in ("trades", "profit_factor", "net_pnl"):
+        assert got["ag_breakout"]["out_of_sample"].get(k) == want["ag_breakout"]["out_of_sample"].get(k), k
+    assert got["js_sma_cross"] == first["strategies"][0]  # the first stage's rows stay as they were
+    tests = {s["code"]: s for s in json.loads((tmp_path / "results-1h.json").read_text())["strategies"]}
+    assert set(tests) == {"js_sma_cross", "ft_cluc"}
+
+
+async def test_lab_service_runs_two_stages_each_with_its_own_limit():
+    import sys as _sys
+
+    from services.lab import main as lab_main
+
+    puts = []
+
+    class Bus:
+        async def set_json(self, key, value):
+            puts.append(dict(value))
+
+    svc = lab_main.LabService.__new__(lab_main.LabService)
+    svc.bus, svc.status, svc.timeout = Bus(), {}, 5
+    # the fake job prints its progress; stage 2 fails, stage 1's result still counts
+    svc.job = ["-c", "import sys, json; print('@' + json.dumps({'progress': 50, 'step': 'x'})); "
+               "sys.exit(0 if sys.argv[1] == '1' else 3)"]
+    added = []
+
+    async def add_passed():
+        added.append(1)
+        return []
+    svc.add_passed = add_passed
+    assert _sys.executable
+    await svc.run_once("user")
+    steps = [p.get("step") for p in puts]
+    assert "этап 1 из 2: x" in steps and "этап 2 из 2: x" in steps
+    assert any(p.get("progress") == 25 for p in puts) and any(p.get("progress") == 75 for p in puts)
+    assert len(added) == 2 and puts[-1]["state"] == "error" and puts[-1]["error"].startswith("этап 2:")
