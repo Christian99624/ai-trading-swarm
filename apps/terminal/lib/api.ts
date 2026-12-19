@@ -1,6 +1,6 @@
 import type {
-  Activity, AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, BybitDemoStatus, EquityPoint, GroupStat, HourStat, LimitOrder, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
+  AgentStat, AnalyticsSummary, BybitDemoStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -46,8 +46,6 @@ export const api = {
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
   trades: (limit?: number) => req<Position[]>(`/trades${limit ? `?limit=${limit}` : ""}`),
-  limitOrders: (hours = 48) => req<LimitOrder[]>(`/agents/limits?hours=${hours}`),
-  activity: (limit = 200) => req<Activity[]>(`/agents/activity?limit=${limit}`),
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),

@@ -58,7 +58,7 @@ export function EventLog() {
         {log.map((e) => (
           <div key={e.id} className="flex gap-2 px-2 text-[11px] leading-[18px]">
             <span className="text-dim tabular-nums">{new Date(e.ts).toLocaleTimeString("en-GB")}</span>
-            <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : e.kind === "agent" ? "bg-up/15 text-up" : "bg-line text-dim"}`}>{e.kind}</span>
+            <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : e.kind === "agent" ? "bg-up/15 text-up" : e.kind === "bot" ? "bg-accent/10 text-dim" : "bg-line text-dim"}`}>{e.kind}</span>
             <span className={tone[e.tone]}>{e.text}</span>
           </div>
         ))}

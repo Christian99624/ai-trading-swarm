@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import desc, or_, select
+from sqlalchemy import desc, select
 from swarm_core.agents.engine import PIPELINE
 from swarm_core.agents.llm import spend_key
 from swarm_core.bus import streams as S
@@ -305,42 +304,3 @@ async def patch_strategy(code: str, body: StrategyPatch) -> dict[str, Any]:
 @router.get("/news")
 async def news() -> dict[str, Any]:
     return await bus.get_json(S.NEWS_LATEST) or {"ts": None, "failed": [], "items": []}
-
-
-@router.get("/agents/activity")
-async def activity(limit: int = Query(200, le=500)) -> list[dict[str, Any]]:
-    """What the bots did, newest first: one line per 5m bar (coins checked, setups and why they were skipped) and
-    the hourly lab strategy report. Kept in Redis by the agents service."""
-    raw = await bus.r.lrange("agents:activity", 0, limit - 1)
-    out = []
-    for x in raw:
-        try:
-            out.append(json.loads(x))
-        except ValueError:
-            continue
-    return out
-
-
-@router.get("/agents/limits")
-async def limits(hours: int = Query(48, le=24 * 14)) -> list[dict[str, Any]]:
-    """Limit orders of the agents: resting ones first, then the recent ones with how they ended, with the strategy
-    that placed them and until when a resting one stays in the book."""
-    since = datetime.now(UTC) - timedelta(hours=hours)
-    async with Session() as s:
-        rows = (await s.execute(
-            select(OrderRow, DecisionRow.strategy_code)
-            .outerjoin(DecisionRow, DecisionRow.client_order_id == OrderRow.client_order_id)
-            .where(OrderRow.type == "limit",
-                   or_(OrderRow.created_at >= since, OrderRow.status.in_(["new", "partially_filled"])))
-            .order_by(desc(OrderRow.created_at)).limit(300))).all()
-    out = []
-    for o, strategy in rows:
-        meta = await bus.get_json(f"agents:limit:{o.client_order_id}") or {}
-        out.append({"client_order_id": o.client_order_id, "venue": o.venue, "symbol": o.symbol, "side": o.side,
-                    "price": _d(o.price), "qty": _d(o.qty), "filled_qty": _d(o.filled_qty),
-                    "avg_price": _d(o.avg_price), "stop_loss": _d(o.stop_loss), "take_profit": _d(o.take_profit),
-                    "status": o.status, "reason": o.reject_reason, "strategy": strategy or o.source,
-                    "valid_until": meta.get("valid_until"), "created_at": o.created_at.isoformat(),
-                    "updated_at": o.updated_at.isoformat() if o.updated_at else None})
-    out.sort(key=lambda r: r["status"] not in ("new", "partially_filled"))
-    return out

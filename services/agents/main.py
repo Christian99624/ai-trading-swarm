@@ -65,8 +65,6 @@ log = structlog.get_logger("agents")
 GROUP = "agents"
 CONTEXT_BARS = 300
 LAB_RETRY_S = 60
-ACTIVITY_KEY = "agents:activity"  # recent bot activity for the dashboard journal, newest first
-ACTIVITY_KEEP = 500
 LIMIT_MAX_DISTANCE = 0.009  # lab limit orders farther from the price are not sent (risk engine: 1% of mid)
 RECONCILE_EVERY = 40  # housekeeping rounds of 15 s: every 10 minutes
 RECONCILE_LOOKBACK = timedelta(days=14)
@@ -114,7 +112,7 @@ class AgentsService:
         self._lab_known: set[str] | None = None  # live lab set of the previous decision, to log changes
         self._lab_beat: dict[str, int] = {}  # what every lab strategy did since the last heartbeat
         self._lab_beat_at: datetime | None = None
-        self._cycle: dict[str, Any] | None = None  # what the swarm did on the current 5m bar, for the journal
+        self._lab_round: dict[str, int] | None = None  # what the lab did inside the current decision, for the journal
         self._lab_adapter: MarketDataAdapter | None = None
         self.news: list[NewsItem] = []
         self.venue = self.cfg.agent_venue if self.cfg.agent_venue in self.cfg.venues else self.cfg.venues[0]
@@ -391,52 +389,8 @@ class AgentsService:
     def lab_note(self, what: str, code: str | None = None) -> None:
         k = f"{code}:{what}" if code else what
         self._lab_beat[k] = self._lab_beat.get(k, 0) + 1
-        if self._cycle is not None:
-            lab = self._cycle["lab"]
-            lab[what] = lab.get(what, 0) + 1
-
-    async def activity(self, kind: str, data: dict[str, Any]) -> None:
-        """One line of the journal: live to the dashboard and kept in Redis so a reload still shows the history."""
-        await self.bus.publish(S.AGENT_ACTIONS, data, kind=kind)
-        await self.bus.r.lpush(ACTIVITY_KEY, json.dumps({"kind": kind} | data, default=str))
-        await self.bus.r.ltrim(ACTIVITY_KEY, 0, ACTIVITY_KEEP - 1)
-
-    def cycle_start(self, bar: Any) -> dict[str, Any] | None:
-        """The cycle of this bar; returns the previous one when a new bar starts before it was complete."""
-        bar = str(bar)
-        if self._cycle is not None and self._cycle["bar"] == bar:
-            return None
-        prev, self._cycle = self._cycle, {"bar": bar, "checked": 0, "in_position": 0, "no_setup": 0,
-                                          "setups": [], "lab": {}, "started": datetime.now(UTC)}
-        return prev
-
-    async def cycle_note(self, *, symbol: str, status: str | None = None, summary: str = "", setup: str | None = None,
-                         side: str | None = None, in_position: bool = False) -> None:
-        c = self._cycle
-        if c is None:
-            return
-        if in_position:
-            c["in_position"] += 1
-        else:
-            c["checked"] += 1
-            if setup is None:
-                c["no_setup"] += 1
-            else:
-                c["setups"].append({"symbol": symbol, "setup": setup, "side": side, "status": status,
-                                    "why": summary[:160]})
-        if c["checked"] + c["in_position"] >= len(self.cfg.symbols):
-            await self.cycle_flush()
-
-    async def cycle_flush(self, c: dict[str, Any] | None = None) -> None:
-        c = c or self._cycle
-        if c is None or c.get("sent") or not (c["checked"] or c["in_position"]):
-            return
-        c["sent"] = True
-        took = (datetime.now(UTC) - c["started"]).total_seconds()
-        await self.activity("scan", {
-            "ts": datetime.now(UTC).isoformat(), "bar": c["bar"], "coins": len(self.cfg.symbols),
-            "checked": c["checked"], "in_position": c["in_position"], "no_setup": c["no_setup"],
-            "setups": c["setups"][:12], "lab": c["lab"], "seconds": round(took, 1)})
+        if self._lab_round is not None:
+            self._lab_round[k] = self._lab_round.get(k, 0) + 1
 
     async def lab_heartbeat(self, now: datetime) -> None:
         """Hourly: how often each lab strategy was asked, held, fired or was skipped, and why. A strategy that only
@@ -449,12 +403,7 @@ class AgentsService:
         beat, self._lab_beat, self._lab_beat_at = self._lab_beat, {}, now
         log.info("lab_heartbeat", **{k.replace(":", "__"): v for k, v in sorted(beat.items())})
         await self.bus.r.set("lab:heartbeat", json.dumps({"ts": now.isoformat(), "counts": beat}), ex=7 * 86400)
-        per: dict[str, dict[str, int]] = {}
-        for k, v in beat.items():
-            if ":" in k:
-                code, what = k.rsplit(":", 1)
-                per.setdefault(code, {})[what] = v
-        await self.activity("lab_heartbeat", {"ts": now.isoformat(), "strategies": per})
+        await self.bus.publish(S.AGENT_ACTIONS, {"ts": now.isoformat(), "counts": beat}, kind="lab_heartbeat")
 
     async def lab_base(self, code: str, tf: str, symbol: str, now: datetime, bars: list[Bar]) -> tuple[Any, str]:
         base_tf = live_set.base_tf(tf)
@@ -571,24 +520,23 @@ class AgentsService:
             return  # kill switch stops new decisions; the Exit Agent keeps managing open positions
         now = datetime.now(UTC)
         async with self.lock:
-            prev = self.cycle_start(trigger.get("ts"))
-            if prev is not None:
-                await self.cycle_flush(prev)  # a coin of the last bar never answered: report what was done
             ctx = await self.context(symbol, now)
             if ctx is None:
                 log.warning("no_instrument", venue=self.venue, symbol=symbol)
                 return
             if await self.bus.r.exists(S.managed_key(self.venue, symbol)):
-                await self.cycle_note(symbol=symbol, in_position=True)
                 return  # the Exit Agent owns this symbol until its position closes
-            ctx.lab = {"signals": await self.lab_signals(symbol, now, float(ctx.equity), float(ctx.risk_per_trade),
-                                                         ctx.last_close(), ctx.bars.get("5m"))}
+            self._lab_round = {}
+            try:
+                ctx.lab = {"signals": await self.lab_signals(symbol, now, float(ctx.equity),
+                                                             float(ctx.risk_per_trade), ctx.last_close(),
+                                                             ctx.bars.get("5m"))}
+                lab_round = self._lab_round
+            finally:
+                self._lab_round = None
             ops = await run_pipeline(await self.enabled_agents(), ctx)
             d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold,
                           lab_standalone=self.cfg.lab_mode == "standalone")
-            entry_op = next((o for o in ops if o.agent == "entry"), None)
-            setup = entry_op.strategy if entry_op is not None and entry_op.stance in (Stance.LONG, Stance.SHORT) \
-                and entry_op.levels is not None else None
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:
@@ -596,7 +544,7 @@ class AgentsService:
                                   timeframe=ctx.timeframe, trigger_type="candle_close", trigger_payload=trigger,
                                   status=d.status, final_side=d.side.value if d.side else None,
                                   final_confidence=Decimal(str(round(d.confidence, 4))), summary=d.summary,
-                                  strategy_code=d.strategy or setup)
+                                  strategy_code=d.strategy)
                 s.add(row)
                 await s.flush()
                 self._add_steps(s, decision_id, ops, d.votes)
@@ -621,12 +569,10 @@ class AgentsService:
             if proposal is not None and lab_sig.get("order_kind") == "limit" and lab_sig.get("valid_until"):
                 await self.bus.set_json(f"agents:limit:{proposal.client_order_id}",
                                         {"price": str(proposal.entry), "valid_until": lab_sig["valid_until"]},
-                                        ex=pending_ttl(lab_sig["valid_until"]))
-            await self.bus.publish(S.AGENT_ACTIONS, self._decision_event(row, ops, d.votes, proposal),
+                                        ex=3600)
+            await self.bus.publish(S.AGENT_ACTIONS, self._decision_event(row, ops, d.votes, proposal, lab_round),
                                    kind="decision", maxlen=20_000)
             log.info("decision", symbol=symbol, status=d.status, summary=d.summary)
-            await self.cycle_note(symbol=symbol, status=d.status, summary=d.summary, setup=setup,
-                                  side=entry_op.stance.value if setup and entry_op else None)
             if proposal is not None:
                 if await self.approval() == "auto":
                     await self.submit(proposal.id, actor="agent:orchestrator")
@@ -657,8 +603,10 @@ class AgentsService:
                 "client_order_id": p.client_order_id}
 
     def _decision_event(self, row: DecisionRow, ops: list[AgentOpinion], votes: dict[str, float],
-                        p: TradeProposalRow | None) -> dict[str, Any]:
-        return {"id": str(row.id), "ts": row.ts.isoformat(), "venue": row.venue, "symbol": row.symbol,
+                        p: TradeProposalRow | None, lab: dict[str, int] | None = None) -> dict[str, Any]:
+        """`lab`: what every lab strategy did on this symbol in this decision ({"code:hold": 1, ...}), so the
+        journal can show that the lab strategies are checked even when none of them fires."""
+        return {"lab": lab or {}, "id": str(row.id), "ts": row.ts.isoformat(), "venue": row.venue, "symbol": row.symbol,
                 "timeframe": row.timeframe, "status": row.status, "side": row.final_side,
                 "confidence": float(row.final_confidence or 0), "summary": row.summary, "strategy": row.strategy_code,
                 "steps": [{"agent": o.agent, "stance": o.stance.value, "confidence": o.confidence,

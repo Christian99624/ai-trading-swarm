@@ -1,13 +1,17 @@
 "use client";
 import { create } from "zustand";
-import { activityLines } from "./activity";
+import { addToRound, barOf, heartbeatText, newRound, type Round, type RoundDecision, roundText } from "./activity";
 import { api } from "./api";
 import type {
   AgentInfo, AgentSettings, DecisionSummary, Instrument, KillSwitch, Order, OrderEvent, Portfolio, Position,
   Proposal, Side, Venue, VenueStatus,
 } from "./types";
 
-export interface LogEntry { id: number; ts: number; kind: "order" | "risk" | "system" | "agent"; text: string; tone: "up" | "down" | "warn" | "dim" }
+export interface LogEntry {
+  id: number; ts: number; kind: "order" | "risk" | "system" | "agent" | "bot"; text: string; tone: "up" | "down" | "warn" | "dim";
+  /** Entries with a key are updated in place (one journal line per decision round). */
+  key?: string;
+}
 
 export interface Selection { venue: Venue; symbol: string; side?: Side; price?: number }
 
@@ -38,7 +42,8 @@ interface State {
   setPortfolio: (p: Portfolio) => void;
   select: (s: Selection) => void;
   pushLog: (e: Omit<LogEntry, "id" | "ts">) => void;
-  loadActivity: () => Promise<void>;
+  upsertLog: (key: string, ts: number, e: Omit<LogEntry, "id" | "ts" | "key">) => void;
+  trackRound: (d: RoundDecision) => void;
   onOrderEvent: (e: OrderEvent) => void;
   refresh: () => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -46,6 +51,8 @@ interface State {
 }
 
 let logId = 0;
+const rounds = new Map<number, Round>();
+let backfilled = false;
 
 export const useStore = create<State>((set, get) => ({
   portfolio: null, positions: [], orders: [], trades: [], instruments: [], venues: [], kill: null, log: [],
@@ -60,11 +67,16 @@ export const useStore = create<State>((set, get) => ({
       const [agents, agentSettings, proposals, decisions] = await Promise.all([
         api.agents(), api.agentSettings(), api.proposals(), api.decisions({ limit: 200 })]);
       set({ agents, agentSettings, proposals, decisions });
+      if (!backfilled) {  // the journal starts with the last rounds instead of empty
+        backfilled = true;
+        for (const d of [...decisions].reverse()) get().trackRound(d);
+      }
     } catch { /* gateway errors are shown by refresh() */ }
   },
   onAgentAction: (kind, d) => {
     const { pushLog } = get();
     if (kind === "decision") {
+      get().trackRound(d);
       const steps = (d.steps ?? []).map((s: any) => ({ agent: s.agent, stance: s.stance, confidence: s.confidence }));
       set((s) => ({ decisions: [{ ...d, steps, client_order_id: d.proposal?.client_order_id ?? null, closed_at: null,
         realized_pnl: null, r_multiple: null }, ...s.decisions].slice(0, 300) }));
@@ -77,13 +89,12 @@ export const useStore = create<State>((set, get) => ({
     } else if (kind === "decision_status") {
       set((s) => ({ decisions: s.decisions.map((x) => x.id === d.id ? { ...x, status: d.status,
         summary: d.note ? `${x.summary} | ${d.note}` : x.summary } : x) }));
+    } else if (kind === "lab_heartbeat") {
+      pushLog({ kind: "bot", tone: "dim", text: heartbeatText(d.counts ?? {}) });
     } else if (kind === "lab_set") {
       const what = d.action === "added" ? `добавлена в торговлю${d.auto ? " автоматически (PASS)" : ""}`
         : d.action === "removed" ? "убрана из торговли" : "изменены монеты";
       pushLog({ kind: "agent", tone: d.action === "added" ? "up" : "warn", text: `ЛАБОРАТОРИЯ ${d.code}: ${what}` });
-    } else if (kind === "scan" || kind === "lab_heartbeat") {
-      const lines = activityLines({ kind, ...d });
-      set((s) => ({ log: [...lines.reverse().map((l) => ({ ...l, id: ++logId })), ...s.log].slice(0, 300) }));
     } else if (kind === "lab_monitor") {
       if (d.action === "paused") pushLog({ kind: "agent", tone: "warn",
         text: `ЛАБОРАТОРИЯ ${d.code}: ${d.auto ? "автопауза" : "пауза"}${d.reason ? ` — ${d.reason}` : ""}` });
@@ -102,16 +113,23 @@ export const useStore = create<State>((set, get) => ({
   select: (selection) => set({ selection }),
   setWs: (wsConnected) => set({ wsConnected }),
   pushLog: (e) => set((s) => ({ log: [{ ...e, id: ++logId, ts: Date.now() }, ...s.log].slice(0, 300) })),
-  loadActivity: async () => {
-    try {
-      const rows = await api.activity(120);  // newest first: the journal is not empty after a reload
-      const past = rows.flatMap((a) => activityLines(a).reverse()).map((l) => ({ ...l, id: ++logId }));
-      set((s) => {
-        const newest = past.length ? past[0].ts : 0;
-        const live = s.log.filter((e) => e.ts > newest);
-        return { log: [...live, ...past].slice(0, 300) };
-      });
-    } catch { /* older gateway without the journal: live lines only */ }
+  upsertLog: (key, ts, e) => set((s) => {
+    const old = s.log.find((x) => x.key === key);
+    if (old) return { log: s.log.map((x) => x.key === key ? { ...x, ...e } : x) };
+    const log = [...s.log, { ...e, key, id: ++logId, ts }].sort((a, b) => b.ts - a.ts);
+    return { log: log.slice(0, 300) };
+  }),
+  trackRound: (d) => {
+    const bar = barOf(d.ts);
+    let r = rounds.get(bar);
+    if (!r) {
+      r = newRound(bar);
+      rounds.set(bar, r);
+      for (const k of [...rounds.keys()].sort((a, b) => a - b).slice(0, -50)) rounds.delete(k);
+    }
+    if (!addToRound(r, d)) return;
+    const { text, tone } = roundText(r, get().positions.length);
+    get().upsertLog(`round:${bar}`, bar, { kind: "bot", tone, text });
   },
   onOrderEvent: (e) => {
     const tone = e.status === "filled" ? "up" : e.status === "rejected" ? "down" : e.status === "canceled" ? "warn" : "dim";

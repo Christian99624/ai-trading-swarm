@@ -1,26 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { activityLines } from "./activity";
+import { addToRound, barOf, heartbeatText, newRound, reasonOf, roundText } from "./activity";
 
-describe("activityLines", () => {
-  it("summarises a 5m check and lists each setup with its outcome", () => {
-    const lines = activityLines({
-      kind: "scan", ts: "2026-12-19T12:05:08Z", bar: "1", coins: 26, checked: 25, in_position: 1, no_setup: 23,
-      setups: [
-        { symbol: "ETHUSDT", setup: "breakout", side: "long", status: "no_trade", why: "вето hedge: уже 2" },
-        { symbol: "SOLUSDT", setup: "lab:js_dual_thrust", side: "short", status: "proposed", why: "шорт …" },
-      ],
-      lab: { asked: 7, hold: 7 }, seconds: 8.2,
-    });
-    expect(lines[0].text).toBe(
-      "БОТЫ · проверено 25 монет из 26 · без сетапа 23 · в позиции 1 · лаборатория: 7 проверок (ждут сетапа 7) · 8 с");
-    expect(lines[1]).toMatchObject({ tone: "warn", text: "ETH breakout лонг → пропуск: вето hedge: уже 2" });
-    expect(lines[2]).toMatchObject({ tone: "up", text: "SOL js_dual_thrust шорт → ВХОД: шорт …" });
+describe("activity journal", () => {
+  it("groups decisions of one 5m close", () => {
+    expect(barOf("2026-12-19T11:20:04Z")).toBe(barOf("2026-12-19T11:24:59Z"));
+    expect(barOf("2026-12-19T11:20:04Z")).not.toBe(barOf("2026-12-19T11:25:01Z"));
   });
 
-  it("writes the hourly lab report per strategy", () => {
-    const [l] = activityLines({ kind: "lab_heartbeat", ts: "2026-12-19T13:00:00Z",
-      strategies: { js_dual_thrust: { asked: 96, hold: 96 }, sa_msb_ob_cf: { asked: 84, hold: 80, signal: 1, skip_ml_filter: 3 } } });
-    expect(l.text).toBe("ЛАБОРАТОРИЯ ЗА ЧАС · js_dual_thrust: 96 пров., ждёт сетапа · "
-      + "sa_msb_ob_cf: 84 пров., сигналов 1, отсечено ML-фильтром 3");
+  it("names the reason", () => {
+    expect(reasonOf("no_trade", "нет сетапа: нет сетапа на закрытой свече")).toBe("нет сетапа");
+    expect(reasonOf("no_trade", "слабый консенсус 0.19 < 0.45")).toBe("слабый консенсус");
+    expect(reasonOf("no_trade", "вето hedge: уже 2 позиции")).toBe("вето hedge");
+    expect(reasonOf("submitted", "лонг breakout")).toBe("сделка");
+  });
+
+  it("counts each decision once and summarises the lab", () => {
+    const r = newRound(barOf("2026-12-19T11:20:04Z"));
+    const base = { ts: "2026-12-19T11:20:04Z", status: "no_trade", summary: "нет сетапа: x", strategy: null };
+    expect(addToRound(r, { ...base, id: "1", symbol: "BTCUSDT", lab: { "sa_msb_ob_cf:asked": 1, "sa_msb_ob_cf:hold": 1 } })).toBe(true);
+    expect(addToRound(r, { ...base, id: "1", symbol: "BTCUSDT" })).toBe(false);
+    addToRound(r, { ...base, id: "2", symbol: "ZECUSDT", summary: "слабый консенсус 0.2 < 0.45", strategy: "breakout",
+      lab: { "js_dual_thrust:asked": 1, "js_dual_thrust:hold": 1 } });
+    const { text, tone } = roundText(r, 1);
+    expect(text).toContain("проверено 2 монет");
+    expect(text).toContain("breakout ZEC → слабый консенсус");
+    expect(text).toContain("Lab: 2 стратегий, 2 проверок → ждут сетап 2");
+    expect(text).toContain("Exit Agent: 1");
+    expect(tone).toBe("warn");
+  });
+
+  it("writes the hourly lab report", () => {
+    const t = heartbeatText({ "sa_msb_ob_cf:asked": 96, "sa_msb_ob_cf:hold": 95, "sa_msb_ob_cf:skip_ml_filter": 1 });
+    expect(t).toBe("LAB ЗА ЧАС · sa_msb_ob_cf: проверок 96, ждут сетап 95, отсеял ML 1");
   });
 });

@@ -1,7 +1,5 @@
 "use client";
 
-import { LimitOrders } from "@/components/LimitOrders";
-import { EventLog } from "@/components/Panels";
 import { CoinLink } from "@/components/CoinLink";
 import {
   AreaSeries, ColorType, CrosshairMode, LineSeries, createChart, type IChartApi, type UTCTimestamp,
@@ -45,8 +43,8 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-const TABS = [["overview", "Обзор"], ["strategies", "Стратегии"], ["trades", "Сделки"], ["positions", "Позиции"],
-  ["decisions", "Решения агентов"], ["journal", "Журнал ботов"]] as const;
+const TABS = [["overview", "Обзор"], ["strategies", "Стратегии"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
+  ["decisions", "Решения агентов"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 /** "Анализ": period and source in the page heading, then tabs so each question has its own screen. */
@@ -169,16 +167,7 @@ export function AnalyticsPanel({ hero, positions, strategies, decisions }: {
           </div>
         )}
 
-        {tab === "journal" && (
-          <div className="h-[70vh] max-md:h-auto flex flex-col"><EventLog /></div>
-        )}
-
-        {tab === "positions" && (
-          <div className="grid gap-4">
-            <Card title="Открытые позиции" hint="стоп ▮  вход │  цена ●  тейк ▮">{positions}</Card>
-            <Card title="Лимитные ордера" hint="ставятся по цене сигнала, снимаются в конце свечи"><LimitOrders /></Card>
-          </div>
-        )}
+        {tab === "positions" && <Card title="Открытые позиции" hint="стоп ▮  вход │  цена ●  тейк ▮">{positions}</Card>}
 
         {tab === "decisions" && (
           <div className="grid grid-cols-[1.3fr_1fr] gap-4 max-xl:grid-cols-1">

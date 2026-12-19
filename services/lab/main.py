@@ -26,10 +26,11 @@ from swarm_core.log import setup_logging
 log = structlog.get_logger("lab")
 ZONE = ZoneInfo("Europe/Amsterdam")
 HOUR = 3
-TIMEOUT_S = 5 * 3600
+TIMEOUT_S = 5 * 3600  # per stage
 POLL_S = 2
 MONITOR_S = 1800  # how often live lab strategies are compared with their lab test
 JOB = ["-m", "services.lab.job"]
+PARTS = ["1", "2"]  # each stage of the nightly run gets its own TIMEOUT_S
 
 
 def next_run(now: datetime) -> datetime:
@@ -85,40 +86,25 @@ class LabService:
         return added
 
     async def run_once(self, trigger: str) -> None:
+        """Two stages, one after the other, each a child process with its own time limit (services.lab.job):
+        1) candles + the lab strategies' main report, 2) the agents' setups + the timeframe tests."""
         t0 = datetime.now(UTC)
         log.info("lab_run_started", trigger=trigger)
         await self.put(state="running", trigger=trigger, started_at=t0.isoformat(), progress=0, step="запуск",
-                       error=None, added=[])
-        low = [*(["ionice", "-c", "3"] if shutil.which("ionice") else []), "nice", "-n", "15"]
-        tail: list[str] = []
-        proc = await asyncio.create_subprocess_exec(*low, sys.executable, *self.job, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.STDOUT, start_new_session=True,
-                                                    limit=2**20)
-        error = None
-        try:
-            async with asyncio.timeout(self.timeout):
-                async for raw in proc.stdout:
-                    line = raw.decode(errors="replace").rstrip()
-                    if line.startswith("@"):
-                        await self.put(**json.loads(line[1:]))
-                    elif line:
-                        tail = [*tail, line][-25:]
-                code = await proc.wait()
-            if code:
-                error = f"прогон завершился с ошибкой: {tail[-1] if tail else f'код {code}'}"
-        except TimeoutError:
-            error = f"прогон не уложился в {self.timeout / 3600:g} ч и остановлен"
-        finally:
-            self.kill(proc)
-            await proc.wait()
+                       error=None, added=[], stage=1, stages=len(PARTS), stage_errors=[])
+        errors: list[str] = []
         added: list[dict[str, Any]] = []
-        if error:
-            log.error("lab_run_failed", error=error, output=tail)
-        try:  # also after a failure: a report is written only when it is complete, unfinished ones keep the old file
-            added = await self.add_passed()
-        except Exception as e:
-            log.error("lab_auto_add_failed", error=str(e))
-            error = error or f"результаты готовы, но автодобавление не сработало: {e}"
+        for k, part in enumerate(PARTS):
+            error = await self.run_part(k, part)
+            if error:
+                errors.append(f"этап {k + 1}: {error}")
+                log.error("lab_stage_failed", stage=k + 1, error=error)
+            try:  # also after a failure: a report is written only when complete; unfinished ones keep the old file
+                added += await self.add_passed()
+            except Exception as e:
+                log.error("lab_auto_add_failed", error=str(e))
+                errors.append(f"результаты готовы, но автодобавление не сработало: {e}")
+        error = "; ".join(errors) or None
         now = datetime.now(UTC)
         done = {"finished_at": now.isoformat(), "duration_s": round((now - t0).total_seconds())}
         if error is None:
@@ -126,6 +112,43 @@ class LabService:
         await self.put(state="error" if error else "ok", error=error and error[:400], step=None,
                        added=[f"{e['code']} {e['timeframe']}" for e in added], **done)
         log.info("lab_run_finished", ok=error is None, added=len(added), **done)
+
+    async def run_part(self, k: int, part: str) -> str | None:
+        n = len(PARTS)
+        await self.put(stage=k + 1, step=f"этап {k + 1} из {n}: запуск")
+        low = [*(["ionice", "-c", "3"] if shutil.which("ionice") else []), "nice", "-n", "15"]
+        tail: list[str] = []
+        proc = await asyncio.create_subprocess_exec(*low, sys.executable, *self.job, part,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                    start_new_session=True, limit=2**20)
+        error = None
+        t0 = datetime.now(UTC)
+        try:
+            async with asyncio.timeout(self.timeout):
+                async for raw in proc.stdout:
+                    line = raw.decode(errors="replace").rstrip()
+                    if line.startswith("@"):
+                        msg = json.loads(line[1:])
+                        if "progress" in msg:
+                            msg["progress"] = round((k * 100 + float(msg["progress"])) / n)
+                        if msg.get("step"):
+                            msg["step"] = f"этап {k + 1} из {n}: {msg['step']}"
+                        await self.put(**msg)
+                    elif line:
+                        tail = [*tail, line][-25:]
+                code = await proc.wait()
+            if code:
+                error = f"завершился с ошибкой: {tail[-1] if tail else f'код {code}'}"
+        except TimeoutError:
+            error = f"не уложился в {self.timeout / 3600:g} ч и остановлен"
+        finally:
+            self.kill(proc)
+            await proc.wait()
+        if error:
+            log.error("lab_run_failed", stage=k + 1, error=error, output=tail)
+        log.info("lab_stage_finished", stage=k + 1, ok=error is None,
+                 duration_s=round((datetime.now(UTC) - t0).total_seconds()))
+        return error
 
     @staticmethod
     def kill(proc: asyncio.subprocess.Process) -> None:

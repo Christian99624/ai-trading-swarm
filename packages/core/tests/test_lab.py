@@ -413,8 +413,9 @@ async def test_bybit_history_is_appended_and_checked(tmp_path):
 
 
 def test_lab_job_writes_the_same_numbers_as_the_backtest(base, tmp_path, monkeypatch):
-    from services.lab import job
     from swarm_core.lab import runner
+
+    from services.lab import job
 
     monkeypatch.setattr(runner.D, "load", lambda sym, tf, root=None: base)
     monkeypatch.setattr(runner, "START", base.index[0] + pd.Timedelta(days=60))
@@ -434,3 +435,62 @@ def test_lab_job_writes_the_same_numbers_as_the_backtest(base, tmp_path, monkeyp
     monkeypatch.setenv("LAB_RESULTS_DIR", str(tmp_path))
     assert runner.results_path("1h").parent == tmp_path and runner.results_path("4h") == runner.RESULTS_PATH.with_name(
         "results-4h.json")
+
+
+def test_lab_run_in_two_stages_gives_the_same_reports(base, tmp_path, monkeypatch):
+    """Stage 1: lab strategies' main report; stage 2: agents' setups on coin chunks joined into it + the tests."""
+    from swarm_core.lab import runner
+
+    from services.lab import job
+
+    monkeypatch.setattr(runner.D, "load", lambda sym, tf, root=None: base)
+    monkeypatch.setattr(runner, "START", base.index[0] + pd.Timedelta(days=60))
+    monkeypatch.setattr(runner, "OOS_START", base.index[0] + pd.Timedelta(days=160))
+    monkeypatch.setattr(runner, "END", base.index[-1])
+    codes = ("js_sma_cross", "ft_cluc", "ag_breakout")
+    few = [REGISTRY[c] for c in codes]
+    monkeypatch.setattr(job, "ALL", few)
+    monkeypatch.setattr(runner, "ALL", few)
+    syms = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    job.stage([None], "5m", base.index[-1], 10, 99, tmp_path, syms, agents=False)
+    first = json.loads((tmp_path / "results.json").read_text())
+    assert [s["code"] for s in first["strategies"]] == ["js_sma_cross", "ft_cluc"]
+    job.stage([None, "1h"], "5m", base.index[-1], 5, 80, tmp_path, syms, lab=False)
+    got = {s["code"]: s for s in json.loads((tmp_path / "results.json").read_text())["strategies"]}
+    assert list(got) == list(codes) and "_daily" not in got["ag_breakout"]
+    want = {s["code"]: s for s in json.loads(json.dumps(runner.backtest(list(codes), syms)))["strategies"]}
+    for k in ("trades", "profit_factor", "net_pnl"):
+        assert got["ag_breakout"]["out_of_sample"].get(k) == want["ag_breakout"]["out_of_sample"].get(k), k
+    assert got["js_sma_cross"] == first["strategies"][0]  # the first stage's rows stay as they were
+    tests = {s["code"]: s for s in json.loads((tmp_path / "results-1h.json").read_text())["strategies"]}
+    assert set(tests) == {"js_sma_cross", "ft_cluc"}
+
+
+async def test_lab_service_runs_two_stages_each_with_its_own_limit():
+    import sys as _sys
+
+    from services.lab import main as lab_main
+
+    puts = []
+
+    class Bus:
+        async def set_json(self, key, value):
+            puts.append(dict(value))
+
+    svc = lab_main.LabService.__new__(lab_main.LabService)
+    svc.bus, svc.status, svc.timeout = Bus(), {}, 5
+    # the fake job prints its progress; stage 2 fails, stage 1's result still counts
+    svc.job = ["-c", "import sys, json; print('@' + json.dumps({'progress': 50, 'step': 'x'})); "
+               "sys.exit(0 if sys.argv[1] == '1' else 3)"]
+    added = []
+
+    async def add_passed():
+        added.append(1)
+        return []
+    svc.add_passed = add_passed
+    assert _sys.executable
+    await svc.run_once("user")
+    steps = [p.get("step") for p in puts]
+    assert "этап 1 из 2: x" in steps and "этап 2 из 2: x" in steps
+    assert any(p.get("progress") == 25 for p in puts) and any(p.get("progress") == 75 for p in puts)
+    assert len(added) == 2 and puts[-1]["state"] == "error" and puts[-1]["error"].startswith("этап 2:")
