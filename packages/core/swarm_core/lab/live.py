@@ -158,3 +158,23 @@ def bars_to_frame(bars: list[Any]) -> pd.DataFrame:
         "close": [b.close for b in bars], "volume": [b.volume for b in bars],
         "buy_volume": [b.buy_volume or 0.0 for b in bars],
     }, index=pd.to_datetime([b.ts for b in bars], unit="s", utc=True))
+
+
+def fill_gaps(df: pd.DataFrame, step: pd.Timedelta) -> tuple[pd.DataFrame, int]:
+    """Bars the venue never printed (maintenance, no trades) as flat bars at the previous close with no volume.
+
+    One missing 5m bar used to make the whole 20-day series unusable, so every 5m strategy went quiet without a word
+    until the hole aged out. Returns the filled frame and how many bars were added."""
+    if len(df) < 2:
+        return df, 0
+    grid = pd.date_range(df.index[0], df.index[-1], freq=step)
+    missing = len(grid) - len(df.index.intersection(grid))
+    if missing == 0 and len(grid) == len(df):
+        return df, 0
+    out = df[df.index.isin(grid)].reindex(grid)
+    close = out["close"].ffill()
+    for col in ("open", "high", "low"):
+        out[col] = out[col].fillna(close)
+    out["close"] = close
+    out[["volume", "buy_volume"]] = out[["volume", "buy_volume"]].fillna(0.0)
+    return out, missing

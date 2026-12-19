@@ -110,6 +110,8 @@ class AgentsService:
         self._lab_5m: dict[str, Any] = {}
         self._lab_failed: dict[str, datetime] = {}  # last failed history request per symbol
         self._lab_known: set[str] | None = None  # live lab set of the previous decision, to log changes
+        self._lab_beat: dict[str, int] = {}  # what every lab strategy did since the last heartbeat
+        self._lab_beat_at: datetime | None = None
         self._lab_adapter: MarketDataAdapter | None = None
         self.news: list[NewsItem] = []
         self.venue = self.cfg.agent_venue if self.cfg.agent_venue in self.cfg.venues else self.cfg.venues[0]
@@ -352,26 +354,52 @@ class AgentsService:
             df = df[~df.index.duplicated(keep="last")].sort_index()
             return df[df.index >= start]
 
-        def whole(df: Any) -> bool:
-            return len(df) > 1 and bool((df.index[1:] - df.index[:-1] == step).all()) and (
-                pd.Timestamp(now) - df.index[-1] < 3 * step)
+        def fresh_enough(df: Any) -> bool:
+            return len(df) > 1 and pd.Timestamp(now) - df.index[-1] < 3 * step
+
+        def gapless(df: Any) -> bool:
+            return bool((df.index[1:] - df.index[:-1] == step).all())
 
         df = join(old, fresh) if old is not None else None
-        if df is None or not whole(df):
+        if df is None or not fresh_enough(df) or not gapless(df):
             failed = self._lab_failed.get(key)
             if failed is not None and now - failed < timedelta(seconds=LAB_RETRY_S):
-                return None
+                self.lab_note("no_history_5m")
+                return old if old is not None and fresh_enough(old) else None
             try:
                 df = join(await self.lab_fetch(symbol, "5m", now - timedelta(days=LAB_5M_DAYS)), fresh)
             except Exception as e:  # venue hiccup: no signal this cycle
                 self._lab_failed[key] = now
                 log.warning("lab_history_failed", symbol=symbol, timeframe="5m", error=str(e))
+                self.lab_note("no_history_5m")
                 return None
-            if not whole(df):
+            df, added = lab_live.fill_gaps(df, step)
+            if added:  # the venue never printed these bars: flat bars instead of dropping the whole series
+                log.info("lab_history_gaps", symbol=symbol, timeframe="5m", filled=added)
+            if not fresh_enough(df):
                 self._lab_failed[key] = now
+                log.warning("lab_history_stale", symbol=symbol, timeframe="5m",
+                            last=str(df.index[-1]) if len(df) else None)
+                self.lab_note("no_history_5m")
                 return None
         self._lab_5m[symbol] = df
         return df
+
+    def lab_note(self, what: str, code: str | None = None) -> None:
+        k = f"{code}:{what}" if code else what
+        self._lab_beat[k] = self._lab_beat.get(k, 0) + 1
+
+    async def lab_heartbeat(self, now: datetime) -> None:
+        """Hourly: how often each lab strategy was asked, held, fired or was skipped, and why. A strategy that only
+        holds is waiting for its setup; one that has no history or keeps being skipped is not working."""
+        if self._lab_beat_at is None:
+            self._lab_beat_at = now
+            return
+        if now - self._lab_beat_at < timedelta(hours=1):
+            return
+        beat, self._lab_beat, self._lab_beat_at = self._lab_beat, {}, now
+        log.info("lab_heartbeat", **{k.replace(":", "__"): v for k, v in sorted(beat.items())})
+        await self.bus.r.set("lab:heartbeat", json.dumps({"ts": now.isoformat(), "counts": beat}), ex=7 * 86400)
 
     async def lab_base(self, code: str, tf: str, symbol: str, now: datetime, bars: list[Bar]) -> tuple[Any, str]:
         base_tf = live_set.base_tf(tf)
@@ -417,21 +445,28 @@ class AgentsService:
         for code, tf in live.items():
             base, base_tf = await self.lab_base(code, tf, symbol, now, bars or [])
             if base is None or base.empty:
+                self.lab_note("no_history", code)
                 continue
+            self.lab_note("asked", code)
             try:
                 sig = lab_live.evaluate(self.lab_strategy(code, tf), base, base_tf, pd.Timestamp(now), equity, risk)
             except Exception as e:  # one broken strategy must not stop the decisions of the others
                 log.error("lab_strategy_failed", strategy=code, symbol=symbol, error=str(e))
+                self.lab_note("failed", code)
                 continue
             if sig.signal.value == "HOLD" or sig.bar_time is None:
+                self.lab_note("hold", code)
                 continue
             limit = sig.order_kind == "limit"
             if not limit and price is not None and lab_live.drifted(sig, price):
+                self.lab_note("skip_drifted", code)
                 continue  # not marked as fired: it counts again if the price comes back while the bar is the last one
             if limit and price is not None and abs(float(sig.entry) - price) / price > LIMIT_MAX_DISTANCE:
+                self.lab_note("skip_limit_far", code)
                 continue  # cannot fill within one 5m bar, and the Risk Engine refuses limits over 1% from the market
             fired = f"lab:fired:{code}:{self.venue}:{symbol}"
             if await self.bus.r.get(fired) == sig.bar_time.encode():
+                self.lab_note("already_fired", code)
                 continue
             d = sig.as_dict() | {"risk_mult": float(entries[code].get("risk_mult") or 1.0)}
             if ml_filter.applies(code):
@@ -441,10 +476,12 @@ class AgentsService:
                 await self.ml_log(code, symbol, sig, res)
                 if not res.take:
                     await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
+                    self.lab_note("skip_ml_filter", code)
                     continue
                 d["ml_filter"] = res.as_dict()
                 d["reason"] = f"{sig.reason}; {res.reason}"
             await self.bus.r.set(fired, sig.bar_time, ex=14 * 86400)
+            self.lab_note("signal", code)
             out.append(d)
         return out
 
@@ -796,6 +833,7 @@ class AgentsService:
                 await self.manage_positions()
                 if n % RECONCILE_EVERY == 0:
                     await self.reconcile_decisions()
+                await self.lab_heartbeat(datetime.now(UTC))
             except Exception as e:
                 log.error("housekeeping_failed", error=str(e))
             n += 1

@@ -596,3 +596,62 @@ async def test_inflight_orders_count_as_positions_for_the_hedge_agent():
     svc.bus = Bus()
     held = [{"key": "bybit:ETHUSDT", "qty": "-2"}]  # already filled: not counted twice
     assert await svc.inflight(held) == [{"key": "bybit:SOLUSDT", "qty": "1", "inflight": True}]
+
+
+def test_fill_gaps_adds_flat_bars_at_previous_close():
+    import pandas as pd
+    from swarm_core.lab.live import fill_gaps
+
+    idx = pd.to_datetime([0, 300, 900, 1200], unit="s", utc=True)  # the 600 s bar is missing
+    df = pd.DataFrame({"open": [1, 2, 4, 5], "high": [1, 2, 4, 5], "low": [1, 2, 4, 5], "close": [1.0, 2.0, 4.0, 5.0],
+                       "volume": [1.0] * 4, "buy_volume": [0.5] * 4}, index=idx)
+    out, added = fill_gaps(df, pd.Timedelta(minutes=5))
+    assert added == 1 and len(out) == 5
+    gap = out.loc[pd.Timestamp(600, unit="s", tz="UTC")]
+    assert gap["open"] == gap["close"] == 2.0 and gap["volume"] == 0.0
+    assert fill_gaps(out, pd.Timedelta(minutes=5))[1] == 0
+
+
+async def test_lab_5m_history_survives_a_hole_in_the_venue_data():
+    import pandas as pd
+
+    from services.agents.main import AgentsService
+
+    now = datetime(2026, 12, 19, 12, 0, 30, tzinfo=UTC)
+    end = pd.Timestamp(now).floor("5min") - pd.Timedelta(minutes=5)
+    idx = pd.date_range(end - pd.Timedelta(hours=10), end, freq="5min")
+    idx = idx.delete(40)  # one bar the venue never printed
+    rest = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0, "buy_volume": 0.0},
+                        index=idx)
+    svc = AgentsService.__new__(AgentsService)
+    svc._lab_5m, svc._lab_failed, svc._lab_beat = {}, {}, {}
+
+    async def fetch(symbol, tf, start):
+        return rest
+    svc.lab_fetch = fetch
+    df = await svc.lab_history_5m("BTCUSDT", now, [])
+    assert df is not None and len(df) == len(idx) + 1  # used to be None until the hole aged out (20 days)
+    assert svc._lab_5m["BTCUSDT"] is df
+
+
+async def test_lab_heartbeat_logs_counts_hourly():
+    from services.agents.main import AgentsService
+
+    store = {}
+
+    class R:
+        async def set(self, k, v, ex=None):
+            store[k] = v
+
+    class Bus:
+        r = R()
+    svc = AgentsService.__new__(AgentsService)
+    svc.bus, svc._lab_beat, svc._lab_beat_at = Bus(), {}, None
+    t0 = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    await svc.lab_heartbeat(t0)
+    svc.lab_note("hold", "js_dual_thrust")
+    svc.lab_note("hold", "js_dual_thrust")
+    await svc.lab_heartbeat(t0 + timedelta(minutes=30))
+    assert "lab:heartbeat" not in store
+    await svc.lab_heartbeat(t0 + timedelta(hours=1))
+    assert '"js_dual_thrust:hold": 2' in store["lab:heartbeat"] and svc._lab_beat == {}
