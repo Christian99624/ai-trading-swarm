@@ -50,9 +50,19 @@ def closed_frame(strategy: LabStrategy, data: Data, now: pd.Timestamp) -> pd.Dat
     return df[end <= now]
 
 
+def _closed(df: pd.DataFrame, tf: str, now: pd.Timestamp) -> pd.DataFrame:
+    return df[df.index + pd.Timedelta(seconds=TF_SECONDS[tf]) <= now]
+
+
+def _data(base: pd.DataFrame, base_tf: str, now: pd.Timestamp, frames: dict[str, pd.DataFrame] | None) -> Data:
+    """Closed bars only. `frames`: longer higher-timeframe history than the base candles hold (the daily trend
+    filter of a 15m strategy needs 100+ days, the 5m history keeps 20)."""
+    return Data(_closed(base, base_tf, now), base_tf, {tf: _closed(f, tf, now) for tf, f in (frames or {}).items()})
+
+
 def evaluate(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Timestamp,
-             equity: float = 0.0, risk: float = 0.01) -> LiveSignal:
-    data = Data(base[base.index + pd.Timedelta(seconds=TF_SECONDS[base_tf]) <= now], base_tf)
+             equity: float = 0.0, risk: float = 0.01, frames: dict[str, pd.DataFrame] | None = None) -> LiveSignal:
+    data = _data(base, base_tf, now, frames)
     df = closed_frame(strategy, data, now)
     if len(df) < 2:
         return LiveSignal(strategy.code, Signal.HOLD, reason="мало истории")
@@ -106,9 +116,9 @@ def drifted(sig: LiveSignal, price: float) -> bool:
 
 
 def manage(strategy: LabStrategy, base: pd.DataFrame, base_tf: str, now: pd.Timestamp, side: int, entry: float,
-           opened_at: pd.Timestamp) -> dict[str, Any]:
+           opened_at: pd.Timestamp, frames: dict[str, pd.DataFrame] | None = None) -> dict[str, Any]:
     """'close' with the reason, or 'hold'. Mirrors the backtester's bar-close and exit-signal rules."""
-    data = Data(base[base.index + pd.Timedelta(seconds=TF_SECONDS[base_tf]) <= now], base_tf)
+    data = _data(base, base_tf, now, frames)
     df = closed_frame(strategy, data, now)
     if df.empty:
         return {"action": "hold", "reason": "нет закрытых свечей"}

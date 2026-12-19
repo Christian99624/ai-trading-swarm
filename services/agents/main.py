@@ -405,6 +405,18 @@ class AgentsService:
         await self.bus.r.set("lab:heartbeat", json.dumps({"ts": now.isoformat(), "counts": beat}), ex=7 * 86400)
         await self.bus.publish(S.AGENT_ACTIONS, {"ts": now.isoformat(), "counts": beat}, kind="lab_heartbeat")
 
+    async def lab_frames(self, code: str, tf: str, symbol: str, now: datetime) -> dict[str, Any] | None:
+        """Extra history a strategy needs beyond its base candles: daily candles from 1h history for the SMA100
+        filter of a _trend strategy below 1h. {} when nothing extra is needed, None when the history is missing."""
+        if not live_set.daily_frames(LAB_REGISTRY[code], tf):
+            return {}
+        from swarm_core.lab.data import resample
+
+        h1 = await self.lab_history(symbol, now, live_set.TREND_DAYS)
+        if h1 is None or h1.empty:
+            return None
+        return {"1d": resample(h1, "1d")}
+
     async def lab_base(self, code: str, tf: str, symbol: str, now: datetime, bars: list[Bar]) -> tuple[Any, str]:
         base_tf = live_set.base_tf(tf)
         if base_tf == "5m":
@@ -448,12 +460,14 @@ class AgentsService:
         out = []
         for code, tf in live.items():
             base, base_tf = await self.lab_base(code, tf, symbol, now, bars or [])
-            if base is None or base.empty:
+            frames = await self.lab_frames(code, tf, symbol, now)
+            if base is None or base.empty or frames is None:
                 self.lab_note("no_history", code)
                 continue
             self.lab_note("asked", code)
             try:
-                sig = lab_live.evaluate(self.lab_strategy(code, tf), base, base_tf, pd.Timestamp(now), equity, risk)
+                sig = lab_live.evaluate(self.lab_strategy(code, tf), base, base_tf, pd.Timestamp(now), equity, risk,
+                                        frames=frames)
             except Exception as e:  # one broken strategy must not stop the decisions of the others
                 log.error("lab_strategy_failed", strategy=code, symbol=symbol, error=str(e))
                 self.lab_note("failed", code)
@@ -506,10 +520,12 @@ class AgentsService:
             return {"action": "hold", "reason": "стратегия не найдена"}
         tf = m.get("lab_timeframe") or LAB_REGISTRY[code].timeframe
         base, base_tf = await self.lab_base(code, tf, m["symbol"], now, bars or [])
-        if base is None or base.empty:
+        frames = await self.lab_frames(code, tf, m["symbol"], now)
+        if base is None or base.empty or frames is None:
             return {"action": "hold", "reason": "нет истории"}
         return lab_live.manage(self.lab_strategy(code, tf), base, base_tf, pd.Timestamp(now),
-                               1 if m["side"] == "buy" else -1, float(m["entry"]), pd.Timestamp(m["opened_at"]))
+                               1 if m["side"] == "buy" else -1, float(m["entry"]), pd.Timestamp(m["opened_at"]),
+                               frames=frames)
 
     # ---- decisions --------------------------------------------------------------------
 

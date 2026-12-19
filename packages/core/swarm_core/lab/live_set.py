@@ -44,11 +44,17 @@ def blocker(cls: type[LabStrategy], timeframe: str | None = None) -> str | None:
         return "трейлинг-стоп стратегии в торговле не поддерживается"
     if cls.code.startswith(("sa_", "smc_")) and not cls.live_limits:
         return "стратегия входит отложенными ордерами или двигает цель, в торговле это не поддерживается"
-    if cls.code.endswith("_trend") and base_tf(tf) == "5m":  # daily SMA100 does not fit the 5m history
-        return "дневному фильтру не хватает истории на этом таймфрейме"
     if history_days(cls, tf, 0) > MAX_HISTORY_DAYS:
         return "стратегии нужно слишком много истории"
     return None
+
+
+TREND_DAYS = 160  # 1h history the agents turn into daily candles for the SMA100 filter of a _trend strategy
+
+
+def daily_frames(cls: type[LabStrategy], timeframe: str) -> bool:
+    """A _trend strategy below 1h: its daily filter comes from 1h history, the 5m candles are too short."""
+    return cls.code.endswith("_trend") and base_tf(timeframe) == "5m"
 
 
 def base_tf(timeframe: str) -> str:

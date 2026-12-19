@@ -211,3 +211,31 @@ async def test_exchange_cancels_resting_limit_once_a_position_is_open(monkeypatc
     svc.ex_pos = {"BTCUSDT": {"qty": D("0.5")}}
     await svc.check_limits()
     assert ("cancel", "BTCUSDT", "a") in svc.ex.calls
+
+
+def test_trend_strategy_on_15m_gets_its_daily_filter_from_1h_history():
+    """ft_binhv45_trend on 15m: live sees only 20 days of 5m candles, the SMA100 filter comes from 1h history
+    turned into daily candles. The signals must be the backtest's."""
+    from swarm_core.lab import live_set
+    from swarm_core.lab.data import resample
+
+    cls = REGISTRY["ft_binhv45_trend"]
+    assert live_set.blocker(cls, "15m") is None and live_set.daily_frames(cls, "15m")
+    assert not live_set.daily_frames(cls, "1h") and not live_set.daily_frames(REGISTRY["ft_binhv45"], "15m")
+    s = REGISTRY["js_donchian_stop_trend"]()  # same filter, more signals on a random walk than binhv45
+    s.timeframe = "15m"
+    base = walk_5m(days=200)
+    df = s.frame(Data(base, "5m"))
+    orders = [o for o in s.plan(Data(base, "5m")).orders if df.index[o.i] > base.index[0] + pd.Timedelta(days=150)]
+    assert orders, "the walk must have signals after the filter's warm-up"
+    h1 = resample(base, "1h")
+    checked = 0
+    for od in orders[-5:]:
+        now = df.index[od.i] + pd.Timedelta(minutes=15)
+        recent = base[(base.index < now) & (base.index >= now - pd.Timedelta(days=20))]
+        sig = lab_live.evaluate(s, recent, "5m", now, 10_000, 0.01, frames={"1d": resample(h1[h1.index < now], "1d")})
+        assert sig.signal.value == ("LONG" if od.side > 0 else "SHORT"), now
+        no_filter = lab_live.evaluate(s, recent, "5m", now, 10_000, 0.01)  # 20 days: SMA100 is NaN, nothing passes
+        assert no_filter.signal.value == "HOLD"
+        checked += 1
+    assert checked
