@@ -79,6 +79,10 @@ export const useStore = create<State>((set, get) => ({
       const what = d.action === "added" ? `добавлена в торговлю${d.auto ? " автоматически (PASS)" : ""}`
         : d.action === "removed" ? "убрана из торговли" : "изменены монеты";
       pushLog({ kind: "agent", tone: d.action === "added" ? "up" : "warn", text: `ЛАБОРАТОРИЯ ${d.code}: ${what}` });
+    } else if (kind === "lab_monitor") {
+      if (d.action === "paused") pushLog({ kind: "agent", tone: "warn",
+        text: `ЛАБОРАТОРИЯ ${d.code}: ${d.auto ? "автопауза" : "пауза"}${d.reason ? ` — ${d.reason}` : ""}` });
+      void get().refreshAgents();
     } else if (kind === "entry" || kind === "exit") {
       set((s) => ({ markersVersion: s.markersVersion + 1 }));
       const text = kind === "entry"
