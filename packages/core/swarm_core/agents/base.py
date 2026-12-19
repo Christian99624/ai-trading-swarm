@@ -83,6 +83,7 @@ class AgentContext:
     risk_per_trade: Decimal = Decimal("0.01")
     setup_risk_mult: Decimal = Decimal(1)  # share of risk_per_trade an Entry Agent setup may use (lab: full)
     setup_risk: dict[str, Decimal] = field(default_factory=dict)  # per-setup share, overrides setup_risk_mult
+    setup_max_cost_r: dict[str, Decimal] = field(default_factory=dict)  # max round-trip costs / risk per setup
     # higher-timeframe trend from long venue history: day_close, day_sma100, h4_close, h4_ema55 (closed bars only)
     htf: dict[str, float] | None = None
     strategy_stats: dict[str, dict[str, Any]] = field(default_factory=dict)  # per strategy code

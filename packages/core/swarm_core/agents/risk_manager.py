@@ -71,6 +71,11 @@ class RiskManagerAgent(BaseAgent):
                     f"ликвидации против направления за 15м: {liq_against:,.0f} USD")
         # a stopped trade also pays two taker fees and slippage: size so that all of it fits into the risk budget
         cost = lv.entry * 2 * (ctx.instrument.fee_taker + SLIPPAGE)
+        cap = ctx.setup_max_cost_r.get(entry.strategy or "")
+        if cap is not None and lv.entry != lv.stop_loss:
+            share = cost / abs(lv.entry - lv.stop_loss)
+            ok &= check("cost_to_risk", share <= cap,
+                        f"комиссии и проскальзывание {share:.0%} от риска (допустимо до {cap:.0%})")
         worst = lv.stop_loss - cost if long else lv.stop_loss + cost
         risk = ctx.risk_per_trade
         if entry.strategy and not entry.strategy.startswith("lab:"):

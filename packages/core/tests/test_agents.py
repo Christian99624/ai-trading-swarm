@@ -120,6 +120,12 @@ async def test_entry_trend_pullback_long(btc, now):
     assert (await RiskManagerAgent().run(c)).data["risk_usd"] == "10.00"
     c.setup_risk = {"breakout": D("0.1")}  # other setups keep the common share
     assert (await RiskManagerAgent().run(c)).data["risk_usd"] == "25.00"
+    c.setup_max_cost_r = {"trend_pullback": D("0.25")}  # stop of >= 2 ATR: costs are a small share
+    assert (await RiskManagerAgent().run(c)).stance is Stance.INFO
+    c.setup_max_cost_r = {"trend_pullback": D("0.0001")}  # costs above the cap -> no trade
+    vetoed = await RiskManagerAgent().run(c)
+    assert vetoed.stance is Stance.BLOCK and any(x["rule"] == "cost_to_risk" and not x["passed"]
+                                                 for x in vetoed.data["checks"])
     # 2026-12-16: lagging 1h/15m trend while a faster or a slower timeframe already disagrees
     for bad in (ctx(m5=Regime.TREND_DOWN), ctx(htf=HTF_DOWN), ctx(htf=None), ctx(m15_fast=135.0)):
         assert (await EntryAgent().run(bad)).strategy != "trend_pullback"
@@ -566,3 +572,27 @@ async def test_reconcile_books_missed_closes_adopts_fills_and_expires_limits():
     m = store["agents:managed:bybit:ETHUSDT"]  # ETH: filled after the pending key expired -> managed now
     assert filled.status == "executed" and m["decision_id"] == str(filled.id) and m["initial_stop"] == "52"
     assert unfilled.status == "expired"  # SOL: the limit ended without a fill
+
+
+async def test_inflight_orders_count_as_positions_for_the_hedge_agent():
+    from services.agents.main import AgentsService
+
+    svc = AgentsService.__new__(AgentsService)
+    svc.venue = "bybit"
+    store = {"agents:pending:a": {"venue": "bybit", "symbol": "SOLUSDT", "side": "buy"},
+             "agents:pending:b": {"venue": "bybit", "symbol": "ETHUSDT", "side": "sell"},
+             "agents:pending:c": {"venue": "binance", "symbol": "XRPUSDT", "side": "buy"}}
+
+    class R:
+        async def scan_iter(self, match):
+            for k in store:
+                yield k.encode()
+
+    class Bus:
+        r = R()
+
+        async def get_json(self, k):
+            return store.get(k)
+    svc.bus = Bus()
+    held = [{"key": "bybit:ETHUSDT", "qty": "-2"}]  # already filled: not counted twice
+    assert await svc.inflight(held) == [{"key": "bybit:SOLUSDT", "qty": "1", "inflight": True}]

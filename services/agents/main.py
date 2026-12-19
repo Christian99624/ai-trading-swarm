@@ -201,6 +201,22 @@ class AgentsService:
         return [{"symbol": p.symbol, "side": "long" if p.side == "buy" else "short",
                  "age_s": (now - p.closed_at).total_seconds()} for p in rows]
 
+    async def inflight(self, positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Orders sent but not yet in the portfolio, as positions: decisions on one 5m close run a second apart,
+        before the fills reach the portfolio, so without them the Hedge Agent let three correlated breakouts
+        through on the same bar (17.12 17:10 and 18.12 21:55, all six stopped out)."""
+        held = {p["key"] for p in positions}
+        out = []
+        async for raw in self.bus.r.scan_iter(match="agents:pending:*"):
+            m = await self.bus.get_json(raw.decode())
+            if m is None or m.get("venue") != self.venue:
+                continue
+            key = f"{m['venue']}:{m['symbol']}"
+            if key not in held:
+                held.add(key)
+                out.append({"key": key, "qty": "1" if m.get("side") == "buy" else "-1", "inflight": True})
+        return out
+
     async def context(self, symbol: str, now: datetime) -> AgentContext | None:
         raw = await self.bus.get_json(f"md:instrument:{self.venue}:{symbol}")
         if raw is None:
@@ -209,6 +225,7 @@ class AgentsService:
         tf = self.cfg.agent_timeframe
         pf = await self.portfolio()
         positions = [{"key": k, **v} for k, v in (pf or {}).get("positions", {}).items()]
+        positions += await self.inflight(positions)
         async with self.Session() as s:
             bars = {t: await self.bars(s, symbol, t) for t in dict.fromkeys((tf, "15m", "1h"))}
             flow = (await s.scalars(select(FlowBarRow).where(
@@ -241,6 +258,7 @@ class AgentsService:
             news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
             strategy_stats=stats, memory=memory, recent_stops=stops,
             setup_risk_mult=self.cfg.setup_risk_mult, setup_risk=self.cfg.setup_risk,
+            setup_max_cost_r=self.cfg.setup_max_cost_r,
             htf=await self.htf_trend(symbol, now),
         )
 

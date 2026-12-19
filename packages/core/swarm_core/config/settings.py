@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     # setups that lose in the 2021-2026 test even with the ML filter (PF 0.5-0.7): minimum risk, 0.1% at 1%
     setup_risk: dict[str, Decimal] = Field(default={"breakout": Decimal("0.1"), "range_reversion": Decimal("0.1"),
                                                     "vwap_reversion": Decimal("0.1")})
+    # breakout on a stop so tight that fees and slippage eat over a quarter of the risk loses -0.62R a trade in
+    # the 2024-26 test; with the cap it loses -0.18R (16% of the trades are left). Checked before entry.
+    setup_max_cost_r: dict[str, Decimal] = Field(default={"breakout": Decimal("0.25")})
     consensus_threshold: float = 0.45
     proposal_ttl_s: int = 120
     news_poll_s: int = 120
