@@ -126,7 +126,6 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
   /* Wide tables scroll sideways on their own instead of stretching the page. */
   table.grid-table { display: block; overflow-x: auto; max-width: 100%; }
   .grid > * { min-width: 0; }
-  [data-today] > header > .contents { display: none; }
 }
 
 /* A panel shown inside another card (terminal side rail): no second frame. */

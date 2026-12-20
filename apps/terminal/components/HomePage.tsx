@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { StatusPill } from "@/components/Agents";
 import { CoinLink } from "@/components/CoinLink";
+import { PendingLimits } from "@/components/BottomTabs";
 import { PageHero } from "@/components/Brand";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
@@ -93,6 +94,7 @@ export function HomePage() {
       <PageHero index="I.01" crumb="ГЛАВНАЯ / СДЕЛКИ РОЯ / LIVE" title="Главная" tail=" · сделки роя и путь каждого решения" />
       <StatsStrip />
       <div className="flex-1 grid grid-cols-[minmax(0,1fr)_minmax(440px,0.55fr)] gap-5 px-6 pb-5 items-start max-xl:grid-cols-1 max-md:px-2 max-md:gap-3">
+        <div className="flex flex-col gap-5 min-w-0 max-md:gap-3">
         <section className="panel overflow-hidden min-w-0">
           <div className="flex items-center gap-x-5 gap-y-2 flex-wrap px-4 py-3 max-md:px-2">
             <span className="flex items-center gap-2 text-[14px] font-bold"><span className="w-1.5 h-1.5 rounded-full bg-up live-dot" />Сделки роя</span>
@@ -138,12 +140,31 @@ export function HomePage() {
           )}
           <div className="px-4 py-2.5 text-[11.5px] text-dim">отклонённые и пустые сигналы скрыты: они в «Анализ → Решения»</div>
         </section>
+        <SwarmLimits />
+        </div>
         <aside className="panel px-4 py-4 min-w-0 max-md:px-2">
           {current ? <DecisionPath id={current} live={trades.find((t) => t.id === current)} /> : <div className="text-dim">Путь решения: выбери сделку</div>}
         </aside>
       </div>
       <StatusBar />
     </div>
+  );
+}
+
+/** Limit orders the swarm has resting on the exchange: they turn into trades above once the price comes. */
+function SwarmLimits() {
+  const limits = useStore((s) => s.limits);
+  return (
+    <section className="panel overflow-hidden min-w-0">
+      <div className="flex items-center gap-2 px-4 py-3 max-md:px-2 text-[14px] font-bold">
+        <span className={`w-1.5 h-1.5 rounded-full ${limits.length ? "bg-warn" : "bg-dim"}`} />Лимитные ордера роя
+        {limits.length > 0 && <span className="text-[11px] rounded-full px-1.5 bg-tint text-accent">{limits.length}</span>}
+        <span className="ml-auto text-[11.5px] text-dim font-semibold max-md:hidden">ждут цену, после исполнения станут сделкой</span>
+      </div>
+      {limits.length
+        ? <div className="overflow-x-auto"><PendingLimits rows={limits} title={false} compact /></div>
+        : <div className="py-6 text-center text-dim border-t border-line">сейчас лимитных ордеров в ожидании нет</div>}
+    </section>
   );
 }
 

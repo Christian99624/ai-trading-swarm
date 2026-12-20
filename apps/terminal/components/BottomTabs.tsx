@@ -13,9 +13,8 @@ const TABS = ["Позиции", "Ордера", "История сделок", "
 export function BottomTabs() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
   const positions = useStore((s) => s.positions);
-  const orders = useStore((s) => s.orders);
+  const openOrders = useStore((s) => s.limits);
   const trades = useStore((s) => s.trades);
-  const openOrders = orders.filter((o) => o.type === "limit" && ["new", "partially_filled"].includes(o.status));
   const count: Record<string, number> = { "Позиции": positions.length + openOrders.length, "Ордера": openOrders.length };
 
   return (
@@ -32,7 +31,10 @@ export function BottomTabs() {
           <PositionsTable rows={positions} hasLimits={openOrders.length > 0} />
           <PendingLimits rows={openOrders} />
         </>}
-        {tab === "Ордера" && <OrdersTable />}
+        {tab === "Ордера" && <>
+          <PendingLimits rows={openOrders} empty className="" />
+          <OrdersTable />
+        </>}
         {tab === "История сделок" && <TradesTable rows={trades} />}
         {tab === "Решения AI" && <DecisionLog />}
         {tab === "Стратегии" && <StrategiesTable />}
@@ -95,27 +97,28 @@ function PositionsTable({ rows, hasLimits }: { rows: Position[]; hasLimits: bool
 }
 
 /** Resting limit orders (lab strategies enter at their own price): they become positions once filled. */
-function PendingLimits({ rows }: { rows: Order[] }) {
+export function PendingLimits({ rows, empty = false, title = true, compact = false, className = "border-t border-line" }:
+  { rows: Order[]; empty?: boolean; title?: boolean; compact?: boolean; className?: string }) {
   const refresh = useStore((s) => s.refresh);
-  if (!rows.length) return null;
+  if (!rows.length) return empty ? <Empty text="лимитных ордеров в ожидании нет" /> : null;
   return (
-    <div className="border-t border-line">
-      <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Лимитные ордера · ждут исполнения ({rows.length})</div>
+    <div className={className}>
+      {title && <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Лимитные ордера · ждут исполнения ({rows.length})</div>}
       <table className="grid-table">
-        <thead><tr><th>Инструмент</th><th>Сторона</th><th>Объём</th><th>Цена лимита</th><th>SL / TP</th>
-          <th>Стратегия</th><th>Выставлен</th><th>Действует до</th><th>Статус</th><th /></tr></thead>
+        <thead><tr><th>Инструмент</th><th>Сторона</th>{!compact && <th>Объём</th>}<th>Цена лимита</th><th>SL / TP</th>
+          <th>Стратегия</th>{!compact && <th>Выставлен</th>}<th>Действует до</th>{!compact && <th>Статус</th>}<th /></tr></thead>
         <tbody>
           {rows.map((o) => (
             <tr key={o.id}>
               <td><CoinLink symbol={o.symbol} venue={o.venue} /> <span className="text-dim">{o.venue}</span></td>
               <td><span className={`pill ${o.side === "buy" ? "pill-ok" : "pill-no"}`}>{o.side === "buy" ? "LONG" : "SHORT"}</span></td>
-              <td className="tabular-nums">{Number(o.filled_qty) > 0 ? `${o.filled_qty} / ${o.qty}` : o.qty}</td>
+              {!compact && <td className="tabular-nums">{Number(o.filled_qty) > 0 ? `${o.filled_qty} / ${o.qty}` : o.qty}</td>}
               <td className="tabular-nums">{fmtPrice(o.price)}</td>
               <td className="tabular-nums text-dim">{fmtPrice(o.stop_loss)} / {fmtPrice(o.take_profit)}</td>
               <td className="text-dim">{o.strategy || o.source}</td>
-              <td className="text-dim">{time(o.created_at)}</td>
+              {!compact && <td className="text-dim">{time(o.created_at)}</td>}
               <td className="text-dim">{o.valid_until ? time(o.valid_until) : "до отмены"}</td>
-              <td className="text-warn">{o.status === "partially_filled" ? "частично" : "ждёт цену"}</td>
+              {!compact && <td className="text-warn">{o.status === "partially_filled" ? "частично" : "ждёт цену"}</td>}
               <td><button className="btn bg-panel2 border border-line !py-0.5"
                 onClick={async () => { await api.cancelOrder(o.client_order_id); setTimeout(refresh, 300); }}>Отменить</button></td>
             </tr>
@@ -131,6 +134,8 @@ function OrdersTable() {
   const refresh = useStore((s) => s.refresh);
   if (!orders.length) return <Empty text="ордеров пока нет" />;
   return (
+    <div className="border-t border-line">
+    <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Все ордера · последние {orders.length}</div>
     <table className="grid-table">
       <thead><tr><th>Время</th><th>Инструмент</th><th>Сторона</th><th>Тип</th><th>Запрошено</th><th>Одобрено</th>
         <th>Исполнено</th><th>Цена</th><th>Статус</th><th>Причина</th><th /></tr></thead>
@@ -154,6 +159,7 @@ function OrdersTable() {
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

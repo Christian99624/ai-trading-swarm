@@ -19,6 +19,8 @@ interface State {
   portfolio: Portfolio | null;
   positions: Position[];
   orders: Order[];
+  /** Resting limit orders, fetched on their own: an old one can fall out of the latest-orders list. */
+  limits: Order[];
   trades: Position[];
   instruments: Instrument[];
   venues: VenueStatus[];
@@ -55,7 +57,7 @@ const rounds = new Map<number, Round>();
 let backfilled = false;
 
 export const useStore = create<State>((set, get) => ({
-  portfolio: null, positions: [], orders: [], trades: [], instruments: [], venues: [], kill: null, log: [],
+  portfolio: null, positions: [], orders: [], limits: [], trades: [], instruments: [], venues: [], kill: null, log: [],
   selection: { venue: "bybit", symbol: "BTCUSDT" }, wsConnected: false, error: null,
   agents: [], agentSettings: null, proposals: [], decisions: [], markersVersion: 0, openDecision: null,
   chartFocus: null,
@@ -144,8 +146,8 @@ export const useStore = create<State>((set, get) => ({
   },
   refresh: async () => {
     try {
-      const [positions, orders, trades] = await Promise.all([api.positions(), api.orders(), api.trades()]);
-      set({ positions, orders, trades, error: null });
+      const [positions, orders, limits, trades] = await Promise.all([api.positions(), api.orders(), api.orders("open"), api.trades()]);
+      set({ positions, orders, limits, trades, error: null });
     } catch (e) {
       set({ error: (e as Error).message });
     }
