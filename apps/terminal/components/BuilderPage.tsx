@@ -106,6 +106,19 @@ export function BuilderPage() {
 
       {err && <div className="panel px-4 py-2.5 text-down font-semibold">{err}</div>}
 
+      {!meta.llm && (
+        <div className="panel px-4 py-3 flex items-start gap-3 border-warn/50 bg-warn/5 max-md:flex-col">
+          <span className="text-warn font-extrabold text-[15px] leading-none mt-0.5">!</span>
+          <div className="flex-1 text-[12.5px] leading-snug">
+            <b>Claude не подключён: «Опиши словами» пока не работает.</b> Нужен ключ Anthropic API: platform.claude.com →
+            Billing (пополнить $5–10) → API Keys → Create Key, затем ключ ставится на сервер скрытым скриптом.
+            Ключ не присылайте в чат. Остальной конструктор работает: правила можно собрать вручную или из шаблона.
+          </div>
+          <a href="https://platform.claude.com" target="_blank" rel="noreferrer"
+            className="btn border border-warn/50 text-warn bg-panel shrink-0">Открыть консоль</a>
+        </div>
+      )}
+
       {/* describe in words */}
       <div className="panel p-4 flex gap-4 items-stretch max-md:flex-col">
         <div className="w-[190px] shrink-0 max-md:w-auto">
