@@ -7,6 +7,7 @@ import { StopAll } from "./StopAll";
 import { SwarmMark } from "./Brand";
 import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
+import { HeaderA, HeaderB, HeaderC } from "./HeaderVariants";
 
 function Stat({ label, value, cls = "" }: { label: string; value: string; cls?: string }) {
   return (
@@ -18,6 +19,15 @@ function Stat({ label, value, cls = "" }: { label: string; value: string; cls?: 
 }
 
 export function Header() {
+  const [v, setV] = useState("");
+  useEffect(() => { setV(new URLSearchParams(window.location.search).get("hdr") ?? ""); }, []);
+  if (v === "a") return <HeaderA />;
+  if (v === "b") return <HeaderB />;
+  if (v === "c") return <HeaderC />;
+  return <HeaderOld />;
+}
+
+function HeaderOld() {
   const pf = useStore((s) => s.portfolio);
   const venues = useStore((s) => s.venues);
   const kill = useStore((s) => s.kill);
