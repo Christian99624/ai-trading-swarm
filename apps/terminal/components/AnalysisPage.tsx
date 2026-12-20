@@ -1,26 +1,22 @@
 "use client";
 
 import { CoinLink } from "@/components/CoinLink";
-import { useEffect, useState } from "react";
 import { AnalyticsPanel } from "@/components/Analytics";
 import { PageHero } from "@/components/Brand";
 import { StatusPill } from "@/components/Agents";
-import { api } from "@/lib/api";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
-import type { GroupStat, LabResults, Position } from "@/lib/types";
+import type { Position } from "@/lib/types";
 
-const ratio = (v: number | null | undefined) => (v == null ? "—" : !Number.isFinite(v) ? "∞" : v.toFixed(2));
-const pct = (v: number | null | undefined, d = 0) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 
-/** Top-level "Анализ" page: account analytics plus live positions, strategies vs their backtest, decision feed. */
+/** Top-level "Анализ" page: account analytics plus live positions, decision feed. */
 export function AnalysisPage() {
   return (
     <AnalyticsPanel
       hero={(controls) => (
         <PageHero index="II.01" crumb="АНАЛИЗ / СЧЁТ BYBIT DEMO" title="Анализ" tail=" · как идёт торговля">{controls}</PageHero>
       )}
-      positions={<OpenPositions />} strategies={<StrategiesVsBacktest />} decisions={<DecisionFeed />} />
+      positions={<OpenPositions />} decisions={<DecisionFeed />} />
   );
 }
 
@@ -74,44 +70,6 @@ function OpenPositions() {
     </table>
   );
 }
-
-function StrategiesVsBacktest() {
-  const [rows, setRows] = useState<GroupStat[]>([]);
-  const [lab, setLab] = useState<LabResults | null>(null);
-  useEffect(() => {
-    const load = () => api.analyticsGroup("by-strategy", 0, "agents").then(setRows).catch(() => setRows([]));
-    void load();
-    api.labResults().then(setLab).catch(() => setLab(null));
-    const t = setInterval(load, 60_000);
-    return () => clearInterval(t);
-  }, []);
-  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок агентов пока нет</div>;
-  return (
-    <table className="grid-table">
-      <thead><tr><th>Стратегия</th><th>Сделок</th><th>Винрейт</th><th>PF</th><th>PnL</th>
-        <th title="бэктест, out-of-sample 2024+">PF бэктеста</th><th title="бэктест, out-of-sample">Винрейт бэктеста</th><th>Лаб.</th></tr></thead>
-      <tbody>
-        {rows.map((r) => {
-          const code = r.key.replace(/^lab:/, "");
-          const bt = lab?.strategies.find((s) => s.code === code);
-          return (
-            <tr key={r.key}>
-              <td><b className="font-bold">{code}</b> <span className="text-dim">{bt ? "лаборатория" : "агенты"}</span></td>
-              <td className="tabular-nums">{r.trades}</td>
-              <td className="tabular-nums">{pct(r.win_rate)}</td>
-              <td className="tabular-nums">{ratio(r.profit_factor)}</td>
-              <td className={`tabular-nums ${pnlClass(r.net_pnl)}`}>{signed(r.net_pnl)}</td>
-              <td className="tabular-nums text-dim">{ratio(bt?.out_of_sample.profit_factor)}</td>
-              <td className="tabular-nums text-dim">{pct(bt?.out_of_sample.win_rate)}</td>
-              <td>{bt ? <span className={`pill ${bt.verdict === "PASS" ? "pill-ok" : bt.verdict === "WATCH" ? "pill-wait" : "pill-no"}`}>{bt.verdict}</span> : <span className="text-dim">—</span>}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
 
 function DecisionFeed() {
   const decisions = useStore((s) => s.decisions);
