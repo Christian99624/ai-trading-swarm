@@ -226,3 +226,29 @@ export interface BybitDemoStatus {
   unrealized_pnl?: string; ratio?: string; kill_switch?: boolean; since?: string;
   positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
 }
+
+/** /analytics/live-vs-lab: a live strategy next to the out-of-sample lab run it trades from. */
+export interface LabSide {
+  code: string; timeframe: string | null; verdict: string | null; trades: number | null; win_rate: number | null;
+  profit_factor: number | null; avg_r: number | null; net_pnl: number | null; max_drawdown: number | null;
+  trades_per_month: number | null; cost_share: number | null; sharpe: number | null;
+}
+export interface LiveVsLabRow {
+  strategy: string; name: string; kind: "lab" | "agents"; live: TradeStats; lab: LabSide | null;
+  gap: { profit_factor: number | null; win_rate: number | null; avg_r: number | null };
+  check: { n: number; t: number | null; reason: string; below_test: boolean };
+  enabled: boolean | null; note: string | null;
+}
+export interface LiveVsLab { days: number; min_trades: number; t_limit: number; strategies: LiveVsLabRow[] }
+
+/** /analytics/daily: the account per calendar day. */
+export interface DayStrategy { pnl: number; trades: number; wins: number; r: number | null }
+export interface DayRow {
+  date: string; equity: number | null; change: number | null; change_pct: number | null;
+  drawdown_pct: number | null; max_drawdown_pct: number | null; realized: number; trades: number;
+  by_strategy: Record<string, DayStrategy>; cumulative: Record<string, number>;
+}
+export interface DailyReport {
+  tz: string; days: DayRow[]; strategies: { strategy: string; net_pnl: number; trades: number }[];
+  max_drawdown_pct: number; worst_day: DayRow | null; best_day: DayRow | null;
+}

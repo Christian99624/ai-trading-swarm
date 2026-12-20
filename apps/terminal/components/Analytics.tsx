@@ -5,6 +5,8 @@ import {
   AreaSeries, ColorType, CrosshairMode, LineSeries, createChart, type IChartApi, type UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
+import { DemoVsTest } from "@/components/DemoVsTest";
+import { EquityDaily } from "@/components/EquityDaily";
 import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
@@ -43,14 +45,13 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-const TABS = [["overview", "Обзор"], ["strategies", "Стратегии"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
+const TABS = [["overview", "Обзор"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
   ["decisions", "Решения агентов"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 /** "Анализ": period and source in the page heading, then tabs so each question has its own screen. */
-export function AnalyticsPanel({ hero, positions, strategies, decisions }: {
-  hero: (controls: React.ReactNode) => React.ReactNode; positions: React.ReactNode; strategies: React.ReactNode;
-  decisions: React.ReactNode;
+export function AnalyticsPanel({ hero, positions, decisions }: {
+  hero: (controls: React.ReactNode) => React.ReactNode; positions: React.ReactNode; decisions: React.ReactNode;
 }) {
   const [days, setDays] = useState<number>(30);
   const [source, setSource] = useState<Source>("all");
@@ -152,13 +153,15 @@ export function AnalyticsPanel({ hero, positions, strategies, decisions }: {
 
         {tab === "strategies" && (
           <div className="grid grid-cols-1 gap-4">
-            <Card title="Стратегии в торговле" hint="сравнение с бэктестом, всё время">{strategies}</Card>
+            <DemoVsTest days={days} />
             <div className="grid grid-cols-2 gap-4 max-xl:grid-cols-1">
               <Card title="По стратегиям" hint="за период"><GroupTable rows={strat} names={STRATEGY_NAMES} /></Card>
               <Card title="По причине выхода"><GroupTable rows={exits} names={EXIT_NAMES} /></Card>
             </div>
           </div>
         )}
+
+        {tab === "daily" && <EquityDaily days={days} />}
 
         {tab === "trades" && (
           <div className="grid grid-cols-[1fr_1.4fr] gap-4 max-xl:grid-cols-1">

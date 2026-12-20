@@ -6,13 +6,16 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import Integer, cast, desc, func, literal_column, select
+from swarm_core.analytics import compare
 from swarm_core.analytics.metrics import Trade, agent_attribution, by_hour, equity_stats, group, summarize
-from swarm_core.db.models import Account, BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow
+from swarm_core.db.models import Account, BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow, StrategyRow
+from swarm_core.lab import live_set
 
-from services.gateway.deps import Session, api, default_account
+from services.gateway.deps import Session, api, cfg, default_account
 
 router = APIRouter(prefix=f"{api}/analytics")
 Source = Literal["all", "agents", "manual"]
@@ -168,3 +171,47 @@ async def by_agent(days: int = Query(30, ge=0, le=3650)) -> list[dict[str, Any]]
                     "pnl_with": a.get("pnl_with", 0.0), "avg_r_with": a.get("avg_r_with"),
                     "votes_against": a.get("votes_against", 0), "right_against": a.get("right_against", 0)})
     return sorted(out, key=lambda r: r["runs"], reverse=True)
+
+
+def _native_tf(code: str) -> str | None:
+    from swarm_core.lab.strategies import REGISTRY
+    return REGISTRY[code].timeframe if code in REGISTRY else None
+
+
+@router.get("/live-vs-lab")
+async def live_vs_lab(days: int = Query(0, ge=0, le=3650)) -> dict[str, Any]:
+    """«Демо против теста»: per strategy the live PF, win rate and average R next to the lab's out-of-sample run."""
+    acc = await default_account()
+    trades = await load_trades(acc, days, "agents")
+    async with Session() as s:
+        lab = await live_set.entries(s, cfg)
+        rows = (await s.scalars(select(StrategyRow))).all()
+    status: dict[str, dict[str, Any]] = {}
+    trading: list[str] = []
+    for r in rows:
+        if r.code.startswith(compare.LAB_PREFIX):
+            e = lab.get(r.code.removeprefix(compare.LAB_PREFIX))
+            if e is None:  # removed from trading: shown only if it has trades in the period
+                status[r.code] = {"enabled": False, "note": "убрана из торговли"}
+                continue
+            trading.append(r.code)
+        elif r.is_enabled:
+            trading.append(r.code)
+        status[r.code] = {"enabled": r.is_enabled, "note": r.disabled_reason}
+    tfs = {c: e["timeframe"] for c, e in lab.items()}
+    out = compare.live_vs_lab(trades, trading, tfs, _native_tf, live_set.load_results, status)
+    return {"days": days, "min_trades": compare.monitor.MIN_TRADES, "t_limit": compare.monitor.T_LIMIT,
+            "strategies": out}
+
+
+@router.get("/daily")
+async def daily(days: int = Query(30, ge=0, le=3650), tz: str = "UTC") -> dict[str, Any]:
+    """Equity, day change and drawdown per calendar day in `tz`, with realized PnL per strategy each day."""
+    try:
+        zone = ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError) as e:
+        raise HTTPException(400, f"неизвестный часовой пояс: {tz}") from e
+    acc = await default_account()
+    pts, start = await _equity_points(acc, days, 15)
+    trades = await load_trades(acc, days, "all")
+    return {"tz": tz, **compare.daily(pts, start, trades, zone)}
