@@ -1,14 +1,15 @@
 """Decision Engine: runs the agent pipeline and turns opinions into one decision. Pure logic, no I/O.
 
 Pipeline order matters (later agents read earlier opinions):
-market_analyst -> entry -> scalper -> news -> hedge -> strategy -> risk_manager
+market_analyst -> entry -> scalper -> news -> positioning -> session -> portfolio -> hedge -> strategy
+-> risk_manager
 
 Consensus:
-- any BLOCK -> no trade (Risk Manager, News, Hedge and Strategy can block)
+- any BLOCK -> no trade (Risk Manager, News, Positioning, Session, Portfolio, Hedge and Strategy can block)
 - Entry must propose a side with levels
 - the Market Analyst must not point the opposite way
 - weighted score of directional votes (agreeing +, opposing -, neutral 0) must reach the threshold
-- size = Risk Manager qty x min(1, Hedge size_mult x Strategy size_mult), floored to the lot size
+- size = Risk Manager qty x min(1, product of the size_mult of the filter agents), floored to the lot size
 """
 
 from __future__ import annotations
@@ -18,7 +19,9 @@ from decimal import ROUND_DOWN, Decimal
 
 from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Levels, Stance
 
-PIPELINE = ("market_analyst", "entry", "scalper", "news", "hedge", "strategy", "risk_manager")
+PIPELINE = ("market_analyst", "entry", "scalper", "news", "positioning", "session", "portfolio", "hedge", "strategy",
+            "risk_manager")
+SIZERS = ("positioning", "session", "portfolio", "hedge", "strategy")  # agents whose size_mult scales the trade
 WEIGHTS: dict[str, float] = {"market_analyst": 0.35, "entry": 0.35, "scalper": 0.2, "news": 0.1}
 THRESHOLD = 0.45
 
@@ -87,7 +90,7 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
         return Decision("no_trade", "Risk Manager не дал размер", opinions=opinions, votes=votes)
     qty = Decimal(rm.data["qty"])
     mult = Decimal(1)
-    for code in ("hedge", "strategy"):
+    for code in SIZERS:
         o = by.get(code)
         if o is not None:
             mult *= Decimal(str(o.data.get("size_mult", 1.0)))

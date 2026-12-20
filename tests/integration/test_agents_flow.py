@@ -141,7 +141,7 @@ async def _status(client, decision_id: str, status: str):
 async def test_agents_api_lists_and_guards(agents_svc):
     svc, bus, client = agents_svc
     agents = (await client.get("/api/v1/agents")).json()
-    assert agents[0]["code"] == "orchestrator" and len(agents) == 9
+    assert agents[0]["code"] == "orchestrator" and len(agents) == 12
     assert (await client.patch("/api/v1/agents/risk_manager", json={"enabled": False})).status_code == 400
     assert (await client.patch("/api/v1/agents/scalper", json={"llm_enabled": True})).status_code == 400
     assert (await client.patch("/api/v1/agents/news", json={"enabled": False})).json()["enabled"] is False

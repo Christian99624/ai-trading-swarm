@@ -31,6 +31,11 @@ m.add_argument("--export-live", action="store_true", help="also train the live f
 st = sub.add_parser("strategies", help="stage 4: backtest the ml_* strategies with the Lab checks")
 st.add_argument("--symbols", nargs="*", default=SYMBOLS)
 st.add_argument("--out", default=None)
+bp = sub.add_parser("download-bybit-positioning", help="Bybit 15m long/short ratio + open interest history")
+bp.add_argument("--symbols", nargs="*", default=SYMBOLS)
+bp.add_argument("--start", default="2022-01-01")
+af = sub.add_parser("agent-filters", help="history check of the Positioning/Session/Portfolio agents")
+af.add_argument("--symbols", nargs="*", default=SYMBOLS)
 a = p.parse_args()
 if a.cmd == "download-funding":
     files = dataset.download_funding(a.symbols, a.start, a.end)
@@ -42,6 +47,12 @@ elif a.cmd == "meta":
 
     meta.run(symbols=a.symbols, out=Path(a.out) if a.out else dataset.default_dir() / "meta" / "report.json",
              export=a.export_live)
+elif a.cmd == "download-bybit-positioning":
+    print(dataset.download_bybit_positioning(a.symbols, a.start))
+elif a.cmd == "agent-filters":
+    from swarm_core.ml import agent_filters
+
+    agent_filters.run(a.symbols)
 elif a.cmd == "strategies":
     from swarm_core.ml import strategies
 

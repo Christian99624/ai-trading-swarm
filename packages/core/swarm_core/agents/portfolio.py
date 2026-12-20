@@ -1,0 +1,55 @@
+"""Portfolio Agent: the whole book against Bitcoin.
+
+Two jobs. (1) Bitcoin leads the market: an alt trade against both BTC's 4h trend (close vs EMA55) and its daily
+trend (close vs SMA100) is halved or skipped for strategies where the history check kept that rule. (2) Book
+limit, a plain risk rule: no new position when MAX_SAME_SIDE positions (sent orders included) already point the
+same way, whatever the coins; altcoins move with BTC, so five longs are one bet.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from swarm_core.agents import filters as F
+from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Stance
+
+BTC = "BTCUSDT"
+MAX_SAME_SIDE = 4
+
+
+def _sign(x: float) -> int:
+    return 1 if x > 0 else -1 if x < 0 else 0
+
+
+class PortfolioAgent(BaseAgent):
+    code = "portfolio"
+    name = "Portfolio Agent"
+    role = "Смотрит на портфель целиком: тренд биткоина для альтов и сколько позиций уже смотрят в одну сторону."
+
+    async def evaluate(self, ctx: AgentContext) -> AgentOpinion:
+        longs = sum(Decimal(p["qty"]) > 0 for p in ctx.positions)
+        shorts = sum(Decimal(p["qty"]) < 0 for p in ctx.positions)
+        b = ctx.btc_trend
+        h4 = _sign(b["h4_close"] - b["h4_ema55"]) if b else 0
+        day = _sign(b["day_close"] - b["day_sma100"]) if b else 0
+        word = {1: "вверх", -1: "вниз", 0: "н/д"}
+        seen = f"BTC 4h {word[h4]}, день {word[day]}; в портфеле лонгов {longs}, шортов {shorts}"
+        data = {"btc_h4": h4, "btc_day": day, "longs": longs, "shorts": shorts, "size_mult": 1.0}
+        entry = ctx.opinions.get("entry")
+        if not entry or entry.stance not in (Stance.LONG, Stance.SHORT):
+            return self.opinion(Stance.INFO, 1, seen, data=data)
+        s = 1 if entry.stance is Stance.LONG else -1
+        same = longs if s > 0 else shorts
+        if same >= MAX_SAME_SIDE:
+            return self.opinion(Stance.BLOCK, 1, f"{seen}; уже {same} позиций в эту сторону, новая не нужна",
+                                data=data | {"size_mult": 0.0})
+        if ctx.symbol != BTC and b and s * h4 < 0 and s * day < 0:
+            act = F.action("portfolio.btc_against", entry.strategy)
+            if act:
+                mult = F.SIZE[act]
+                text = f"{seen}; сделка против биткоина: {'пропуск' if mult == 0 else 'размер вдвое меньше'}"
+                return self.opinion(Stance.BLOCK if mult == 0 else Stance.INFO, 1, text,
+                                    data=data | {"size_mult": mult})
+            return self.opinion(Stance.INFO, 1, f"{seen}; сделка против биткоина (для {entry.strategy} не проверено "
+                                "на истории, только отчёт)", data=data)
+        return self.opinion(Stance.INFO, 1, seen + "; с биткоином не конфликтует", data=data)

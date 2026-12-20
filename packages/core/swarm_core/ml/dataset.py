@@ -151,3 +151,84 @@ def build(symbols: Iterable[str], tf: str = "1h", out: Path | None = None, barri
         print(f"{sym}: {len(df)} rows, {df.shape[1]} cols, {df.index[0]:%Y-%m-%d}..{df.index[-1]:%Y-%m-%d}, "
               f"long TP/SL/time {(y == 1).mean():.0%}/{(y == -1).mean():.0%}/{(y == 0).mean():.0%}", flush=True)
     return paths
+
+
+BYBIT_REST = "https://api.bybit.com"
+
+
+def bybit_positioning_path(symbol: str, root: Path | None = None) -> Path:
+    return (root or D.default_dir()) / f"bybit-positioning-{symbol}.pkl"
+
+
+def download_bybit_positioning(symbols: Iterable[str], start: str, root: Path | None = None,
+                               pause: float = 0.3) -> dict[str, int]:
+    """Bybit 15m history of the account long/short ratio (/v5/market/account-ratio) and open interest
+    (/v5/market/open-interest), newest first page by page back to `start` or as far as Bybit keeps it.
+    Slow on purpose (one request per `pause` seconds): the trading services share the IP and its limit.
+    Saved per symbol as columns ls_all, oi on the 15m period start; a rerun only fetches the newer part."""
+    import time
+
+    import httpx
+
+    t0 = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
+    got: dict[str, int] = {}
+
+    def fetch(http: httpx.Client, path: str, params: dict) -> list[dict]:
+        delay = 1.0
+        for _ in range(6):
+            time.sleep(pause)
+            try:
+                r = http.get(path, params=params)
+                body = r.json() if r.status_code == 200 else {}
+            except (httpx.HTTPError, ValueError):
+                body = {}
+            if body.get("retCode") == 0:
+                return (body.get("result") or {}).get("list") or []
+            time.sleep(delay)
+            delay *= 2
+        raise RuntimeError(f"Bybit {path} {params.get('symbol')}: no answer")
+
+    def series(http: httpx.Client, path: str, sym: str, since: int, extra: dict, limit: int, key: str,
+               value) -> pd.Series:
+        out: dict[int, float] = {}
+        end = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)
+        while end > since:
+            rows = fetch(http, path, {"category": "linear", "symbol": sym, "limit": limit, "startTime": since,
+                                      "endTime": end, **extra})
+            if not rows:
+                break
+            for x in rows:
+                out[int(x["timestamp"])] = value(x)
+            oldest = min(int(x["timestamp"]) for x in rows)
+            if oldest >= end:
+                break
+            end = oldest - 1
+        s = pd.Series(out, dtype=float)
+        s.index = pd.to_datetime(s.index, unit="ms", utc=True)
+        return s.sort_index().rename(key)
+
+    def ratio(x: dict) -> float:
+        b, sl = float(x["buyRatio"]), float(x["sellRatio"])
+        return b / sl if sl > 0 else float("nan")
+
+    with httpx.Client(base_url=BYBIT_REST, timeout=15) as http:
+        for sym in symbols:
+            path = bybit_positioning_path(sym, root)
+            old = pd.read_pickle(path) if path.exists() else None
+            since = int(old.index[-1].timestamp() * 1000) if old is not None and len(old) else t0
+            ls = series(http, "/v5/market/account-ratio", sym, since, {"period": "15min"}, 500, "ls_all", ratio)
+            oi = series(http, "/v5/market/open-interest", sym, since, {"intervalTime": "15min"}, 200, "oi",
+                        lambda x: float(x["openInterest"]))
+            new = pd.concat([ls, oi], axis=1)
+            df = new if old is None else pd.concat([old, new])
+            df = df[~df.index.duplicated(keep="last")].sort_index()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            df.to_pickle(path)
+            got[sym] = len(df)
+            print(sym, len(df), df.index[0] if len(df) else None, flush=True)
+    return got
+
+
+def load_bybit_positioning(symbol: str, root: Path | None = None) -> pd.DataFrame | None:
+    path = bybit_positioning_path(symbol, root)
+    return pd.read_pickle(path) if path.exists() else None

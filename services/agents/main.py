@@ -30,6 +30,7 @@ from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
 from swarm_core.agents.llm import LLMClient
+from swarm_core.agents.positioning import OI_CHANGE_ROWS, PERIOD, POS_WINDOW, latest, positioning_z, to_period
 from swarm_core.agents.registry import ORCHESTRATOR, build_agents
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
@@ -42,9 +43,11 @@ from swarm_core.db.models import (
     CandleRow,
     DecisionRow,
     DecisionStepRow,
+    DerivativesMetricRow,
     FlowBarRow,
     LiquidationRow,
     OrderRow,
+    PositioningRow,
     PositionRow,
     RiskLimitsRow,
     StrategyRow,
@@ -72,6 +75,7 @@ RECONCILE_LOOKBACK = timedelta(days=14)
 STUCK_SUBMITTED = timedelta(hours=24)  # a submitted order with no order row and no position after this
 ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
 LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
+BTC = "BTCUSDT"  # the market leader for the Portfolio Agent
 STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
 STRATEGIES = {
     "trend_pullback": "Откат по тренду к EMA21",
@@ -249,6 +253,7 @@ class AgentsService:
                     peers[psym] = [b.close for b in await self.bars(s, psym, "1h", 101)]
             stats = await self.strategy_stats(s)
             stops = await self.recent_stops(s, now)
+            positioning = await self.positioning(s, symbol, now)
         book_raw = await self.bus.get_json(S.book_key(self.venue, symbol))
         book = OrderBook.model_validate(book_raw) if book_raw else None
         return AgentContext(
@@ -264,7 +269,44 @@ class AgentsService:
             setup_risk_mult=self.cfg.setup_risk_mult, setup_risk=self.cfg.setup_risk,
             setup_max_cost_r=self.cfg.setup_max_cost_r,
             htf=await self.htf_trend(symbol, now),
+            btc_trend=await self.htf_trend(BTC, now) if BTC in self.cfg.symbols else None,
+            positioning=positioning,
         )
+
+    async def positioning(self, s, symbol: str, now: datetime) -> dict[str, Any] | None:
+        """Latest crowd / top-trader / open-interest z-scores on 15m periods, from the trading venue's rows (the
+        history check ran on the same venue's data; Bybit publishes no top-trader ratio, so that one stays empty)."""
+        import pandas as pd
+
+        venue = self.venue
+        period = pd.Timedelta(PERIOD)
+        since = now - period * (POS_WINDOW + OI_CHANGE_ROWS + 2)
+        rows = (await s.execute(select(PositioningRow.ts, PositioningRow.ls_account, PositioningRow.ls_top_position,
+                                       PositioningRow.taker_buy_sell)
+                                .where(PositioningRow.venue == venue, PositioningRow.symbol == symbol,
+                                       PositioningRow.ts >= since)
+                                .order_by(PositioningRow.ts))).all()
+        if not rows:
+            return None
+        df = pd.DataFrame(rows, columns=["ts", "ls", "top", "taker"]).set_index("ts").astype(float)
+        df.index = pd.DatetimeIndex(df.index)
+        df = to_period(df)
+        df = df[df.index + period <= now]  # whole periods only
+        if df.empty:
+            return None
+        oi_rows = (await s.execute(select(DerivativesMetricRow.ts, DerivativesMetricRow.open_interest)
+                                   .where(DerivativesMetricRow.venue == venue, DerivativesMetricRow.symbol == symbol,
+                                          DerivativesMetricRow.ts >= since,
+                                          DerivativesMetricRow.open_interest.is_not(None))
+                                   .order_by(DerivativesMetricRow.ts))).all()
+        oi = None
+        if oi_rows:
+            o = pd.Series([float(v) for _, v in oi_rows], index=pd.DatetimeIndex([t for t, _ in oi_rows]))
+            # open interest at the end of each period; more than 15 min stale counts as unknown
+            oi = o.reindex(df.index + period, method="ffill", tolerance=period).set_axis(df.index)
+        top = df["top"] if df["top"].notna().any() else None
+        taker = df["taker"] if df["taker"].notna().any() else None
+        return latest(positioning_z(df["ls"], top, oi, taker)) | {"venue": venue}
 
     async def derivatives(self, symbol: str) -> dict[str, Any] | None:
         """Trading venue's mark/funding snapshot plus funding on every venue and their average."""
