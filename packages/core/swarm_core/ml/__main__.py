@@ -36,6 +36,7 @@ bp.add_argument("--symbols", nargs="*", default=SYMBOLS)
 bp.add_argument("--start", default="2022-01-01")
 af = sub.add_parser("agent-filters", help="history check of the Positioning/Session/Portfolio agents")
 af.add_argument("--symbols", nargs="*", default=SYMBOLS)
+af.add_argument("--live-out", default=None, help="where to write filters.json (default: next to the agents code)")
 a = p.parse_args()
 if a.cmd == "download-funding":
     files = dataset.download_funding(a.symbols, a.start, a.end)
@@ -52,7 +53,7 @@ elif a.cmd == "download-bybit-positioning":
 elif a.cmd == "agent-filters":
     from swarm_core.ml import agent_filters
 
-    agent_filters.run(a.symbols)
+    agent_filters.run(a.symbols, **({"live": Path(a.live_out)} if a.live_out else {}))
 elif a.cmd == "strategies":
     from swarm_core.ml import strategies
 

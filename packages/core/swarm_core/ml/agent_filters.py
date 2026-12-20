@@ -241,5 +241,6 @@ def run(symbols: list[str], out: Path | None = None, live: Path = LIVE_FILE) -> 
     out = out or DS.default_dir() / "agent_filters" / "report.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=1, default=str))
+    live.parent.mkdir(parents=True, exist_ok=True)
     live.write_text(json.dumps(live_doc, indent=1))
     return report
