@@ -7,6 +7,8 @@ import { Header } from "@/components/Header";
 import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
 import { HomePage } from "@/components/HomePage";
+import { TodayPage } from "@/components/TodayPage";
+import { initTheme } from "@/lib/theme";
 import { LabPanel } from "@/components/Lab";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
@@ -26,6 +28,7 @@ export default function Terminal() {
   useEffect(() => { if (focus) nav.setView("terminal"); }, [focus]);
 
   useEffect(() => {
+    initTheme();
     api.portfolio().then(setPortfolio).catch(() => {});
     void refresh();
     void refreshStatus();
@@ -50,9 +53,11 @@ export default function Terminal() {
     <div className="h-dvh flex max-md:h-auto max-md:min-h-dvh">
       <SideNav {...nav} />
       <div className="flex-1 min-w-0 flex flex-col">
-      <Header />
+      {/* «Сегодня» shows capital itself: on a phone the header keeps only status and buttons there */}
+      <div data-today={nav.view === "today" || undefined} className="contents"><Header /></div>
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
       <TopNav {...nav} />
+      {nav.view === "today" && <div className="flex-1 min-h-0 overflow-auto"><TodayPage /></div>}
       {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
       {nav.view === "news" && <div className="flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
       {nav.view === "terminal" && (

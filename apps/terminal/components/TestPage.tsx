@@ -4,12 +4,12 @@ import { useEffect, useState } from "react";
 import { LabPanel } from "@/components/Lab";
 import { api } from "@/lib/api";
 import type { LabCell, LabMatrix, LabResults } from "@/lib/types";
-import { C, alpha } from "@/lib/theme";
+import { C, alpha, useTheme } from "@/lib/theme";
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
 
 function cellColor(c?: LabCell) {
-  if (!c || c.pf == null || c.trades < 30) return "#f2f4f8";
+  if (!c || c.pf == null || c.trades < 30) return "var(--color-soft)";
   const v = c.pf;
   if (v < 1) return alpha(C.down, +((0.12 + Math.min(1, (1 - v) * 2.5) * 0.45).toFixed(2)));
   return alpha(C.up, +((0.12 + Math.min(1, (v - 1) * 1.2) * 0.5).toFixed(2)));
@@ -17,6 +17,7 @@ function cellColor(c?: LabCell) {
 
 /** One "Тест <tf>" tab: every lab strategy re-run on this timeframe, plus the strategy x timeframe map. */
 export function TestPage({ tf }: { tf: string }) {
+  useTheme((s) => s.theme);  // heatmap colours come from the palette
   const [doc, setDoc] = useState<LabResults | null>(null);
   const [matrix, setMatrix] = useState<LabMatrix | null>(null);
   const [err, setErr] = useState<string | null>(null);

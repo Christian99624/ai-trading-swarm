@@ -105,7 +105,7 @@ export function AutoAddSwitch({ on, onChange }: { on: boolean; onChange: () => v
         setBusy(true);
         try { await api.labAutoAdd(!on); onChange(); } catch { /* the switch keeps its state */ } finally { setBusy(false); }
       }} />
-      <span aria-hidden className={`relative w-8 h-[18px] rounded-full transition-colors ${on ? "bg-accent" : "bg-[#d5dae4]"}`}>
+      <span aria-hidden className={`relative w-8 h-[18px] rounded-full transition-colors ${on ? "bg-accent" : "bg-edge"}`}>
         <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white shadow transition-all ${on ? "left-[16px]" : "left-[2px]"}`} />
       </span>
       Автодобавлять PASS

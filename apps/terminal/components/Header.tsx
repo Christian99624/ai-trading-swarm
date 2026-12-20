@@ -49,7 +49,7 @@ export function Header() {
           <div className="text-[10.5px] text-dim mt-1 whitespace-nowrap max-md:hidden">terminal beta</div>
         </div>
       </div>
-      <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#e6f7ee] text-up font-bold text-[11px] whitespace-nowrap"
+      <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-up/10 text-up font-bold text-[11px] whitespace-nowrap"
         title="режим счёта">
         <span className="w-1.5 h-1.5 rounded-full bg-up" />
         {pf?.mode === "demo" ? "BYBIT DEMO" : (pf?.mode?.toUpperCase() ?? "PAPER")}
@@ -64,7 +64,7 @@ export function Header() {
         <Stat label="Просадка" value={dd !== null ? `${(dd * 100).toFixed(2)}%` : "—"} cls={dd && dd > 0.05 ? "text-warn" : ""} />
       </div>
       <div className="ml-auto max-md:order-last max-md:ml-0 max-md:w-full"><BybitDemoBadge /></div>
-      <div className="flex items-center gap-3 text-[11px] font-semibold text-[#4a5468] max-md:ml-auto max-md:gap-2">
+      <div className="flex items-center gap-3 text-[11px] font-semibold text-ink2 max-md:ml-auto max-md:gap-2">
         {venues.map((v) => (
           <span key={v.venue} className="flex items-center gap-1" title={`heartbeat ${v.heartbeat_age_s ?? "—"}s`}>
             <span className={`w-1.5 h-1.5 rounded-full ${v.connected ? "bg-up live-dot" : "bg-down"}`} />

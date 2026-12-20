@@ -8,7 +8,7 @@ import { AutoAddSwitch, LabLiveDialog, RemoveLabDialog } from "@/components/LabL
 import { LabRunBar } from "@/components/LabRunBar";
 import { pnlClass, signed } from "@/lib/format";
 import type { LabPaperTrade, LabResults, LabStats, LabStrategy } from "@/lib/types";
-import { C } from "@/lib/theme";
+import { C, useTheme } from "@/lib/theme";
 
 const VERDICTS = [["all", "все"], ["PASS", "PASS"], ["WATCH", "WATCH"], ["REJECT", "REJECT"]] as const;
 const SOURCES = [["all", "все"], ["freqtrade", "freqtrade"], ["jesse", "jesse"], ["spagnola", "intraday"],
@@ -108,10 +108,10 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
           <Seg items={SOURCES} value={source} onChange={setSource} />
           <input className="input !w-52 ml-auto max-md:ml-0 max-md:!w-full" placeholder="Поиск стратегии" value={query}
             onChange={(e) => setQuery(e.target.value)} />
-          <button className="btn border border-[#e3e7ef] bg-panel text-[12px]" onClick={() => setWide((w) => !w)}>
+          <button className="btn border border-edge bg-panel text-[12px]" onClick={() => setWide((w) => !w)}>
             {wide ? "Меньше колонок" : "Все колонки"}</button>
         </div>
-        <details className="px-4 pb-2.5 text-[11.5px] text-[#6b7488]">
+        <details className="px-4 pb-2.5 text-[11.5px] text-muted">
           <summary className="cursor-pointer font-semibold text-accent">Как отбираем стратегии</summary>
           <div className="mt-1.5 leading-relaxed">
             {doc.symbols.join(", ")} · комиссия {pct(doc.costs.taker, 2)} + проскальзывание {pct(doc.costs.slippage, 2)} · риск {pct(doc.risk_per_trade, 0)}.{" "}
@@ -144,7 +144,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
             const o = s.out_of_sample;
             return (
               <tr key={s.code} onClick={() => setSel(sel === s.code ? null : s.code)}
-                className={`cursor-pointer ${sel === s.code ? "[&>td]:!bg-[#f2f6ff]" : ""}`}>
+                className={`cursor-pointer ${sel === s.code ? "[&>td]:!bg-tint2" : ""}`}>
                 <td onClick={(e) => e.stopPropagation()}>
                   <LiveButton s={s} live={doc.live} onAdd={() => setAdding(s)} onRemove={() => setRemoving(s)} />
                 </td>
@@ -241,7 +241,7 @@ function LiveButton({ s, live, onAdd, onRemove }: {
       <span className="whitespace-nowrap">
         <span className={`pill ${e.enabled ? "pill-run" : "pill-wait"}`}
           title={`${e.symbols.join(", ")} · ${e.timeframe}`}>{e.enabled ? "● торгует" : "выключена"} {e.timeframe}</span>{" "}
-        <button className="btn bg-panel border border-[#e3e7ef] !py-0 !px-2 text-dim hover:text-down" title="Убрать из торговли"
+        <button className="btn bg-panel border border-edge !py-0 !px-2 text-dim hover:text-down" title="Убрать из торговли"
           aria-label={`Убрать ${s.code} из торговли`} onClick={onRemove}>−</button>
       </span>
     );
@@ -249,7 +249,7 @@ function LiveButton({ s, live, onAdd, onRemove }: {
   const why = live.blocked[s.code];
   return (
     <span title={why ? `Добавить нельзя: ${why}` : "Добавить в торговлю"}>
-      <button className={`btn border !py-0.5 !px-2.5 text-[11.5px] ${why ? "bg-panel2 border-line text-dim" : "bg-panel border-[#e3e7ef] hover:border-accent hover:text-accent"}`} disabled={!!why}
+      <button className={`btn border !py-0.5 !px-2.5 text-[11.5px] ${why ? "bg-panel2 border-line text-dim" : "bg-panel border-edge hover:border-accent hover:text-accent"}`} disabled={!!why}
         aria-label={`Добавить ${s.code} в торговлю`} onClick={onAdd}>+ В торговлю</button>
     </span>
   );
@@ -339,6 +339,7 @@ function Detail({ s, oosStart }: { s: LabStrategy; oosStart: string }) {
 
 function Equity({ points, oosStart }: { points: [string, number][]; oosStart: string }) {
   const box = useRef<HTMLDivElement>(null);
+  const theme = useTheme((s) => s.theme);
   useEffect(() => {
     if (!box.current) return;
     const c: IChartApi = createChart(box.current, {
@@ -360,7 +361,7 @@ function Equity({ points, oosStart }: { points: [string, number][]; oosStart: st
     c.timeScale().fitContent();
     const cancelFont = applyChartFont(c);
     return () => { cancelFont(); c.remove(); };
-  }, [points, oosStart]);
+  }, [points, oosStart, theme]);
   return <div ref={box} className="h-48 border border-line rounded" />;
 }
 
@@ -378,10 +379,10 @@ function Seg({ items, value, onChange }: {
   items: readonly (readonly [string, string])[]; value: string; onChange: (v: string) => void;
 }) {
   return (
-    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] font-semibold">
+    <div className="flex bg-soft rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={v} onClick={() => onChange(v)}
-          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
+          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-muted hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -390,7 +391,7 @@ function Seg({ items, value, onChange }: {
 }
 
 function Title({ children }: { children: React.ReactNode }) {
-  return <div className="text-[#6b7488] text-[11.5px] font-bold mb-1">{children}</div>;
+  return <div className="text-muted text-[11.5px] font-bold mb-1">{children}</div>;
 }
 
 function Count({ label, value, cls }: { label: string; value: number; cls: string }) {

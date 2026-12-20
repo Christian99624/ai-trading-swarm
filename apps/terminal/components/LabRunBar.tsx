@@ -37,12 +37,12 @@ export function LabRunBar({ onDone }: { onDone: () => void }) {
   if (!run) return null;
   return (
     <div className="panel px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
-      <button className="btn bg-accent text-white shadow-[0_6px_16px_#1f5cff40]" disabled={busy || !run.available}
+      <button className="btn bg-accent text-white shadow-[0_6px_16px_color-mix(in_srgb,var(--color-accent)_25%,transparent)]" disabled={busy || !run.available}
         title={run.available ? "Свежие свечи Bybit, все стратегии и таймфреймы" : "Сервис лаборатории не запущен"}
         onClick={() => setAsking(true)}>{busy ? "Тест идёт…" : "▶ Запустить тест"}</button>
       {busy ? (
         <span className="flex items-center gap-2" role="status">
-          <span className="inline-block w-48 h-2 bg-[#f2f4f8] rounded-full overflow-hidden">
+          <span className="inline-block w-48 h-2 bg-soft rounded-full overflow-hidden">
             <span className="block h-full bg-accent" style={{ width: `${run.state === "running" ? run.progress ?? 0 : 0}%` }} />
           </span>
           {run.state === "running" ? `${run.progress ?? 0}% · ${run.step ?? ""} · с ${when(run.started_at)}` : "в очереди"}

@@ -13,6 +13,7 @@ import {
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type SeriesMarker,
+  type SeriesMarkerBar,
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
@@ -23,11 +24,10 @@ import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/types";
 import { hub } from "@/lib/ws";
-import { C } from "@/lib/theme";
+import { C, chartColors, useTheme } from "@/lib/theme";
+import { TradeMarkCard, type MarkInfo } from "./TradeMark";
 
-const UP = C.up;
-const DOWN = C.down;
-const ACCENT = C.accent;
+const TF_SEC: Record<Timeframe, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
 
 const MAJORS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
 const rank = (s: string) => (MAJORS.includes(s) ? MAJORS.indexOf(s) : MAJORS.length);
@@ -48,6 +48,12 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const instruments = useStore((s) => s.instruments);
   const positions = useStore((s) => s.positions);
   const trades = useStore((s) => s.trades);
+  const theme = useTheme((s) => s.theme);
+  // trade marks by id, and the one whose card is open (clicked)
+  const marksRef = useRef(new Map<string, { info: MarkInfo; time: number }>());
+  const [card, setCard] = useState<{ info: MarkInfo; x: number; y: number } | null>(null);
+  // volume bars as drawn, so a theme change can recolour them
+  const volData = useRef<{ time: UTCTimestamp; value: number; up: boolean }[]>([]);
 
   const symbols = useMemo(
     // all coins the platform trades (SYMBOLS on the server), majors first, the rest A–Z
@@ -70,7 +76,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       timeScale: { borderColor: C.line, timeVisible: true, secondsVisible: false },
     });
     const candles = chart.addSeries(CandlestickSeries, {
-      upColor: UP, downColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, borderVisible: false,
+      upColor: C.up, downColor: C.down, wickUpColor: C.up, wickDownColor: C.down, borderVisible: false,
     });
     const vol = chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "vol" });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
@@ -79,6 +85,22 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     volRef.current = vol;
     markersRef.current = createSeriesMarkers(candles, []);
     const cancelFont = applyChartFont(chart);
+    // A click on a trade mark (or on its bar, for fingers) opens the card with the reason for the trade.
+    const pick = (id: unknown, time: unknown) => {
+      const byId = typeof id === "string" ? marksRef.current.get(id) : undefined;
+      if (byId) return byId;
+      if (typeof time !== "number") return undefined;
+      let best: { info: MarkInfo; time: number } | undefined;
+      for (const m of marksRef.current.values()) if (m.time === time) { best = m; if (m.info.type === "agent") break; }
+      return best;
+    };
+    chart.subscribeClick((p) => {
+      const hit = p.point ? pick(p.hoveredObjectId, p.time) : undefined;
+      setCard(hit && p.point ? { info: hit.info, x: p.point.x, y: p.point.y } : null);
+    });
+    chart.subscribeCrosshairMove((p) => {
+      if (box.current) box.current.style.cursor = typeof p.hoveredObjectId === "string" && marksRef.current.has(p.hoveredObjectId) ? "pointer" : "";
+    });
     return () => {
       cancelFont();
       chart.remove();
@@ -93,8 +115,8 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     api.candles(cfg.venue, cfg.symbol, cfg.tf, 1000).then((rows) => {
       if (!alive || !candleRef.current || !volRef.current) return;
       candleRef.current.setData(rows.map((c) => ({ ...c, time: c.time as UTCTimestamp })));
-      volRef.current.setData(rows.map((c) => ({
-        time: c.time as UTCTimestamp, value: c.volume, color: c.close >= c.open ? C.upVol : C.downVol })));
+      volData.current = rows.map((c) => ({ time: c.time as UTCTimestamp, value: c.volume, up: c.close >= c.open }));
+      volRef.current.setData(volData.current.map((v) => ({ time: v.time, value: v.value, color: v.up ? C.upVol : C.downVol })));
       chartRef.current?.timeScale().scrollToRealTime();
       const l = rows.at(-1);
       setLast(l ? { close: l.close, open: l.open } : null);
@@ -108,12 +130,22 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       try {
         candleRef.current.update(bar);
         volRef.current.update({ time: t, value: +c.volume, color: bar.close >= bar.open ? C.upVol : C.downVol });
+        const vd = volData.current, v = { time: t, value: +c.volume, up: bar.close >= bar.open };
+        if (vd.length && vd[vd.length - 1].time === t) vd[vd.length - 1] = v; else if (!vd.length || vd[vd.length - 1].time < t) vd.push(v);
       } catch { /* out-of-order update after reconnect: ignore */ }
       setLast({ close: bar.close, open: bar.open });
       setStatus("ok");
     });
+    setCard(null);
     return () => { alive = false; unsub(); };
   }, [cfg.venue, cfg.symbol, cfg.tf]);
+
+  // theme switch: recolour the chart in place (no reload)
+  useEffect(() => {
+    chartRef.current?.applyOptions(chartColors());
+    candleRef.current?.applyOptions({ upColor: C.up, downColor: C.down, wickUpColor: C.up, wickDownColor: C.down });
+    volRef.current?.setData(volData.current.map((v) => ({ time: v.time, value: v.value, color: v.up ? C.upVol : C.downVol })));
+  }, [theme]);
 
   // position lines: entry / SL / TP
   useEffect(() => {
@@ -127,10 +159,10 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       linesRef.current.push(s.createPriceLine({ price: Number(p), color, lineWidth: 1, lineStyle: style,
         axisLabelVisible: true, title }));
     };
-    add(position.avg_entry, ACCENT, `${position.side === "buy" ? "LONG" : "SHORT"} ${position.qty}`, LineStyle.Solid);
-    add(position.stop_loss, DOWN, "SL");
-    add(position.take_profit, UP, "TP");
-  }, [position?.id, position?.avg_entry, position?.stop_loss, position?.take_profit, position?.qty]);
+    add(position.avg_entry, C.accent, `${position.side === "buy" ? "LONG" : "SHORT"} ${position.qty}`, LineStyle.Solid);
+    add(position.stop_loss, C.down, "SL");
+    add(position.take_profit, C.up, "TP");
+  }, [theme, position?.id, position?.avg_entry, position?.stop_loss, position?.take_profit, position?.qty]);
 
   // agent entry/exit markers (from the decision log) and manual trades
   const markersVersion = useStore((s) => s.markersVersion);
@@ -142,32 +174,42 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     if (!markersRef.current) return;
     const mine = [...trades, ...positions].filter((p) => p.venue === cfg.venue && p.symbol === cfg.symbol
       && !p.source.startsWith("agent:"));
+    // marks sit on the bar they happened in, each with an id so a click can find it
+    const step = TF_SEC[cfg.tf];
+    const bar = (iso: string) => (Math.floor(new Date(iso).getTime() / 1000 / step) * step) as UTCTimestamp;
     const m: SeriesMarker<Time>[] = [];
+    const map = new Map<string, { info: MarkInfo; time: number }>();
+    const put = (id: string, info: MarkInfo, mk: SeriesMarkerBar<Time>) => {
+      m.push({ ...mk, id });
+      map.set(id, { info, time: mk.time as number });
+    };
     for (const a of agentMarks) {
-      const t = Math.floor(new Date(a.ts).getTime() / 1000) as UTCTimestamp;
+      const t = bar(a.ts);
       const long = a.side === "long";
       if (a.kind === "entry") {
-        m.push({ time: t, position: long ? "belowBar" : "aboveBar", color: long ? UP : DOWN,
-          shape: long ? "arrowUp" : "arrowDown", text: `AI ${a.strategy ?? ""}`.trim() });
+        put(`a:${a.decision_id}:in`, { type: "agent", mark: a }, { time: t, position: long ? "belowBar" : "aboveBar",
+          color: long ? C.up : C.down, shape: long ? "arrowUp" : "arrowDown", text: `AI ${a.strategy ?? ""}`.trim() });
       } else {
         const r = Number(a.r_multiple ?? 0);
-        m.push({ time: t, position: long ? "aboveBar" : "belowBar", color: r >= 0 ? UP : DOWN, shape: "circle",
+        put(`a:${a.decision_id}:out`, { type: "agent", mark: a }, { time: t, position: long ? "aboveBar" : "belowBar",
+          color: r >= 0 ? C.up : C.down, shape: "circle",
           text: `${(a.reason ?? "exit").replace("_", " ")} ${r >= 0 ? "+" : ""}${r.toFixed(2)}R` });
       }
     }
     for (const p of mine) {
       const label = p.source.startsWith("agent:") ? p.source.slice(6) : "manual";
-      m.push({ time: Math.floor(new Date(p.opened_at).getTime() / 1000) as UTCTimestamp,
-        position: p.side === "buy" ? "belowBar" : "aboveBar", color: p.side === "buy" ? UP : DOWN,
+      put(`p:${p.id}:in`, { type: "position", pos: p, kind: "entry" }, { time: bar(p.opened_at),
+        position: p.side === "buy" ? "belowBar" : "aboveBar", color: p.side === "buy" ? C.up : C.down,
         shape: p.side === "buy" ? "arrowUp" : "arrowDown", text: label });
       if (p.closed_at) {
-        m.push({ time: Math.floor(new Date(p.closed_at).getTime() / 1000) as UTCTimestamp, position: "inBar",
-          color: ACCENT, shape: "circle", text: (p.close_reason ?? "exit").replace("_", " ") });
+        put(`p:${p.id}:out`, { type: "position", pos: p, kind: "exit" }, { time: bar(p.closed_at), position: "inBar",
+          color: C.accent, shape: "circle", text: (p.close_reason ?? "exit").replace("_", " ") });
       }
     }
     m.sort((a, b) => (a.time as number) - (b.time as number));
+    marksRef.current = map;
     markersRef.current.setMarkers(m);
-  }, [trades, positions, agentMarks, cfg.venue, cfg.symbol]);
+  }, [trades, positions, agentMarks, cfg.venue, cfg.symbol, cfg.tf, theme]);
 
   const change = last ? ((last.close - last.open) / last.open) * 100 : null;
 
@@ -184,7 +226,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
           onChange={(e) => onChange({ ...cfg, symbol: e.target.value })}>
           {(symbols.includes(cfg.symbol) ? symbols : [cfg.symbol, ...symbols]).map((s) => <option key={s} value={s}>{s.replace(/USDT$/, "")}</option>)}
         </select>
-        <div className="flex gap-0.5 bg-[#f2f4f8] rounded-[8px] p-[2px]">
+        <div className="flex gap-0.5 bg-soft rounded-[8px] p-[2px]">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
               className={`px-1.5 rounded-[6px] max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "seg-on" : "text-dim hover:text-text"}`}>
@@ -197,6 +239,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       </div>
       <div className="relative flex-1 min-h-0">
         <div ref={box} className="absolute inset-0" />
+        {card && <TradeMarkCard info={card.info} x={card.x} y={card.y} onClose={() => setCard(null)} />}
         {status !== "ok" && (
           <div className="absolute inset-0 z-10 flex items-center justify-center text-dim pointer-events-none text-[11px]">
             {status === "loading" ? "загрузка…" : status === "empty"

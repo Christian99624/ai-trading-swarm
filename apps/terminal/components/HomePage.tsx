@@ -118,11 +118,11 @@ export function HomePage() {
                   const [yes, all] = votes(d);
                   return (
                     <tr key={d.id} onClick={() => setSel(d.id)}
-                      className={`cursor-pointer ${d.id === current ? "[&>td]:!bg-[#f2f6ff]" : ""}`}>
+                      className={`cursor-pointer ${d.id === current ? "[&>td]:!bg-tint2" : ""}`}>
                       <td><StatusPill status={d.status} /></td>
                       <td className="tabular-nums text-dim" title={d.id}>#{d.id.slice(0, 6)}</td>
                       <td className="!py-2">
-                        <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#e8eefc] text-[10px] font-extrabold text-accent mr-2 align-[-5px]">{d.symbol[0]}</span>
+                        <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-tint text-[10px] font-extrabold text-accent mr-2 align-[-5px]">{d.symbol[0]}</span>
                         <CoinLink symbol={d.symbol} venue={d.venue} />{d.side && <span className={`ml-2 text-[11px] font-bold ${sideCls(d.side)}`}>{sideLabel(d.side)}</span>}
                       </td>
                       <td>{d.strategy ? <span className="chip">{d.strategy}</span> : <span className="text-dim">—</span>}</td>
@@ -195,7 +195,7 @@ function StatsStrip() {
       {items.map(([label, value, viz]) => (
         <div key={label} className="panel flex items-end justify-between gap-2 px-4 py-3.5 max-md:px-3">
           <div className="min-w-0">
-            <div className="text-[12px] text-[#6b7488] font-semibold whitespace-nowrap">{label}</div>
+            <div className="text-[12px] text-muted font-semibold whitespace-nowrap">{label}</div>
             <div className="text-[22px] font-extrabold tracking-[-0.02em] mt-1 max-md:text-[18px]">{value}</div>
           </div>
           <div className="max-md:hidden">{viz}</div>
@@ -209,7 +209,7 @@ function Spark({ v }: { v: number[] }) {
   if (v.length < 2) return null;
   const lo = Math.min(...v), hi = Math.max(...v), r = hi - lo || 1;
   const d = v.map((x, i) => `${i ? "L" : "M"}${((i / (v.length - 1)) * 90).toFixed(1)},${(2 + 24 * (1 - (x - lo) / r)).toFixed(1)}`).join(" ");
-  return <svg width={90} height={28}><path d={d} fill="none" stroke="#1f5cff" strokeWidth={1.2} /></svg>;
+  return <svg width={90} height={28}><path d={d} fill="none" stroke="var(--color-accent)" strokeWidth={1.2} /></svg>;
 }
 
 function Bars({ v }: { v: number[] }) {
@@ -219,7 +219,7 @@ function Bars({ v }: { v: number[] }) {
     <svg width={vals.length * 8} height={28}>
       {vals.map((x, i) => {
         const h = 3 + (x / max) * 24;
-        return <rect key={i} x={i * 8} y={28 - h} width={3} height={h} fill="#c9d6f5" />;
+        return <rect key={i} x={i * 8} y={28 - h} width={3} height={h} fill="var(--color-dash)" />;
       })}
     </svg>
   );
@@ -237,7 +237,7 @@ function Node({ title, sub, rows, className = "" }: {
       <div className="px-3 pt-2.5 pb-1.5 text-[12.5px] font-bold">{title}{sub && <span className="text-dim font-semibold"> / {sub}</span>}</div>
       {rows.length === 0 && <div className="mx-2 mb-2 px-2 py-1.5 rounded-[7px] bg-panel2 text-[11.5px] text-dim">нет</div>}
       {rows.map(([k, v, cls], i) => (
-        <div key={i} className="mx-2 mb-1.5 px-2 py-1.5 rounded-[7px] bg-panel2 flex justify-between gap-2 text-[11.5px] text-[#4a5468]">
+        <div key={i} className="mx-2 mb-1.5 px-2 py-1.5 rounded-[7px] bg-panel2 flex justify-between gap-2 text-[11.5px] text-ink2">
           <span className="truncate">{k}</span><span className={`mono shrink-0 ${cls ?? "text-text"}`}>{v}</span>
         </div>
       ))}
@@ -251,7 +251,7 @@ function Link({ split }: { split: boolean }) {
     <div className="relative h-7" aria-hidden>
       <div className="absolute left-1/2 top-0 h-1/2 dotted-v" />
       {split ? (<>
-        <div className="absolute left-1/4 right-1/4 top-1/2 border-t-2 border-dashed border-[#c9d6f5]" />
+        <div className="absolute left-1/4 right-1/4 top-1/2 border-t-2 border-dashed border-dash" />
         <div className="absolute left-1/4 top-1/2 h-1/2 dotted-v" /><div className="absolute right-1/4 top-1/2 h-1/2 dotted-v" />
         <span className="absolute left-1/4 bottom-0 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-accent" />
         <span className="absolute right-1/4 bottom-0 translate-x-1/2 w-[5px] h-[5px] rounded-full bg-accent" />
@@ -288,7 +288,7 @@ function DecisionPath({ id, live }: { id: string; live?: DecisionSummary }) {
   return (
     <div>
       <div className="flex items-center gap-2 mb-3">
-        <span className="text-[13px] font-semibold text-[#6b7488] truncate">Путь решения · <b className="mono text-text">#{d.id.slice(0, 6)}</b> <CoinLink symbol={d.symbol} venue={d.venue} /></span>
+        <span className="text-[13px] font-semibold text-muted truncate">Путь решения · <b className="mono text-text">#{d.id.slice(0, 6)}</b> <CoinLink symbol={d.symbol} venue={d.venue} /></span>
         <button className="ml-auto text-[12px] font-bold text-accent hover:underline whitespace-nowrap" onClick={() => open(d.id)}>Полный трейс →</button>
       </div>
       <div className="w-[56%] mx-auto max-md:w-full">
@@ -322,7 +322,7 @@ function DecisionPath({ id, live }: { id: string; live?: DecisionSummary }) {
               : ["Цена", d.order?.avg_price ? fmtPrice(d.order.avg_price) : "—"],
           ]} />
       </div>
-      <div className="mt-4 px-3 py-2.5 rounded-xl bg-[#f2f6ff] border border-[#c9d6f5] flex items-center gap-2 text-[12.5px] font-semibold"><StatusPill status={live?.status ?? d.status} /><span className="truncate">{d.summary}</span></div>
+      <div className="mt-4 px-3 py-2.5 rounded-xl bg-tint2 border border-dash flex items-center gap-2 text-[12.5px] font-semibold"><StatusPill status={live?.status ?? d.status} /><span className="truncate">{d.summary}</span></div>
     </div>
   );
 }

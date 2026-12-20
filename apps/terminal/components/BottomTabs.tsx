@@ -23,7 +23,7 @@ export function BottomTabs() {
       <div className="flex border-b border-line px-2 overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
         {TABS.map((t) => (
           <button key={t} className="tab flex items-center gap-1.5" data-active={tab === t} onClick={() => setTab(t)}>
-            {t}{count[t] ? <span className={`text-[10.5px] rounded-full px-1.5 ${tab === t ? "bg-[#e8eefc] text-accent" : "bg-[#f2f4f8] text-dim"}`}>{count[t]}</span> : null}
+            {t}{count[t] ? <span className={`text-[10.5px] rounded-full px-1.5 ${tab === t ? "bg-tint text-accent" : "bg-soft text-dim"}`}>{count[t]}</span> : null}
           </button>
         ))}
       </div>

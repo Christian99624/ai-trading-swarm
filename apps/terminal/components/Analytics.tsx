@@ -10,7 +10,7 @@ import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
 import type { AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, Position } from "@/lib/types";
 import { useStore } from "@/lib/store";
-import { C, alpha } from "@/lib/theme";
+import { C, alpha, useTheme } from "@/lib/theme";
 
 const PERIODS = [[1, "24ч"], [7, "7д"], [30, "30д"], [0, "Всё"]] as const;
 const SOURCES = [["all", "Все сделки"], ["agents", "Агенты и лаборатория"], ["manual", "Ручные"]] as const;
@@ -110,7 +110,7 @@ export function AnalyticsPanel({ hero, positions, strategies, decisions }: {
           {TABS.map(([k, label]) => (
             <button key={k} onClick={() => setTab(k)} data-active={tab === k} className="tab whitespace-nowrap flex items-center gap-1.5">
               {label}
-              {badge[k] != null && <span className={`text-[10.5px] rounded-full px-1.5 ${tab === k ? "bg-[#e8eefc] text-accent" : "bg-[#f2f4f8] text-dim"}`}>{badge[k]}</span>}
+              {badge[k] != null && <span className={`text-[10.5px] rounded-full px-1.5 ${tab === k ? "bg-tint text-accent" : "bg-soft text-dim"}`}>{badge[k]}</span>}
             </button>
           ))}
         </div>
@@ -124,8 +124,8 @@ export function AnalyticsPanel({ hero, positions, strategies, decisions }: {
             <Tile label="Макс. просадка" value={e ? `−${pct(e.max_drawdown_pct, 2)}` : "—"} cls={e && e.max_drawdown_pct > 0 ? "text-down" : ""}
               sub={e ? `сейчас −${pct(e.current_drawdown_pct, 2)}` : ""} />
             <div className="panel px-4 py-3">
-              <div className="text-[12px] text-[#6b7488] font-semibold">Качество</div>
-              <div className="grid grid-cols-1 gap-y-0.5 mt-1.5 text-[12px] text-[#6b7488] font-semibold">
+              <div className="text-[12px] text-muted font-semibold">Качество</div>
+              <div className="grid grid-cols-1 gap-y-0.5 mt-1.5 text-[12px] text-muted font-semibold">
                 <span className="flex justify-between gap-1">Sharpe<b className="mono text-text font-semibold">{ratio(e?.sharpe)}</b></span>
                 <span className="flex justify-between gap-1">Sortino<b className="mono text-text font-semibold">{ratio(e?.sortino)}</b></span>
                 <span className="flex justify-between gap-1">Ожидание<b className={`mono font-semibold ${pnlClass(s?.expectancy) || "text-text"}`}>{s?.expectancy == null ? "—" : signed(s.expectancy)}</b></span>
@@ -262,10 +262,10 @@ function Seg<T extends string | number>({ items, value, onChange }: {
   items: readonly (readonly [T, string])[]; value: T; onChange: (v: T) => void;
 }) {
   return (
-    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] font-semibold">
+    <div className="flex bg-soft rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={String(v)} onClick={() => onChange(v)}
-          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
+          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-muted hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -276,14 +276,14 @@ function Seg<T extends string | number>({ items, value, onChange }: {
 function Tile({ label, value, sub, cls = "" }: { label: string; value: string; sub?: string; cls?: string }) {
   return (
     <div className="panel px-4 py-3">
-      <div className="text-[12px] text-[#6b7488] font-semibold">{label}</div>
+      <div className="text-[12px] text-muted font-semibold">{label}</div>
       <div className={`text-[22px] font-extrabold tracking-[-0.02em] mt-1 ${cls}`}>{value}</div>
       {sub && <div className="text-dim text-[11.5px] font-semibold mt-0.5">{sub}</div>}
     </div>
   );
 }
 
-const CHART_OPTS = {
+const chartOpts = () => ({
   autoSize: true,
   layout: { background: { type: ColorType.Solid, color: C.chart }, textColor: C.dim, fontSize: 10,
     fontFamily: CHART_FONT, attributionLogo: false },
@@ -291,21 +291,27 @@ const CHART_OPTS = {
   crosshair: { mode: CrosshairMode.Magnet },
   rightPriceScale: { borderColor: C.line },
   timeScale: { borderColor: C.line, timeVisible: true, secondsVisible: false },
-} as const;
+});
 
+/** A small chart that is built again when the theme changes (colours are fixed at creation). */
 function useChart(build: (c: IChartApi) => (pts: EquityPoint[]) => void, points: EquityPoint[]) {
   const box = useRef<HTMLDivElement>(null);
   const setter = useRef<((pts: EquityPoint[]) => void) | null>(null);
   const chart = useRef<IChartApi | null>(null);
+  const latest = useRef(points);
+  latest.current = points;
+  const theme = useTheme((s) => s.theme);
   useEffect(() => {
     if (!box.current) return;
-    const c = createChart(box.current, CHART_OPTS);
+    const c = createChart(box.current, chartOpts());
     chart.current = c;
     setter.current = build(c);
+    setter.current(latest.current);
+    c.timeScale().fitContent();
     const cancelFont = applyChartFont(c);
     return () => { cancelFont(); c.remove(); chart.current = null; setter.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [theme]);
   useEffect(() => {
     setter.current?.(points);
     chart.current?.timeScale().fitContent();
@@ -352,8 +358,8 @@ function Funnel({ sum }: { sum: AnalyticsSummary | null }) {
   const passed = setups - (d.rejected ?? 0) - (d.expired ?? 0);
   const traded = (d.executed ?? 0) + (d.open ?? 0) + (d.closed ?? 0) + (d.submitted ?? 0);
   const stages: [string, number, string][] = [
-    ["Решений агентов", total, "#c9d6f5"], ["Был сетап", setups, "#9fb6f3"], ["Прошли риск и вето", passed, "#5f88f3"],
-    ["Исполнено", traded, C.accent],
+    ["Решений агентов", total, "var(--color-dash)"], ["Был сетап", setups, "color-mix(in srgb, var(--color-accent) 45%, var(--color-panel))"], ["Прошли риск и вето", passed, "color-mix(in srgb, var(--color-accent) 75%, var(--color-panel))"],
+    ["Исполнено", traded, "var(--color-accent)"],
   ];
   const vetoes = Object.entries(sum.vetoes).sort((a, b) => b[1] - a[1]);
   return (
@@ -361,17 +367,17 @@ function Funnel({ sum }: { sum: AnalyticsSummary | null }) {
       <div className="space-y-2.5">
         {stages.map(([label, v, color]) => (
           <div key={label}>
-            <div className="flex justify-between text-[12px] font-semibold text-[#4a5468]">
+            <div className="flex justify-between text-[12px] font-semibold text-ink2">
               <span>{label}</span>
               <span><b className="mono text-text">{v}</b><span className="text-dim ml-1.5">{((v / total) * 100).toFixed(v / total < 0.1 ? 1 : 0)}%</span></span>
             </div>
-            <div className="h-2 rounded-full bg-[#f2f4f8] mt-1 overflow-hidden">
+            <div className="h-2 rounded-full bg-soft mt-1 overflow-hidden">
               <div className="h-full rounded-full" style={{ width: `${Math.max(1.5, (v / total) * 100)}%`, background: color }} />
             </div>
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap gap-1.5 items-center mt-4 text-[11.5px] font-semibold text-[#6b7488]">
+      <div className="flex flex-wrap gap-1.5 items-center mt-4 text-[11.5px] font-semibold text-muted">
         <span>Отказы:</span>
         {(d.rejected ?? 0) > 0 && <span className="pill pill-no">Risk Engine {d.rejected}</span>}
         {(d.expired ?? 0) > 0 && <span className="pill pill-off">истекло {d.expired}</span>}

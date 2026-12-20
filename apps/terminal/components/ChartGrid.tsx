@@ -69,10 +69,10 @@ export function ChartGrid() {
       <div className="flex items-center gap-2 text-[12px] font-semibold text-dim px-1 pb-1">
         <span className="text-[14px] font-extrabold text-text mr-2">Графики</span>
         <span>Сетка</span>
-        <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px]">
+        <div className="flex bg-soft rounded-[9px] p-[3px]">
           {Object.keys(layouts).map((k) => (
             <button key={k} onClick={() => pick(Number(k))}
-              className={`px-2.5 py-0.5 rounded-[7px] max-md:px-3 max-md:py-1 ${Number(k) === n ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
+              className={`px-2.5 py-0.5 rounded-[7px] max-md:px-3 max-md:py-1 ${Number(k) === n ? "seg-on" : "text-muted hover:text-text"}`}>
               {k}
             </button>
           ))}

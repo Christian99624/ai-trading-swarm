@@ -8,12 +8,14 @@ import "@fontsource/manrope/800.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "./globals.css";
+import { THEME_BOOT } from "@/lib/themeBoot";
 
 export const metadata: Metadata = { title: "Swarm. · Terminal", description: "Multi-agent trading terminal" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="ru">
+    <html lang="ru" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} /></head>
       <body>{children}</body>
     </html>
   );

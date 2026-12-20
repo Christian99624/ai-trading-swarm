@@ -74,10 +74,10 @@ export function NewsPage() {
           <div className="flex items-center gap-3 flex-wrap px-4 py-3 border-b border-line max-md:px-2">
             <input className="input !w-64 max-md:!w-full" placeholder="Поиск по заголовкам" value={query}
               onChange={(e) => setQuery(e.target.value)} />
-            <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] text-[12px] font-semibold overflow-x-auto max-w-full">
+            <div className="flex bg-soft rounded-[9px] p-[3px] text-[12px] font-semibold overflow-x-auto max-w-full">
               {["all", ...sources].map((s) => (
                 <button key={s} onClick={() => setSource(s)}
-                  className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${s === source ? "seg-on" : "text-[#6b7488] hover:text-text"}`}>
+                  className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${s === source ? "seg-on" : "text-muted hover:text-text"}`}>
                   {s === "all" ? `Все ${items.length}` : s}
                 </button>
               ))}
@@ -90,7 +90,7 @@ export function NewsPage() {
           ) : (
             <ul>
               {rows.map((n) => (
-                <li key={n.url + n.ts} className="px-4 py-3 border-b border-line last:border-0 hover:bg-[#fafbfd] max-md:px-2">
+                <li key={n.url + n.ts} className="px-4 py-3 border-b border-line last:border-0 hover:bg-panel2 max-md:px-2">
                   <div className="flex items-center gap-2 text-[11.5px] text-dim font-semibold">
                     <span className="chip">{n.source}</span>
                     <span>{ago(n.ts)}</span>
@@ -131,11 +131,11 @@ export function NewsPage() {
             {mentioned.length === 0 ? <div className="mt-3 text-[12px] text-dim">в заголовках нет наших монет</div> : (
               <div className="mt-3 space-y-1">
                 <button onClick={() => setCoin("all")}
-                  className={`w-full flex justify-between px-2.5 py-1.5 rounded-[8px] text-[12.5px] font-semibold ${coin === "all" ? "bg-[#eef3ff] text-accent" : "hover:bg-panel2"}`}>
+                  className={`w-full flex justify-between px-2.5 py-1.5 rounded-[8px] text-[12.5px] font-semibold ${coin === "all" ? "bg-tint text-accent" : "hover:bg-panel2"}`}>
                   <span>Все</span><span className="tabular-nums">{items.length}</span>
                 </button>
                 {mentioned.map((c) => (
-                  <div key={c} className={`flex items-center rounded-[8px] ${coin === c ? "bg-[#eef3ff]" : "hover:bg-panel2"}`}>
+                  <div key={c} className={`flex items-center rounded-[8px] ${coin === c ? "bg-tint" : "hover:bg-panel2"}`}>
                     <button onClick={() => setCoin(coin === c ? "all" : c)}
                       className={`flex-1 flex justify-between px-2.5 py-1.5 text-[12.5px] font-semibold ${coin === c ? "text-accent" : ""}`}>
                       <span>{c}</span><span className="tabular-nums text-dim">{counts.get(c)}</span>

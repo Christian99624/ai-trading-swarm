@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { SwarmMark } from "./Brand";
 import { useStore } from "@/lib/store";
 import { api } from "@/lib/api";
+import { MOBILE_QUERY } from "@/lib/useIsMobile";
+import { useTheme } from "@/lib/theme";
 
 /** Per-timeframe test summary for the menu: verdict counts, strategies trading on it, when it was computed. */
 export interface TfStat { tf: string; pass: number; watch: number; total: number; live: number; at: string | null }
@@ -31,7 +33,7 @@ export function useTfStats(): Record<string, TfStat> {
 }
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "home" | "terminal" | "analysis" | "lab" | "news" | `test:${string}`;
+export type View = "today" | "home" | "terminal" | "analysis" | "lab" | "news" | `test:${string}`;
 
 const KEY = "swarm.view.v2";
 const OLD_KEY = "swarm.view.v1";
@@ -44,7 +46,9 @@ export function useViews() {
     try {
       // v2 added "Главная" as the start page: carry the open test tabs over, start on the new page once
       const s = JSON.parse(localStorage.getItem(KEY) ?? "null") ?? { tests: JSON.parse(localStorage.getItem(OLD_KEY) ?? "null")?.tests };
-      if (s?.view) setView(s.view);
+      // On a phone every visit opens on «Сегодня»; the computer keeps the page left open last.
+      if (window.matchMedia(MOBILE_QUERY).matches) setView("today");
+      else if (s?.view) setView(s.view);
       if (Array.isArray(s?.tests)) setTests(s.tests.filter((t: string) => (TEST_TFS as readonly string[]).includes(t)));
     } catch { /* first visit */ }
   }, []);
@@ -65,6 +69,7 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
   return (
     <nav className="hidden max-md:flex items-stretch h-10 border-b border-line bg-panel text-[12px]">
       <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
+        <Tab v="today">Сегодня</Tab>
         <Tab v="home">Главная</Tab>
         <Tab v="terminal">Терминал</Tab>
         <Tab v="analysis">Анализ</Tab>
@@ -72,6 +77,7 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
         <Tab v="news">Новости</Tab>
         <button onClick={() => open(last(tests))} data-active={view.startsWith("test:")} className="topnav-tab shrink-0">Тесты</button>
       </div>
+      <ThemeToggle className="ml-auto shrink-0 px-3 border-l border-line" />
     </nav>
   );
 }
@@ -87,9 +93,9 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
   );
   const up = venues.filter((v) => v.connected).length;
   return (
-    <aside className="w-[232px] shrink-0 bg-[#f7f8fb] border-r border-line flex flex-col px-3.5 py-4 overflow-y-auto max-md:hidden">
+    <aside className="w-[232px] shrink-0 bg-nav border-r border-line flex flex-col px-3.5 py-4 overflow-y-auto max-md:hidden">
       <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] bg-panel border border-line">
-        <span className="w-[26px] h-[26px] rounded-[8px] grid place-items-center text-white bg-[linear-gradient(135deg,#1f5cff,#6b93ff)]">
+        <span className="w-[26px] h-[26px] rounded-[8px] grid place-items-center text-white bg-[linear-gradient(135deg,var(--color-accent),#6b93ff)]">
           <SwarmMark size={15} />
         </span>
         <div className="leading-tight">
@@ -98,13 +104,15 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
         </div>
       </div>
       <div className="nav-group">Рабочее пространство</div>
+      <Item v="today" icon="◉">Сегодня</Item>
       <Item v="home" icon="▦">Главная</Item>
       <Item v="terminal" icon="◫">Терминал</Item>
       <Item v="analysis" icon="∿">Анализ</Item>
       <Item v="lab" icon="⚗">Лаборатория</Item>
       <Item v="news" icon="✉">Новости</Item>
       <TestsMenu view={view} tests={tests} open={open} />
-      <div className="mt-auto pt-4">
+      <div className="mt-auto pt-4 space-y-2">
+        <ThemeToggle wide />
         <div className="p-3 rounded-xl bg-panel border border-line">
           <div className="text-[11px] text-dim font-semibold">Соединение</div>
           <div className="font-bold mt-1 flex items-center gap-1.5">
@@ -128,12 +136,12 @@ function TestsMenu({ view, tests, open }: Pick<ReturnType<typeof useViews>, "vie
         <span className="ic" aria-hidden>◷</span>Тесты по ТФ
         {cur && <span className="ml-auto text-[11px] font-bold text-accent">{cur}</span>}
       </button>
-      <div className="mx-2.5 mt-1 flex gap-0.5 bg-[#eef0f5] rounded-[9px] p-[3px] text-[11px] font-bold">
+      <div className="mx-2.5 mt-1 flex gap-0.5 bg-soft rounded-[9px] p-[3px] text-[11px] font-bold">
         {TEST_TFS.map((tf) => {
           const st = stats[tf];
           return (
             <button key={tf} onClick={() => open(tf)} title={st ? `PASS ${st.pass} · WATCH ${st.watch}` : ""}
-              className={`relative flex-1 py-1 rounded-[7px] ${cur === tf ? "seg-on text-accent" : "text-[#6b7488] hover:text-text"}`}>
+              className={`relative flex-1 py-1 rounded-[7px] ${cur === tf ? "seg-on text-accent" : "text-muted hover:text-text"}`}>
               {tf}
               {st && (st.pass > 0 || st.live > 0) && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-up" />}
             </button>
@@ -152,17 +160,36 @@ const last = (tests: string[]) => tests[0] ?? "15m";
 export function TfSwitch({ tf, open }: { tf: string; open: (tf: string) => void }) {
   const stats = useTfStats();
   return (
-    <div className="flex bg-[#f2f4f8] rounded-[9px] p-[3px] text-[12.5px] font-bold">
+    <div className="flex bg-soft rounded-[9px] p-[3px] text-[12.5px] font-bold">
       {TEST_TFS.map((t) => {
         const st = stats[t];
         return (
           <button key={t} onClick={() => open(t)} title={st ? `PASS ${st.pass} · WATCH ${st.watch} · в торговле ${st.live}` : ""}
-            className={`relative px-3 py-1 rounded-[7px] ${t === tf ? "seg-on text-accent" : "text-[#6b7488] hover:text-text"}`}>
+            className={`relative px-3 py-1 rounded-[7px] ${t === tf ? "seg-on text-accent" : "text-muted hover:text-text"}`}>
             {t}
             {st && (st.pass > 0 || st.live > 0) && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-up" />}
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Light / dark switch. The choice is kept in this browser; until then the device setting decides. */
+export function ThemeToggle({ wide = false, className = "" }: { wide?: boolean; className?: string }) {
+  const theme = useTheme((s) => s.theme);
+  const setTheme = useTheme((s) => s.setTheme);
+  if (!wide) {
+    return (
+      <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")} className={`text-[15px] text-dim hover:text-text ${className}`}
+        title={theme === "dark" ? "Светлая тема" : "Тёмная тема"} aria-label="Сменить тему">{theme === "dark" ? "☀" : "☾"}</button>
+    );
+  }
+  return (
+    <div className="flex bg-soft rounded-[9px] p-[3px] text-[11.5px] font-bold" role="group" aria-label="Тема">
+      {([["light", "☀ Светлая"], ["dark", "☾ Тёмная"]] as const).map(([t, l]) => (
+        <button key={t} onClick={() => setTheme(t)} className={`flex-1 py-1 rounded-[7px] ${theme === t ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
+      ))}
     </div>
   );
 }

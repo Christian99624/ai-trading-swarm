@@ -254,7 +254,7 @@ export function DecisionTrace() {
               </div>
             )}
             <div>
-              <div className="text-[12px] font-bold text-[#6b7488] mb-2">
+              <div className="text-[12px] font-bold text-muted mb-2">
                 Путь решения · {d.steps.length} шагов{d.order ? " → исполнение" : ""}
               </div>
               <div className="relative pl-5">
@@ -274,7 +274,7 @@ export function DecisionTrace() {
                             {s.llm_model ? ` · ${s.llm_model} ${s.llm_input_tokens}/${s.llm_output_tokens} tok $${num(s.llm_cost_usd ?? 0, 4)}` : ""}
                           </span>
                         </div>
-                        <div className="mt-1 text-[#4a5468]">{s.rationale}</div>
+                        <div className="mt-1 text-ink2">{s.rationale}</div>
                         {s.error && <div className="text-down mt-1">ошибка: {s.error}</div>}
                         {s.output.data && Object.keys(s.output.data).length > 0 && (
                           <details className="mt-1">

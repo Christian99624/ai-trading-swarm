@@ -9,7 +9,6 @@ import { api } from "@/lib/api";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { GroupStat, LabResults, Position } from "@/lib/types";
-import { C } from "@/lib/theme";
 
 const ratio = (v: number | null | undefined) => (v == null ? "—" : !Number.isFinite(v) ? "∞" : v.toFixed(2));
 const pct = (v: number | null | undefined, d = 0) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
@@ -36,12 +35,12 @@ export function RangeBar({ p }: { p: Position }) {
   const good = (m - e) * (long ? 1 : -1) >= 0;
   return (
     <svg width={W + 10} height={22} aria-label="стоп, вход, цена, тейк">
-      <line x1={5} y1={11} x2={W + 5} y2={11} stroke={C.line} strokeWidth={4} />
-      <line x1={X(e)} y1={11} x2={X(m)} y2={11} stroke={good ? C.up : C.down} strokeWidth={4} />
-      {sl !== null && <rect x={X(sl) - 1} y={3} width={2} height={16} fill={C.down}><title>стоп {fmtPrice(sl)}</title></rect>}
-      {tp !== null && <rect x={X(tp) - 1} y={3} width={2} height={16} fill={C.up}><title>тейк {fmtPrice(tp)}</title></rect>}
-      <rect x={X(e) - 1} y={5} width={2} height={12} fill="#0f1729"><title>вход {fmtPrice(e)}</title></rect>
-      <circle cx={X(m)} cy={11} r={4} fill={C.accent}><title>цена {fmtPrice(m)}</title></circle>
+      <line x1={5} y1={11} x2={W + 5} y2={11} stroke="var(--color-line)" strokeWidth={4} />
+      <line x1={X(e)} y1={11} x2={X(m)} y2={11} stroke={good ? "var(--color-up)" : "var(--color-down)"} strokeWidth={4} />
+      {sl !== null && <rect x={X(sl) - 1} y={3} width={2} height={16} fill="var(--color-down)"><title>стоп {fmtPrice(sl)}</title></rect>}
+      {tp !== null && <rect x={X(tp) - 1} y={3} width={2} height={16} fill="var(--color-up)"><title>тейк {fmtPrice(tp)}</title></rect>}
+      <rect x={X(e) - 1} y={5} width={2} height={12} fill="var(--color-text)"><title>вход {fmtPrice(e)}</title></rect>
+      <circle cx={X(m)} cy={11} r={4} fill="var(--color-accent)"><title>цена {fmtPrice(m)}</title></circle>
     </svg>
   );
 }
