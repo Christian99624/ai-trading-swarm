@@ -26,6 +26,7 @@ from typing import Any
 import pandas as pd
 from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.config.settings import get_settings
+from swarm_core.lab import builder as B
 from swarm_core.lab import data as D
 from swarm_core.lab import runner as R
 from swarm_core.lab.strategies import ALL, REGISTRY
@@ -84,6 +85,9 @@ def write(tf: str | None, rows: dict[str, dict[str, Any]], trades: dict[str, lis
     results = [rows[c.code] for c in ALL if c.code in rows]
     runs = {c: R.Run(REGISTRY[c](), t) for c, t in trades.items()}
     portfolios = R.build_portfolios(runs, results, list(_frames)) if tf is None else []
+    if tf is None:  # builder strategies are tested on demand (services.lab.builder_job): their rows carry over
+        old = _read(out, None) or {}
+        results += [s for s in old.get("strategies", []) if s["code"].startswith(B.PREFIX)]
     doc = R.document(results, portfolios, list(_frames), tf)
     out.mkdir(parents=True, exist_ok=True)
     path = out / ("results.json" if tf is None else f"results-{tf}.json")

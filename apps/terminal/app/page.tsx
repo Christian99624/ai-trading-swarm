@@ -10,6 +10,7 @@ import { HomePage } from "@/components/HomePage";
 import { TodayPage } from "@/components/TodayPage";
 import { initTheme } from "@/lib/theme";
 import { LabPanel } from "@/components/Lab";
+import { BuilderPage } from "@/components/BuilderPage";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
 import { SideNav, TEST_TFS, TfSwitch, TopNav, useViews } from "@/components/TopNav";
@@ -79,6 +80,12 @@ export default function Terminal() {
         <div className="flex-1 min-h-0 overflow-auto">
           <PageHero index="III.01" crumb="ЛАБОРАТОРИЯ / БЭКТЕСТЫ / BYBIT" title="Лаборатория" tail=", проверка стратегий на истории" />
           <div className="px-6 pb-6 max-md:px-2"><LabPanel /></div>
+        </div>
+      )}
+      {nav.view === "builder" && (
+        <div className="flex-1 min-h-0 overflow-auto">
+          <PageHero index="III.02" crumb="КОНСТРУКТОР / МОИ СТРАТЕГИИ" title="Конструктор стратегий" tail=" · без кода" />
+          <div className="pt-3"><BuilderPage /></div>
         </div>
       )}
       {nav.view.startsWith("test:") && (

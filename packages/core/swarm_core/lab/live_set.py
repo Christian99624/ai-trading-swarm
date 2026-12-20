@@ -54,7 +54,7 @@ TREND_DAYS = 160  # 1h history the agents turn into daily candles for the SMA100
 
 def daily_frames(cls: type[LabStrategy], timeframe: str) -> bool:
     """A _trend strategy below 1h: its daily filter comes from 1h history, the 5m candles are too short."""
-    return cls.code.endswith("_trend") and base_tf(timeframe) == "5m"
+    return (cls.code.endswith("_trend") or getattr(cls, "daily_trend", False)) and base_tf(timeframe) == "5m"
 
 
 def base_tf(timeframe: str) -> str:
@@ -92,6 +92,9 @@ def _entry(row: StrategyRow, cfg: Settings) -> dict[str, Any] | None:
 
 
 async def entries(s: Any, cfg: Settings) -> dict[str, dict[str, Any]]:
+    from swarm_core.lab import builder
+
+    await builder.sync(s)  # strategies from the dashboard's builder join the registry of this process
     rows = (await s.scalars(select(StrategyRow).where(StrategyRow.code.like(f"{PREFIX}%"))
                             .order_by(StrategyRow.code))).all()
     return {e["code"]: e for r in rows if (e := _entry(r, cfg))}
@@ -192,7 +195,8 @@ async def auto_add(s: Any, cfg: Settings, load: Any = load_results) -> list[dict
               for r in docs[k]["strategies"] if r["verdict"] == "PASS"]
     # a strategy that passed on several timeframes trades the one with the best out-of-sample Sharpe
     for r, tf in sorted(passed, key=lambda x: -(x[0].get("out_of_sample", {}).get("sharpe") or 0)):
-        if await s.get(StrategyRow, PREFIX + r["code"]) is not None:
+        if r["code"].startswith("cb_") or await s.get(StrategyRow, PREFIX + r["code"]) is not None:
+            # builder strategies go to trading only by the user's own «+»
             continue
         try:
             out.append(await add(s, cfg, r["code"], r, timeframe=tf, actor="agent:lab"))

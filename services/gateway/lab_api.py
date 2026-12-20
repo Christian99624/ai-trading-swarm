@@ -18,6 +18,7 @@ from swarm_core.lab import run_state as lab_run
 from swarm_core.lab.runner import TEST_TFS, results_path
 from swarm_core.lab.strategies import REGISTRY
 
+from services.gateway import builder_api
 from services.gateway.deps import Session, api, bus
 
 router = APIRouter(prefix=f"{api}/lab")
@@ -75,6 +76,9 @@ async def results(tf: str | None = None) -> dict[str, Any]:
     async with Session() as s:
         live = await live_set.entries(s, cfg)
         auto = await live_set.auto_enabled(s)
+        gone = await builder_api.deleted_codes(s) - set(live)
+    if gone:  # deleted builder strategies that no longer trade
+        doc = doc | {"strategies": [x for x in doc["strategies"] if x["code"] not in gone]}
     codes = [x["code"] for x in doc["strategies"]]
     return doc | {"live": {
         "strategies": list(live), "symbols": cfg.lab_symbols, "mode": cfg.lab_mode, "auto_add": auto,

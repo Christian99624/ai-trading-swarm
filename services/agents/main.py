@@ -53,6 +53,7 @@ from swarm_core.db.models import (
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import Instrument, OrderBook, OrderRequest, OrderType, Side
 from swarm_core.indicators.ta import Bar
+from swarm_core.lab import builder as lab_builder
 from swarm_core.lab import live as lab_live
 from swarm_core.lab import live_set
 from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
@@ -516,6 +517,9 @@ class AgentsService:
         import pandas as pd
 
         code = m["strategy"].split(":", 1)[1]
+        if code not in LAB_REGISTRY and code.startswith(lab_builder.PREFIX):
+            async with self.Session() as s:
+                await lab_builder.sync(s)  # a builder strategy that has not been read since the restart
         if code not in LAB_REGISTRY:
             return {"action": "hold", "reason": "стратегия не найдена"}
         tf = m.get("lab_timeframe") or LAB_REGISTRY[code].timeframe

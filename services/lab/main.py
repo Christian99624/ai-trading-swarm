@@ -20,7 +20,7 @@ from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.session import make_engine, make_sessionmaker
-from swarm_core.lab import live_set, monitor, run_state
+from swarm_core.lab import builder, live_set, monitor, run_state
 from swarm_core.log import setup_logging
 
 log = structlog.get_logger("lab")
@@ -30,6 +30,8 @@ TIMEOUT_S = 5 * 3600  # per stage
 POLL_S = 2
 MONITOR_S = 1800  # how often live lab strategies are compared with their lab test
 JOB = ["-m", "services.lab.job"]
+BUILDER_JOB = ["-m", "services.lab.builder_job"]
+BUILDER_TIMEOUT_S = 1800
 PARTS = ["1", "2"]  # each stage of the nightly run gets its own TIMEOUT_S
 
 
@@ -150,6 +152,62 @@ class LabService:
                  duration_s=round((datetime.now(UTC) - t0).total_seconds()))
         return error
 
+    async def builder_tests(self) -> None:
+        """Lab tests of builder strategies the dashboard asked for, one at a time, never during the nightly run
+        (both write the main report)."""
+        while raw := await self.bus.r.rpop(run_state.BUILDER_QUEUE):
+            req = json.loads(raw)
+            sid = req["id"]
+            key = run_state.BUILDER_STATUS + sid
+            async with self.Session() as s:
+                rec = (await builder.records(s)).get(sid)
+            if rec is None or rec.get("deleted"):
+                await self.bus.r.delete(key)
+                continue
+            st: dict[str, Any] = {"state": "running", "progress": 0, "step": "запуск",
+                                  "started_at": datetime.now(UTC).isoformat(), "version": rec.get("updated_at")}
+            await self.bus.set_json(key, st)
+            try:
+                st |= await self.run_builder(sid, rec, int(req.get("n_trials") or 1), key, st)
+            except Exception as e:
+                st |= {"state": "error", "error": str(e)[:300]}
+            st["finished_at"] = datetime.now(UTC).isoformat()
+            await self.bus.set_json(key, st)
+            log.info("builder_test_finished", id=sid, state=st["state"], verdict=st.get("verdict"),
+                     error=st.get("error"))
+
+    async def run_builder(self, sid: str, rec: dict[str, Any], n_trials: int, key: str,
+                          st: dict[str, Any]) -> dict[str, Any]:
+        low = [*(["ionice", "-c", "3"] if shutil.which("ionice") else []), "nice", "-n", "10"]
+        proc = await asyncio.create_subprocess_exec(*low, sys.executable, *BUILDER_JOB, stdin=asyncio.subprocess.PIPE,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                    start_new_session=True, limit=2**20)
+        assert proc.stdin and proc.stdout
+        proc.stdin.write(json.dumps({"id": sid, "record": rec, "n_trials": n_trials}).encode())
+        await proc.stdin.drain()
+        proc.stdin.close()
+        tail: list[str] = []
+        res: dict[str, Any] = {}
+        try:
+            async with asyncio.timeout(BUILDER_TIMEOUT_S):
+                async for raw in proc.stdout:
+                    line = raw.decode(errors="replace").rstrip()
+                    if line.startswith("@"):
+                        res |= json.loads(line[1:])
+                        await self.bus.set_json(key, st | res)
+                    elif line:
+                        tail = [*tail, line][-25:]
+                code = await proc.wait()
+        except TimeoutError:
+            return {"state": "error", "error": f"тест не уложился в {BUILDER_TIMEOUT_S // 60} мин"}
+        finally:
+            self.kill(proc)
+            await proc.wait()
+        if code:
+            log.error("builder_test_failed", id=sid, output=tail)
+            return {"state": "error", "error": tail[-1][:300] if tail else f"код {code}"}
+        return res | {"state": "ok"}
+
     @staticmethod
     def kill(proc: asyncio.subprocess.Process) -> None:
         """The job and its workers: they share the job's process group."""
@@ -171,6 +229,7 @@ class LabService:
         try:
             while True:
                 trigger = None
+                await self.builder_tests()
                 if await self.bus.r.getdel(run_state.REQUEST):
                     trigger = "user"
                 elif datetime.now(UTC) >= due:
