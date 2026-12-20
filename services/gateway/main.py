@@ -39,7 +39,7 @@ from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
-from services.gateway import agents_api, analytics_api, lab_api
+from services.gateway import agents_api, analytics_api, lab_api, notify_api
 from services.gateway.deps import Session, _d, api, bus, cfg, default_account
 
 log = structlog.get_logger("gateway")
@@ -57,6 +57,7 @@ app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods
 app.include_router(agents_api.router)
 app.include_router(analytics_api.router)
 app.include_router(lab_api.router)
+app.include_router(notify_api.router)
 
 
 # ---- system --------------------------------------------------------------------------

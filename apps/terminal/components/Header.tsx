@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
 import { BybitDemoBadge } from "./BybitDemo";
+import { NotifyBell } from "./NotifyBell";
+import { StopAll } from "./StopAll";
 import { SwarmMark } from "./Brand";
 import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -21,9 +22,7 @@ export function Header() {
   const venues = useStore((s) => s.venues);
   const kill = useStore((s) => s.kill);
   const ws = useStore((s) => s.wsConnected);
-  const refreshStatus = useStore((s) => s.refreshStatus);
   const [clock, setClock] = useState("");
-  const [confirm, setConfirm] = useState(false);
 
   useEffect(() => {
     const t = setInterval(() => setClock(new Date().toLocaleTimeString("en-GB")), 1000);
@@ -32,12 +31,6 @@ export function Header() {
 
   const dayPnl = pf ? Number(pf.equity) - Number(pf.day_start_equity) : null;
   const dd = pf ? (Number(pf.equity_peak) - Number(pf.equity)) / Number(pf.equity_peak) : null;
-
-  async function toggleKill(flatten: boolean) {
-    if (kill?.on) await api.resume(); else await api.kill(flatten);
-    setConfirm(false);
-    await refreshStatus();
-  }
 
   return (
     <header className="flex items-center gap-6 px-6 h-[62px] border-b border-line bg-panel
@@ -76,18 +69,9 @@ export function Header() {
         </span>
         <span className="tabular-nums text-dim max-md:hidden">{clock}</span>
       </div>
-      <div className="relative">
-        <button onClick={() => (kill?.on ? toggleKill(false) : setConfirm((c) => !c))}
-          className={`btn text-[12px] whitespace-nowrap max-md:px-2 max-md:text-[10px] ${kill?.on ? "bg-warn text-white" : "border border-[#ffd3d3] bg-[#fff7f7] text-down hover:bg-[#ffecec]"}`}>
-          {kill?.on ? <>▶ Resume<span className="max-md:hidden"> trading</span></> : <>■ Kill<span className="max-md:hidden"> switch</span></>}
-        </button>
-        {confirm && !kill?.on && (
-          <div className="absolute right-0 top-11 z-20 panel p-3 w-64 space-y-1.5 shadow-xl">
-            <div className="text-[11px]">Остановить торговлю и снять все ордера?</div>
-            <button className="btn bg-down text-white w-full" onClick={() => toggleKill(false)}>Остановить</button>
-            <button className="btn bg-down/60 text-white w-full" onClick={() => toggleKill(true)}>Остановить и закрыть позиции</button>
-          </div>
-        )}
+      <div className="flex items-center gap-2 max-md:gap-1.5">
+        <NotifyBell />
+        <StopAll />
       </div>
       {kill?.on && <span className="text-warn text-[10px] max-w-48 truncate max-md:order-last max-md:max-w-full max-md:w-full" title={kill.reason}>{kill.reason}</span>}
     </header>
