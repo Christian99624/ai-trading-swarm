@@ -249,6 +249,23 @@ class ExchangeExecutionService(ExecutionService):
             return
         log.info("limit_cancel", coid=coid, symbol=sym, reason=why)
 
+    async def handle_cancel(self, data: dict[str, Any]) -> None:
+        """Cancel one resting limit on Bybit (the paper version walks the paper order book instead)."""
+        coid = data["client_order_id"]
+        if coid in self.resting:
+            sym, _ = self.resting[coid]
+            self.resting[coid] = (sym, datetime.now(UTC))  # the loop re-cancels if Bybit did not take it
+            await self._cancel_limit(coid, sym, "canceled by " + data.get("actor", "user"))
+
+    async def cancel_all(self, reason: str) -> None:
+        """«Стоп всё» / kill switch: take every resting limit off Bybit. The status loop books each one
+        as canceled once Bybit confirms, and cancels again any that are still there."""
+        now = datetime.now(UTC)
+        for coid, (sym, _) in list(self.resting.items()):
+            self.resting[coid] = (sym, now)
+            await self._cancel_limit(coid, sym, reason)
+        log.info("cancel_all", n=len(self.resting), reason=reason)
+
     async def check_limits(self) -> None:
         """Book filled limit orders, cancel the ones whose bar is over, and book those once Bybit confirms."""
         now = datetime.now(UTC)

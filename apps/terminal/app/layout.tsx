@@ -9,7 +9,13 @@ import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "./globals.css";
 
-export const metadata: Metadata = { title: "Swarm. · Terminal", description: "Multi-agent trading terminal" };
+export const metadata: Metadata = {
+  title: "Swarm. · Terminal", description: "Multi-agent trading terminal",
+  // Home Screen app: on iPhone, push notifications work only when the dashboard is opened from its icon
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "Swarm", statusBarStyle: "default" },
+  icons: { icon: "/icon-192.png", apple: "/apple-touch-icon.png" },
+};
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
