@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { SwarmMark } from "./Brand";
 import { useStore } from "@/lib/store";
 import { api } from "@/lib/api";
-import { MOBILE_QUERY } from "@/lib/useIsMobile";
 import { useTheme } from "@/lib/theme";
 
 /** Per-timeframe test summary for the menu: verdict counts, strategies trading on it, when it was computed. */
@@ -33,7 +32,7 @@ export function useTfStats(): Record<string, TfStat> {
 }
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "today" | "home" | "terminal" | "analysis" | "lab" | "news" | `test:${string}`;
+export type View = "home" | "terminal" | "analysis" | "lab" | "news" | `test:${string}`;
 
 const KEY = "swarm.view.v2";
 const OLD_KEY = "swarm.view.v1";
@@ -46,9 +45,8 @@ export function useViews() {
     try {
       // v2 added "Главная" as the start page: carry the open test tabs over, start on the new page once
       const s = JSON.parse(localStorage.getItem(KEY) ?? "null") ?? { tests: JSON.parse(localStorage.getItem(OLD_KEY) ?? "null")?.tests };
-      // On a phone every visit opens on «Сегодня»; the computer keeps the page left open last.
-      if (window.matchMedia(MOBILE_QUERY).matches) setView("today");
-      else if (s?.view) setView(s.view);
+      // «Сегодня» was removed: a browser that last had it open starts on «Главная»
+      if (s?.view && s.view !== "today") setView(s.view);
       if (Array.isArray(s?.tests)) setTests(s.tests.filter((t: string) => (TEST_TFS as readonly string[]).includes(t)));
     } catch { /* first visit */ }
   }, []);
@@ -69,7 +67,6 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
   return (
     <nav className="hidden max-md:flex items-stretch h-10 border-b border-line bg-panel text-[12px]">
       <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
-        <Tab v="today">Сегодня</Tab>
         <Tab v="home">Главная</Tab>
         <Tab v="terminal">Терминал</Tab>
         <Tab v="analysis">Анализ</Tab>
@@ -104,7 +101,6 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
         </div>
       </div>
       <div className="nav-group">Рабочее пространство</div>
-      <Item v="today" icon="◉">Сегодня</Item>
       <Item v="home" icon="▦">Главная</Item>
       <Item v="terminal" icon="◫">Терминал</Item>
       <Item v="analysis" icon="∿">Анализ</Item>
