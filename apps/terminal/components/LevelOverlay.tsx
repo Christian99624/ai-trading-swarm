@@ -3,12 +3,14 @@
 import { defaultSl, defaultTp, money, movePct, netPnlAt, pnlAt, type LevelKind } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import type { Position } from "@/lib/types";
-import type { DragState } from "./useLevelDrag";
+import type { DragState, PendingLevel } from "./useLevelDrag";
 
 /** Position box on a chart pane: stop / take with their USDT result, the live drag tooltip, save status. */
-export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, error, clearError, addLevel }: {
+export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, confirm, cancel, saving, error,
+  clearError, addLevel }: {
   position: Position; mark: number | null; feeTaker: number;
-  dragView: DragState | null; saving: LevelKind | null; error: string | null;
+  dragView: DragState | null; pending: PendingLevel | null; confirm: () => void; cancel: () => void;
+  saving: LevelKind | null; error: string | null;
   clearError: () => void; addLevel: (kind: LevelKind, price: number) => void;
 }) {
   const long = p.side === "buy";
@@ -43,14 +45,15 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
   return (
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
-        title="Линии стопа и тейка на графике можно тянуть мышкой или пальцем: новый уровень сразу уходит на Bybit">
+        title="Линии стопа и тейка на графике можно тянуть мышкой или пальцем: после «Подтвердить» новый уровень уходит на Bybit">
         <div>
           <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"} {p.qty}</span>{" "}
           <span className={pnlClass(p.unrealized_pnl)}>{signed(p.unrealized_pnl)} USDT</span>
         </div>
         {row("sl")}
         {row("tp")}
-        {tpR != null && <div className="text-dim">тейк/стоп {tpR.toFixed(1)}R</div>}
+        {tpR != null && !pending && <div className="text-dim">тейк/стоп {tpR.toFixed(1)}R</div>}
+        {pending && !dragView && <Confirm p={p} pd={pending} feeTaker={feeTaker} onOk={confirm} onCancel={cancel} />}
         {error && (
           <div className="text-down max-w-[260px]">
             {error} <button className="text-dim underline" onClick={clearError}>ок</button>
@@ -78,5 +81,29 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
         </div>
       )}
     </>
+  );
+}
+
+/** The unconfirmed new level: old → new, its USDT, and the two buttons. Nothing goes to Bybit before «Подтвердить». */
+function Confirm({ p, pd, feeTaker, onOk, onCancel }: {
+  p: Position; pd: PendingLevel; feeTaker: number; onOk: () => void; onCancel: () => void;
+}) {
+  const name = pd.kind === "sl" ? "стоп" : "тейк";
+  const usd = pnlAt(p, pd.price);
+  return (
+    <div className="mt-1 pt-1 border-t border-line space-y-1">
+      <div className="tabular-nums">
+        <span className="text-dim">{pd.before == null ? `Новый ${name}` : `Перенести ${name}`}</span>{" "}
+        {pd.before != null && <><span className="text-dim line-through">{fmtPrice(pd.before)}</span> → </>}
+        <span className="font-semibold">{fmtPrice(pd.price)}</span>{" "}
+        <span className={`font-semibold ${pnlClass(usd)}`}>{money(usd)} USDT</span>
+        <span className="text-dim"> · с комиссией {money(netPnlAt(p, pd.price, feeTaker))}</span>
+      </div>
+      <div className="flex gap-1.5">
+        <button className="btn !py-0.5 !px-2 bg-accent text-white rounded" onClick={onOk}>Подтвердить</button>
+        <button className="btn !py-0.5 !px-2 bg-panel2 border border-line rounded" onClick={onCancel}>Отмена</button>
+        <span className="text-dim self-center max-md:hidden">Enter / Esc</span>
+      </div>
+    </div>
   );
 }

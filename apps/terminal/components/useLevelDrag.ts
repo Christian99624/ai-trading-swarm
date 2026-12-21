@@ -4,8 +4,9 @@
  * Draggable stop-loss / take-profit lines on a candlestick chart.
  *
  * lightweight-charts has no draggable price lines, so the pane catches mouse/touch presses near the SL or TP
- * line in the capture phase (before the chart pans), moves the line with the pointer and, on release, saves the
- * new level through PATCH /positions/{id}. The execution service then moves the stop/take on Bybit.
+ * line in the capture phase (before the chart pans) and moves the line with the pointer. On release the new level
+ * waits for «Подтвердить» (or Enter; «Отмена» / Esc puts the line back); only then it is saved through
+ * PATCH /positions/{id} and the execution service moves the stop/take on Bybit.
  */
 import { LineStyle, type IChartApi, type IPriceLine, type ISeriesApi } from "lightweight-charts";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -16,6 +17,8 @@ import { C } from "@/lib/theme";
 import type { Position } from "@/lib/types";
 
 export interface DragState { kind: LevelKind; price: number; y: number }
+/** A moved or added level that waits for confirmation; `before` is null for a newly added one. */
+export interface PendingLevel { kind: LevelKind; price: number; before: number | null }
 
 const HIT_MOUSE = 7;
 const HIT_TOUCH = 18;
@@ -35,6 +38,9 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
   const shown = useRef<{ sl: number | null; tp: number | null }>({ sl: null, tp: null });
   const drag = useRef<DragState | null>(null);
   const [dragView, setDragView] = useState<DragState | null>(null);
+  const [pending, setPendingState] = useState<PendingLevel | null>(null);
+  const pendingRef = useRef<PendingLevel | null>(null);
+  const setPending = (v: PendingLevel | null) => { pendingRef.current = v; setPendingState(v); };
   const [saving, setSaving] = useState<LevelKind | null>(null);
   const [error, setError] = useState<string | null>(null);
   // levels the price scale must keep in view (frozen while dragging, so the scale doesn't run away)
@@ -50,6 +56,8 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
     for (const l of Object.values(lines.current)) if (l) s.removePriceLine(l);
     lines.current = {};
     shown.current = { sl: null, tp: null };
+    // the position changed under an unconfirmed edit (Exit agent moved the stop, position closed): drop the edit
+    setPending(null);
     if (!position) return;
     const sl = position.stop_loss != null ? Number(position.stop_loss) : null;
     const tp = position.take_profit != null ? Number(position.take_profit) : null;
@@ -100,14 +108,47 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
       await refresh();
     } catch (e) {
       shown.current[kind] = before;
+      const s = series.current, l = lines.current[kind];
       if (before != null) moveLine(kind, before);
+      else if (s && l) { s.removePriceLine(l); delete lines.current[kind]; }
       setError(`${kind === "sl" ? "Стоп" : "Тейк"} не сохранён: ${(e as Error).message}`);
     } finally {
       setSaving(null);
     }
   };
 
-  /** Add a missing SL or TP at `price` (button in the pane). */
+  /** Put a pending level back where it was (or remove a newly added line). */
+  const cancel = () => {
+    const pd = pendingRef.current, s = series.current;
+    if (!pd) return;
+    setPending(null);
+    shown.current[pd.kind] = pd.before;
+    fit.current = fit.current.filter((v) => v !== pd.price);
+    if (pd.before != null) { moveLine(pd.kind, pd.before); fit.current.push(pd.before); }
+    else if (s && lines.current[pd.kind]) { s.removePriceLine(lines.current[pd.kind]!); delete lines.current[pd.kind]; }
+  };
+
+  const confirm = () => {
+    const pd = pendingRef.current;
+    if (!pd) return;
+    setPending(null);
+    void save(pd.kind, pd.price, pd.before);
+  };
+
+  // Enter confirms, Esc cancels while an edit waits
+  useEffect(() => {
+    if (!pending) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (e.key === "Escape") cancel();
+      else if (e.key === "Enter") confirm();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  /** Add a missing SL or TP at `price` (button in the pane); waits for confirmation like a drag. */
   const addLevel = (kind: LevelKind, price: number) => {
     const p = live.current.position;
     const s = series.current;
@@ -116,7 +157,8 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
     lines.current[kind] = s.createPriceLine({ price: px, color: kind === "sl" ? C.down : C.up, lineWidth: 2,
       lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: levelTitle(kind, p, px) });
     shown.current[kind] = px;
-    void save(kind, px, null);
+    if (pendingRef.current && pendingRef.current.kind !== kind) cancel();
+    setPending({ kind, price: px, before: null });
   };
 
   // pointer handling
@@ -141,8 +183,12 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
     let before: number | null = null;
 
     const start = (kind: LevelKind, y: number) => {
-      before = shown.current[kind];
-      drag.current = { kind, price: before ?? 0, y };
+      const pd = pendingRef.current;
+      // dragging the other line drops the first unconfirmed edit; re-dragging the same one keeps its old level
+      if (pd && pd.kind !== kind) cancel();
+      const same = pendingRef.current?.kind === kind ? pendingRef.current : null;
+      before = same ? same.before : shown.current[kind];
+      drag.current = { kind, price: shown.current[kind] ?? 0, y };
       setDragView(drag.current);
       setError(null);
       chart.current?.applyOptions({ handleScroll: false, handleScale: false });
@@ -169,10 +215,12 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
       window.removeEventListener("touchmove", onWinTouch);
       window.removeEventListener("touchend", end);
       window.removeEventListener("touchcancel", end);
-      if (d && before != null && d.price !== before) {
-        fit.current = [...fit.current.filter((v) => v !== before), d.price];
-        void save(d.kind, d.price, before);
-      }
+      if (!d) return;
+      const was = pendingRef.current?.kind === d.kind ? pendingRef.current.price : before;
+      if (d.price === before && before != null) { if (pendingRef.current?.kind === d.kind) cancel(); return; }
+      if (d.price === was && pendingRef.current) return; // a tap without moving
+      fit.current = [...fit.current.filter((v) => v !== was), d.price];
+      setPending({ kind: d.kind, price: d.price, before });
     };
     const onWinMouse = (e: MouseEvent) => move(e.clientY);
     const onWinTouch = (e: TouchEvent) => { if (e.touches[0]) { e.preventDefault(); move(e.touches[0].clientY); } };
@@ -213,5 +261,5 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
     };
   }, [box, chart, series]);
 
-  return { dragView, saving, error, clearError: () => setError(null), addLevel };
+  return { dragView, pending, confirm, cancel, saving, error, clearError: () => setError(null), addLevel };
 }
