@@ -1,6 +1,8 @@
 "use client";
 
 import { CoinLink } from "@/components/CoinLink";
+import { useAccount } from "@/lib/account";
+import { HyroPositionsTable } from "./Hyro";
 import { useEffect, useState } from "react";
 import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
 import { api } from "@/lib/api";
@@ -12,10 +14,14 @@ const TABS = ["Позиции", "Ордера", "История сделок", "
 
 export function BottomTabs() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
+  const view = useAccount((s) => s.view);
+  const hyro = useAccount((s) => s.hyro);
+  const onHyro = view === "hyro" && !!hyro?.enabled;
   const positions = useStore((s) => s.positions);
   const openOrders = useStore((s) => s.limits);
   const trades = useStore((s) => s.trades);
-  const count: Record<string, number> = { "Позиции": positions.length + openOrders.length, "Ордера": openOrders.length };
+  const count: Record<string, number> = {
+    "Позиции": onHyro ? (hyro?.positions ?? []).length : positions.length + openOrders.length, "Ордера": openOrders.length };
 
   return (
     <div className="panel flex flex-col min-h-0 h-full max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]">
@@ -27,7 +33,11 @@ export function BottomTabs() {
         ))}
       </div>
       <div className="overflow-auto flex-1 min-h-0">
-        {tab === "Позиции" && <>
+        {tab === "Позиции" && onHyro && hyro && <>
+          <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки. Основной счёт: переключатель вверху.</div>
+          <HyroPositionsTable st={hyro} />
+        </>}
+        {tab === "Позиции" && !onHyro && <>
           <PositionsTable rows={positions} hasLimits={openOrders.length > 0} />
           <PendingLimits rows={openOrders} />
         </>}

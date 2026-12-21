@@ -77,6 +77,15 @@ async def prop_hyro_status() -> dict[str, Any]:
     return st or {"enabled": False, "ok": False, "error": "prop-hyro service is not running"}
 
 
+@app.post(f"{api}/prop/hyro/pause")
+async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
+    """Switch new trades on the HyroTrader account off / on. Open prop positions still follow the main ones."""
+    paused = bool(body.get("paused"))
+    await bus.r.set("hyro:paused", "1" if paused else "0")
+    st = await bus.get_json("hyro:status") or {}
+    return st | {"paused": paused}
+
+
 @app.get(f"{api}/bybit-demo")
 async def bybit_demo_status() -> dict[str, Any]:
     """State of the Bybit demo follower (services/bybit_demo): balance, positions, recent actions."""

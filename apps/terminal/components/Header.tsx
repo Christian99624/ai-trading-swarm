@@ -9,7 +9,8 @@ import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { RiskOverview } from "@/lib/types";
 import { BybitDemoBadge } from "./BybitDemo";
-import { HyroBadge } from "./Hyro";
+import { AccountSwitch } from "./Hyro";
+import { hyroFigures, useAccount } from "@/lib/account";
 
 
 function usePf() {
@@ -75,15 +76,6 @@ function ConnChip({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function ModePill({ short = false }: { short?: boolean }) {
-  const { pf } = usePf();
-  const label = pf?.mode === "demo" ? (short ? "DEMO" : "BYBIT DEMO") : (pf?.mode?.toUpperCase() ?? "PAPER");
-  return (
-    <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-up/10 text-up font-bold text-[11px] whitespace-nowrap" title="режим счёта">
-      <span className="w-1.5 h-1.5 rounded-full bg-up" />{label}
-    </span>
-  );
-}
 
 
 
@@ -126,34 +118,51 @@ function Meter({ label, value, limit, compact = false }: { label: string; value:
 /** Top bar. Desktop: Equity + PnL for the day + risk meters; phone: status row + swipeable stat cards. */
 export function Header() {
   const { pf, dayPnl, dayPct, dd, kill } = usePf();
+  const view = useAccount((s) => s.view);
+  const hyro = useAccount((s) => s.hyro);
+  const hf = view === "hyro" && hyro?.enabled ? hyroFigures(hyro) : null;
+  const vDayPnl = hf ? hf.dayPnl : dayPnl, vDayPct = hf ? hf.dayPct : dayPct;
   const risk = useRisk();
   const g = (n: string) => risk?.gauges.find((x) => x.name === n);
   const daily = g("daily_loss"), draw = g("drawdown");
   return (
     <Shell>
       <div className="flex items-center gap-7 px-6 h-[66px] max-md:hidden">
-        <ModePill />
+        <AccountSwitch pf={pf} />
         <div className="flex flex-col leading-tight whitespace-nowrap -ml-2">
           <span className="text-[11px] text-dim font-semibold">Equity, USDT</span>
           <span className="flex items-baseline gap-2">
-            <span className="tabular-nums font-bold text-[20px]">{pf ? num(pf.equity) : "—"}</span>
-            <span className={`tabular-nums text-[12.5px] font-bold ${pnlClass(dayPnl)}`}>{dayPnl !== null ? signed(dayPnl) : "—"} ({pct(dayPct)})</span>
+            <span className="tabular-nums font-bold text-[20px]">{hf ? num(hf.equity) : pf ? num(pf.equity) : "—"}</span>
+            <span className={`tabular-nums text-[12.5px] font-bold ${pnlClass(vDayPnl)}`}>{vDayPnl !== null ? signed(vDayPnl) : "—"} ({pct(vDayPct)})</span>
             <span className="text-[11px] text-dim">за день</span>
           </span>
         </div>
         <div className="h-8 w-px bg-line" />
-        <Meter label="Убыток за день" value={daily ? Number(daily.value) : 0} limit={daily ? Number(daily.limit) : 0} />
-        <Meter label="Просадка" value={draw ? Number(draw.value) : 0} limit={draw ? Number(draw.limit) : 0} />
-        <div className="ml-auto flex items-center gap-2"><BybitDemoBadge /><HyroBadge /><ConnChip /><NotifyBell /><StopAll /></div>
+        {hf ? <>
+          <Meter label="Дневной лимит" value={hf.dailyUsed} limit={hf.dailyLimit} />
+          <Meter label="Общий лимит" value={hf.ddUsed} limit={hf.ddLimit} />
+        </> : <>
+          <Meter label="Убыток за день" value={daily ? Number(daily.value) : 0} limit={daily ? Number(daily.limit) : 0} />
+          <Meter label="Просадка" value={draw ? Number(draw.value) : 0} limit={draw ? Number(draw.limit) : 0} />
+        </>}
+        <div className="ml-auto flex items-center gap-2"><BybitDemoBadge /><ConnChip /><NotifyBell /><StopAll /></div>
       </div>
       <div className="hidden max-md:block">
         <div className="flex items-center gap-2 px-3 h-[48px]">
           <span className="text-accent shrink-0"><SwarmMark size={20} /></span>
           {!kill?.on && <span className="font-semibold text-[15px] max-[370px]:hidden">Swarm.</span>}
-          <ModePill short />
+          <AccountSwitch pf={pf} short />
           <div className="ml-auto flex items-center gap-1.5"><ConnChip compact /><NotifyBell /><StopAll /></div>
         </div>
         <div className="flex gap-2 px-3 pb-2.5 overflow-x-auto no-scrollbar snap-x snap-mandatory scroll-px-3">
+          {hf && hyro ? <>
+            <Card label="Equity, USDT" value={num(hf.equity)} sub={`старт ${num(hf.initial, 0)}`} />
+            <Card label="PnL за день" value={signed(hf.dayPnl)} sub={pct(hf.dayPct)} cls={pnlClass(hf.dayPnl)} />
+            <Card label="Итог челленджа" value={signed(hf.total)} sub={pct(hf.totalPct)} cls={pnlClass(hf.total)} />
+            <Card label="Дневной лимит" value={`${(hf.dailyUsed * 100).toFixed(2)}%`} sub={`из ${(hf.dailyLimit * 100).toFixed(0)}%`} cls={hf.dailyUsed > hf.dailyLimit / 2 ? "text-warn" : ""} />
+            <Card label="Общий лимит" value={`${(hf.ddUsed * 100).toFixed(2)}%`} sub={`из ${(hf.ddLimit * 100).toFixed(0)}%`} cls={hf.ddUsed > hf.ddLimit / 2 ? "text-warn" : ""} />
+            <Card label="Нереализ." value={signed(hyro.unrealized_pnl ?? 0)} sub={`${(hyro.positions ?? []).length} поз.`} cls={pnlClass(hyro.unrealized_pnl)} />
+          </> : <>
           <Card label="Equity, USDT" value={pf ? num(pf.equity) : "—"} sub={pf ? `баланс ${num(pf.balance)}` : ""} />
           <Card label="PnL за день" value={dayPnl !== null ? signed(dayPnl) : "—"} sub={pct(dayPct)} cls={pnlClass(dayPnl)} />
           <Card label="Нереализ." value={pf ? signed(pf.unrealized_pnl) : "—"} sub={pf ? `${pf.open_positions} поз.` : ""} cls={pnlClass(pf?.unrealized_pnl)} />
@@ -163,6 +172,7 @@ export function Header() {
           <Card label="Убыток за день" value={daily ? `${(Number(daily.value) * 100).toFixed(2)}%` : "—"}
             sub={daily ? `лимит ${(Number(daily.limit) * 100).toFixed(0)}%` : ""} />
           <Card label="Комиссии" value={pf ? num(pf.fees) : "—"} sub="всего" />
+          </>}
         </div>
       </div>
     </Shell>

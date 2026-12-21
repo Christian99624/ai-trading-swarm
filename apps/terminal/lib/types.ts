@@ -229,7 +229,7 @@ export interface BybitDemoStatus {
 
 /** /prop/hyro: HyroTrader prop sub-account (services/prop_hyro). */
 export interface HyroStatus extends BybitDemoStatus {
-  dry_run?: boolean; program?: string; guard?: "ok" | "block" | "flatten"; guard_reason?: string;
+  dry_run?: boolean; paused?: boolean; program?: string; guard?: "ok" | "block" | "flatten"; guard_reason?: string;
   halt?: { until: string | null; reason: string; at?: string } | null;
   rules?: { initial: string; daily_pct: string; max_pct: string; daily_mode: string; reset_hour_utc: number;
     safety: string; flatten: string; risk_cap: string; max_notional: string };

@@ -56,6 +56,7 @@ PROTECT = "hyro:protect"  # hash symbol -> "sl|tp" last applied
 ACTIONS = "hyro:actions"  # list, newest first
 DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
+PAUSED = "hyro:paused"  # "1" = the person switched trading on the prop account off in the terminal
 ERROR_BACKOFF_S = 60
 TURNOVER_TTL_S = 600
 
@@ -192,7 +193,8 @@ class HyroFollower:
         main_eq = _d(state.get("equity"))
         ratio = (r.initial / main_eq * self.cfg.hyro_size_mult) if main_eq > 0 else Decimal(0)
         kill = (await get_kill_switch(self.bus))["on"]
-        allow_open = not kill and halt is None and acc.state == "ok"
+        paused = await self.bus.r.get(PAUSED) == b"1"
+        allow_open = not kill and not paused and halt is None and acc.state == "ok"
 
         for sym in sorted((set(main_net) & set(self.cfg.symbols)) | managed):
             if self.backoff.get(sym, 0) > loop_t:
@@ -239,7 +241,7 @@ class HyroFollower:
                       "managed": p["symbol"] in managed} for p in prop.values()]
         actions = [S.loads(x) for x in await self.bus.r.lrange(ACTIONS, 0, 19)]
         await self.status(
-            ok=True, error=self.last_error, since=since.isoformat(), kill_switch=kill, halt=halt,
+            ok=True, error=self.last_error, since=since.isoformat(), kill_switch=kill, halt=halt, paused=paused,
             equity=str(equity), available=str(wallet["available"]), unrealized_pnl=str(wallet["upnl"]),
             ratio=str(round(ratio, 6)), guard=acc.state, guard_reason=acc.reason,
             rules={"initial": str(r.initial), "daily_pct": str(r.daily_pct), "max_pct": str(r.max_pct),

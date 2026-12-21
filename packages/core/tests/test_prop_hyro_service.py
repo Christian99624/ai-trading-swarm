@@ -221,3 +221,21 @@ async def test_manual_positions_left_alone(monkeypatch):
     f.client.pos["BTCUSDT"] = {"side": "Buy", "size": D("1"), "sl": D("95")}
     await f.sync()
     assert f.client.orders == []
+
+
+@pytest.mark.asyncio
+async def test_paused_from_terminal_opens_nothing_but_still_closes(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    await f.bus.r.set(M.PAUSED, "1")
+    f.main["positions"]["bybit:BTCUSDT"] = {"qty": "0.5"}
+    f.rows["bybit:BTCUSDT"] = row("BTCUSDT", entry="100", sl="99")
+    await f.sync()
+    assert [o[0] for o in f.client.orders] == ["SOLUSDT"]
+    del f.main["positions"]["bybit:SOLUSDT"], f.rows["bybit:SOLUSDT"]
+    await f.sync()
+    assert f.client.orders[-1][:4] == ("SOLUSDT", "Sell", D("10.00"), True)
+    assert (await f.bus.get_json(M.STATUS))["paused"] is True

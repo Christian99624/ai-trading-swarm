@@ -43,6 +43,7 @@ export const api = {
   venues: () => req<VenueStatus[]>("/venues"),
   bybitDemo: () => req<BybitDemoStatus>("/bybit-demo"),
   hyro: () => req<HyroStatus>("/prop/hyro"),
+  hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
