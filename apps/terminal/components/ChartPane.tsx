@@ -5,11 +5,9 @@ import {
   ColorType,
   CrosshairMode,
   HistogramSeries,
-  LineStyle,
   createChart,
   createSeriesMarkers,
   type IChartApi,
-  type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type SeriesMarker,
@@ -26,6 +24,8 @@ import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/
 import { hub } from "@/lib/ws";
 import { C, chartColors, useTheme } from "@/lib/theme";
 import { TradeMarkCard, type MarkInfo } from "./TradeMark";
+import { LevelOverlay } from "./LevelOverlay";
+import { useLevelDrag } from "./useLevelDrag";
 
 const TF_SEC: Record<Timeframe, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
 
@@ -42,7 +42,6 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
-  const linesRef = useRef<IPriceLine[]>([]);
   const [last, setLast] = useState<{ close: number; open: number } | null>(null);
   const [status, setStatus] = useState<"loading" | "ok" | "empty" | "error">("loading");
   const instruments = useStore((s) => s.instruments);
@@ -147,22 +146,12 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     volRef.current?.setData(volData.current.map((v) => ({ time: v.time, value: v.value, color: v.up ? C.upVol : C.downVol })));
   }, [theme]);
 
-  // position lines: entry / SL / TP
-  useEffect(() => {
-    const s = candleRef.current;
-    if (!s) return;
-    linesRef.current.forEach((l) => s.removePriceLine(l));
-    linesRef.current = [];
-    if (!position) return;
-    const add = (p: string | null, color: string, title: string, style = LineStyle.Dashed) => {
-      if (!p) return;
-      linesRef.current.push(s.createPriceLine({ price: Number(p), color, lineWidth: 1, lineStyle: style,
-        axisLabelVisible: true, title }));
-    };
-    add(position.avg_entry, C.accent, `${position.side === "buy" ? "LONG" : "SHORT"} ${position.qty}`, LineStyle.Solid);
-    add(position.stop_loss, C.down, "SL");
-    add(position.take_profit, C.up, "TP");
-  }, [theme, position?.id, position?.avg_entry, position?.stop_loss, position?.take_profit, position?.qty]);
+  // position lines: entry + draggable SL / TP (saved to the position, execution moves them on Bybit)
+  const inst = instruments.find((i) => i.venue === cfg.venue && i.symbol === cfg.symbol);
+  const markNow = position?.mark ? Number(position.mark) : last?.close ?? null;
+  const lv = useLevelDrag({ box, chart: chartRef, series: candleRef, position, mark: markNow,
+    tick: inst?.tick_size, theme });
+  const feeTaker = Number(inst?.fee_taker ?? 0.00055);
 
   // agent entry/exit markers (from the decision log) and manual trades
   const markersVersion = useStore((s) => s.markersVersion);
@@ -247,14 +236,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
               : "gateway недоступен"}
           </div>
         )}
-        {position && (
-          <div className="absolute left-2 top-2 text-[10px] bg-panel/90 px-1.5 py-0.5 rounded border border-line">
-            <span className={position.side === "buy" ? "text-up" : "text-down"}>
-              {position.side === "buy" ? "LONG" : "SHORT"} {position.qty}
-            </span>{" "}
-            <span className={pnlClass(position.unrealized_pnl)}>{signed(position.unrealized_pnl)} USDT</span>
-          </div>
-        )}
+        {position && <LevelOverlay position={position} mark={markNow} feeTaker={feeTaker} {...lv} />}
       </div>
     </div>
   );

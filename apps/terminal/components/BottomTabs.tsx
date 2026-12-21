@@ -50,6 +50,9 @@ function Protect({ p }: { p: Position }) {
   const [tp, setTp] = useState(p.take_profit ?? "");
   const [err, setErr] = useState<string | null>(null);
   const refresh = useStore((s) => s.refresh);
+  // a stop/take dragged on the chart (or moved by the Exit agent) shows up here too
+  useEffect(() => { setSl(p.stop_loss ?? ""); }, [p.stop_loss]);
+  useEffect(() => { setTp(p.take_profit ?? ""); }, [p.take_profit]);
   async function save() {
     try {
       await api.protect(p.id, { stop_loss: sl || undefined, take_profit: tp || undefined });

@@ -94,3 +94,22 @@ async def test_forged_token_rejected(stack):
                                "requested_qty": "0.01", "token": "9999999999.deadbeef"})
     pf = (await client.get("/api/v1/portfolio/summary")).json()
     assert pf["open_positions"] == 0
+
+
+async def test_move_stop_and_take(stack):
+    """Dragging SL/TP on the chart = PATCH /positions/{id}; each must stay on its side of the mark."""
+    bus, client, exe = stack
+    filled = await order(client, qty="0.02", stop_loss="98010")
+    assert filled["status"] == "filled"
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    pid = pos["id"]
+
+    ok = await client.patch(f"/api/v1/positions/{pid}", json={"stop_loss": "99000", "take_profit": "104000"})
+    assert ok.status_code == 200, ok.text
+    assert D(ok.json()["stop_loss"]) == D("99000") and D(ok.json()["take_profit"]) == D("104000")
+
+    # mark is 100000: a long stop above it or a long take below it is refused, the levels stay
+    assert (await client.patch(f"/api/v1/positions/{pid}", json={"stop_loss": "100500"})).status_code == 400
+    assert (await client.patch(f"/api/v1/positions/{pid}", json={"take_profit": "99500"})).status_code == 400
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    assert D(pos["stop_loss"]) == D("99000") and D(pos["take_profit"]) == D("104000")

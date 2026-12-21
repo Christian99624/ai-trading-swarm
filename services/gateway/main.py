@@ -277,6 +277,9 @@ async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
         if body.stop_loss is not None and mark is not None:
             if (long and body.stop_loss >= mark) or (not long and body.stop_loss <= mark):
                 raise HTTPException(400, "stop loss must be on the losing side of the current mark")
+        if body.take_profit is not None and mark is not None:
+            if (long and body.take_profit <= mark) or (not long and body.take_profit >= mark):
+                raise HTTPException(400, "take profit must be on the winning side of the current mark")
         before = {"stop_loss": str(row.stop_loss), "take_profit": str(row.take_profit)}
         if body.stop_loss is not None:
             row.stop_loss = body.stop_loss
