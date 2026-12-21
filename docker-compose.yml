@@ -87,6 +87,18 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SITE_KEYS_PUBLIC: ${SITE_KEYS_PUBLIC:-}
       SITE_SERVER_IP: ${SITE_SERVER_IP:-}
+      SITE_TRADING: ${SITE_TRADING:-false}
+
+  # Repeats the main account's trades on users' Bybit demo accounts (off until SITE_TRADING=true). docs/accounts.md
+  # The only service that gets the private key for users' API keys (mounted in the override); no .env here either.
+  site-trader:
+    <<: *backend
+    command: ["python", "-m", "services.site_trader.main"]
+    env_file: []
+    environment:
+      <<: *backend-env
+      SITE_TRADING: ${SITE_TRADING:-false}
+      SITE_KEYS_PRIVATE_FILE: /run/site-keys.private
 
   # Strategy Lab runs (nightly and on request). Background work: trading always gets the CPU first.
   lab:

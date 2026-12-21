@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -443,3 +444,38 @@ class SiteDemoAccount(Base):
     key_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     equity: Mapped[Decimal] = mapped_column(PRICE)  # USDT, when the key was checked
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Written by the site (services/accounts):
+    trading: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    trading_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # «Стоп всё», cleared once all is closed
+    risk_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("0.5"), server_default="0.5")
+    daily_loss_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal(3), server_default="3")
+    # Written by services/site_trader:
+    state: Mapped[dict] = mapped_column(JSONT, default=dict, server_default="{}")
+
+
+class SiteTrade(Base):
+    """A main-account position repeated on a user's demo account. The row is saved before the order is sent, and
+    the order's link id comes from the row's id, so a restart never opens the same trade twice."""
+
+    __tablename__ = "site_trades"
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site_users.id", ondelete="CASCADE"))
+    bybit_uid: Mapped[str] = mapped_column(String(32))
+    source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))  # positions.id
+    symbol: Mapped[str] = mapped_column(String(64))
+    side: Mapped[str] = mapped_column(String(8))  # buy | sell
+    status: Mapped[str] = mapped_column(String(16))  # pending | open | closing | closed | skipped | failed
+    note: Mapped[str] = mapped_column(Text, default="")
+    qty: Mapped[Decimal] = mapped_column(PRICE)
+    source_qty: Mapped[Decimal] = mapped_column(PRICE)  # main position's size that `qty` stands for
+    entry_price: Mapped[Decimal | None] = mapped_column(PRICE)
+    stop_loss: Mapped[Decimal | None] = mapped_column(PRICE)
+    take_profit: Mapped[Decimal | None] = mapped_column(PRICE)
+    close_try: Mapped[int] = mapped_column(Integer, default=0)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price: Mapped[Decimal | None] = mapped_column(PRICE)
+    realized_pnl: Mapped[Decimal | None] = mapped_column(PRICE)
+    __table_args__ = (UniqueConstraint("user_id", "bybit_uid", "source_id", name="uq_site_trades_source"),
+                      Index("ix_site_trades_user", "user_id", "opened_at"))

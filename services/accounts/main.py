@@ -15,19 +15,20 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from decimal import Decimal
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from swarm_core.accounts import demo_key, keybox, mail
 from swarm_core.accounts import security as sec
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import SiteCode, SiteDemoAccount, SiteSession, SiteUser
+from swarm_core.db.models import SiteCode, SiteDemoAccount, SiteSession, SiteTrade, SiteUser
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.log import setup_logging
 
@@ -395,19 +396,63 @@ class DemoIn(BaseModel):
     api_secret: str = Field(max_length=200)
 
 
-def _demo(cfg, row: SiteDemoAccount | None) -> dict:
+TRADER_SILENT = timedelta(minutes=2)
+
+
+class TradingIn(BaseModel):
+    on: bool
+    risk_pct: Literal["0.25", "0.5", "1"]  # of equity, lost if one trade hits its stop
+    daily_loss_pct: Literal["2", "3", "5"]
+
+
+async def _demo(cfg, db: AsyncSession, row: SiteDemoAccount | None) -> dict:
+    out: dict = {"available": bool(cfg.site_keys_public), "server_ip": cfg.site_server_ip or None, "account": None}
+    if row is None:
+        return out
+    out["account"] = {
+        "name": row.name, "key_hint": row.key_hint, "equity": f"{row.equity:.2f}", "ip_bound": row.ip_bound,
+        "key_expires_at": row.key_expires_at and row.key_expires_at.isoformat(),
+        "checked_at": row.checked_at.isoformat(), "trading": await _trading(cfg, db, row)}
+    return out
+
+
+async def _active_trades(db: AsyncSession, row: SiteDemoAccount) -> int:
+    return await db.scalar(select(func.count(SiteTrade.id)).where(
+        SiteTrade.user_id == row.user_id, SiteTrade.bybit_uid == row.bybit_uid,
+        SiteTrade.status.in_(("pending", "open", "closing"))))
+
+
+async def _trading(cfg, db: AsyncSession, row: SiteDemoAccount) -> dict:
+    """What services/site_trader last saw on the account, and the swarm's latest trades there."""
+    st = row.state or {}
+    mine = select(SiteTrade).where(SiteTrade.user_id == row.user_id, SiteTrade.bybit_uid == row.bybit_uid)
+    active = await _active_trades(db, row)
+    rows = await db.scalars(mine.where(SiteTrade.status.in_(("closed", "skipped", "failed")))
+                            .order_by(SiteTrade.opened_at.desc()).limit(10))
+    # the trader must have been here lately if there is something to do; a request it hasn't seen yet counts from now
+    seen = [datetime.fromisoformat(st["updated"])] if st.get("updated") else []
+    if asked := row.stop_at or (row.trading_since if row.trading else None):
+        seen.append(asked)
+    busy = row.trading or row.stop_at is not None or bool(active)
+    day_start = Decimal(st["day_start"]) if st.get("day") == now().date().isoformat() else None
     return {
-        "available": bool(cfg.site_keys_public), "server_ip": cfg.site_server_ip or None,
-        "account": row and {
-            "name": row.name, "key_hint": row.key_hint, "equity": f"{row.equity:.2f}", "ip_bound": row.ip_bound,
-            "key_expires_at": row.key_expires_at and row.key_expires_at.isoformat(),
-            "checked_at": row.checked_at.isoformat()}}
+        "available": cfg.site_trading, "on": row.trading, "stopping": row.stop_at is not None,
+        "risk_pct": f"{row.risk_pct.normalize():f}", "daily_loss_pct": f"{row.daily_loss_pct.normalize():f}",
+        "stale": busy and (not seen or max(seen) < now() - TRADER_SILENT),
+        "active": active, "error": st.get("error") if busy else None, "paused": bool(st.get("paused")),
+        "limit_hit": bool(st.get("limit_hit")) and day_start is not None,
+        "equity": st.get("equity") if busy else None,
+        "day_pnl": str(Decimal(st["equity"]) - day_start) if busy and day_start is not None else None,
+        "positions": st.get("positions", []) if active else [],
+        "trades": [{"id": str(t.id), "symbol": t.symbol, "side": t.side, "status": t.status, "note": t.note,
+                    "at": (t.closed_at or t.opened_at).isoformat(),
+                    "pnl": None if t.realized_pnl is None else f"{t.realized_pnl:.2f}"} for t in rows]}
 
 
 @app.get("/auth/demo")
 async def demo_status(user: User, request: Request, response: Response, db: DB) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return _demo(request.app.state.cfg, await db.get(SiteDemoAccount, user.id))
+    return await _demo(request.app.state.cfg, db, await db.get(SiteDemoAccount, user.id))
 
 
 @app.post("/auth/demo")
@@ -430,7 +475,12 @@ async def demo_connect(body: DemoIn, user: User, request: Request, db: DB) -> di
     except demo_key.BybitUnavailable as e:
         log.warning("key_check_failed", reason=str(e))
         raise HTTPException(502, "Bybit сейчас не отвечает. Попробуйте позже.") from None
-    row = await db.get(SiteDemoAccount, uid) or SiteDemoAccount(user_id=uid)
+    row = await db.get(SiteDemoAccount, uid, with_for_update=True) or SiteDemoAccount(user_id=uid)
+    if row.bybit_uid != info.uid:  # another account: trading there needs the user's own yes
+        if row.bybit_uid and await _active_trades(db, row):
+            raise HTTPException(409, "Это другой демо-счёт, а на прежнем открыты сделки роя. "
+                                     "Сначала нажмите «Стоп всё».")
+        row.trading, row.trading_since, row.stop_at, row.state = False, None, None, {}
     row.name = body.name.strip() or "Мой демо-счёт"
     row.key_hint = f"{key[:4]}…{key[-2:]}"
     row.sealed = keybox.seal(s.cfg.site_keys_public, str(uid), {"key": key, "secret": secret})
@@ -443,14 +493,46 @@ async def demo_connect(body: DemoIn, user: User, request: Request, db: DB) -> di
         await db.rollback()
         raise HTTPException(409, "Этот демо-счёт уже подключён к другому аккаунту") from None
     log.info("demo_connected", user=str(uid))
-    return _demo(s.cfg, row)
+    await db.refresh(row)
+    return await _demo(s.cfg, db, row)
+
+
+@app.post("/auth/demo/trading")
+async def demo_trading(body: TradingIn, user: User, request: Request, db: DB) -> dict:
+    """Switches the swarm on the user's account on or off (open trades are still followed) and sets the risk."""
+    cfg = request.app.state.cfg
+    row = await db.get(SiteDemoAccount, user.id, with_for_update=True)
+    if row is None:
+        raise HTTPException(409, "Сначала подключите демо-счёт")
+    if body.on and not row.trading:
+        if not cfg.site_trading:
+            raise HTTPException(503, "Торговля роя пока закрыта")
+        if row.stop_at:
+            raise HTTPException(409, "Рой ещё закрывает сделки. Попробуйте через минуту.")
+        row.trading_since = now()
+    row.trading, row.risk_pct, row.daily_loss_pct = body.on, Decimal(body.risk_pct), Decimal(body.daily_loss_pct)
+    await db.commit()
+    log.info("demo_trading", user=str(user.id), on=body.on, risk=body.risk_pct, daily=body.daily_loss_pct)
+    return await _demo(cfg, db, row)
+
+
+@app.post("/auth/demo/stop")
+async def demo_stop(user: User, request: Request, db: DB) -> dict:
+    """«Стоп всё»: no new trades, and site_trader closes every trade the swarm opened on this account."""
+    row = await db.get(SiteDemoAccount, user.id, with_for_update=True)
+    if row is None:
+        raise HTTPException(409, "Сначала подключите демо-счёт")
+    row.trading, row.stop_at = False, now()
+    await db.commit()
+    log.info("demo_stop", user=str(user.id))
+    return await _demo(request.app.state.cfg, db, row)
 
 
 @app.post("/auth/demo/delete")
 async def demo_disconnect(user: User, request: Request, db: DB) -> dict:
     await db.execute(delete(SiteDemoAccount).where(SiteDemoAccount.user_id == user.id))
     await db.commit()
-    return _demo(request.app.state.cfg, None)
+    return await _demo(request.app.state.cfg, db, None)
 
 
 class PasswordIn(BaseModel):

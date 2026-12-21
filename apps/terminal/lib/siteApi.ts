@@ -30,6 +30,17 @@ export type Me = { role: "owner"; name: string } | UserMe;
 export interface UserMe { role: "user"; name: string; email: string; created_at: string }
 export interface DemoAccount {
   name: string; key_hint: string; equity: string; ip_bound: boolean; key_expires_at: string | null; checked_at: string;
+  trading: Trading;
+}
+export type RiskPct = "0.25" | "0.5" | "1";
+export type DailyLossPct = "2" | "3" | "5";
+export interface TradingSettings { on: boolean; risk_pct: RiskPct; daily_loss_pct: DailyLossPct }
+/** The swarm on the user's account. `stale`: the trading service hasn't looked at it for over two minutes. */
+export interface Trading extends TradingSettings {
+  available: boolean; stopping: boolean; stale: boolean; active: number; error: string | null; paused: boolean; limit_hit: boolean;
+  equity: string | null; day_pnl: string | null;
+  positions: { symbol: string; side: "buy" | "sell"; qty: string; entry: string; mark: string; upnl: string; stop_loss: string | null; take_profit: string | null }[];
+  trades: { id: string; symbol: string; side: "buy" | "sell"; status: "closed" | "skipped" | "failed"; note: string; at: string; pnl: string | null }[];
 }
 export interface Demo { available: boolean; server_ip: string | null; account: DemoAccount | null }
 
@@ -46,6 +57,8 @@ export const site = {
   demo: () => call<Demo>("demo"),
   connectDemo: (name: string, api_key: string, api_secret: string) => call<Demo>("demo", { name, api_key, api_secret }),
   disconnectDemo: () => call<Demo>("demo/delete", {}),
+  setTrading: (b: TradingSettings) => call<Demo>("demo/trading", b),
+  stopAll: () => call<Demo>("demo/stop", {}),
   password: (current: string, password: string) => call<unknown>("password", { current, password }),
   remove: (current: string) => call<unknown>("delete", { current }),
 };

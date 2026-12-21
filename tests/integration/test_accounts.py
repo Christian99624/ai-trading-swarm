@@ -14,13 +14,13 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from swarm_core.accounts import demo_key, keybox
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import Base, SiteCode, SiteDemoAccount, SiteSession, SiteUser
+from swarm_core.db.models import Base, SiteCode, SiteDemoAccount, SiteSession, SiteTrade, SiteUser
 
 from tests.integration.conftest import TEST_DB
 
 PW = "long enough password"
 PRIVATE, PUBLIC = keybox.new_pair()
-TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession, SiteDemoAccount)]
+TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession, SiteDemoAccount, SiteTrade)]
 
 
 @pytest.fixture
@@ -39,7 +39,8 @@ async def site(tmp_path, monkeypatch):
 
     cfg = get_settings().model_copy(update={
         "database_url": TEST_DB, "login_config": str(f), "signup_open": True, "smtp_host": "smtp.test",
-        "smtp_from": "bot@test.org", "site_keys_public": PUBLIC, "site_server_ip": "5.6.7.8"})
+        "smtp_from": "bot@test.org", "site_keys_public": PUBLIC, "site_server_ip": "5.6.7.8",
+        "site_trading": True})
     monkeypatch.setattr(m, "get_settings", lambda: cfg)
     box: list[tuple[str, str, str]] = []
     monkeypatch.setattr(m.mail, "send", lambda _cfg, to, subject, body: box.append((to, subject, body)))
@@ -305,3 +306,47 @@ async def test_key_form_limits(site, bybit):
         assert (await b.post("/auth/demo", json=KEY)).status_code == 429
         site.app.state.cfg = site.settings.model_copy(update={"site_keys_public": None})
         assert (await b.post("/auth/demo", json=KEY)).status_code == 503
+
+
+ON = {"on": True, "risk_pct": "0.5", "daily_loss_pct": "3"}
+
+
+async def test_trading_switch_and_stop_all(site, bybit):
+    async with site.browser() as b:
+        await site.register(b)
+        assert (await b.post("/auth/demo/trading", json=ON)).status_code == 409  # no account yet
+        await b.post("/auth/demo", json=KEY)
+        t = (await b.get("/auth/demo")).json()["account"]["trading"]
+        assert (t["on"], t["risk_pct"], t["daily_loss_pct"], t["stale"]) == (False, "0.5", "3", False)
+        assert (await b.post("/auth/demo/trading", json=ON | {"risk_pct": "50"})).status_code == 422
+        t = (await b.post("/auth/demo/trading", json=ON | {"risk_pct": "1"})).json()["account"]["trading"]
+        assert (t["on"], t["risk_pct"], t["stopping"], t["equity"]) == (True, "1", False, None)
+
+        t = (await b.post("/auth/demo/stop")).json()["account"]["trading"]
+        assert (t["on"], t["stopping"]) == (False, True)
+        assert (await b.post("/auth/demo/trading", json=ON)).status_code == 409  # still closing
+        async with site.engine.begin() as c:
+            await c.execute(update(SiteDemoAccount).values(stop_at=text("now() - interval '5 minutes'")))
+        assert (await b.get("/auth/demo")).json()["account"]["trading"]["stale"]  # nobody carried it out
+
+        site.app.state.cfg = site.settings.model_copy(update={"site_trading": False})
+        async with site.engine.begin() as c:
+            await c.execute(update(SiteDemoAccount).values(stop_at=None))
+        assert (await b.post("/auth/demo/trading", json=ON)).status_code == 503
+        assert (await b.post("/auth/demo/stop")).status_code == 200  # stopping always works
+
+
+async def test_new_bybit_account_starts_with_trading_off(site, bybit):
+    async with site.browser() as b:
+        await site.register(b)
+        await b.post("/auth/demo", json=KEY)
+        await b.post("/auth/demo/trading", json=ON)
+        assert (await b.post("/auth/demo", json=KEY)).json()["account"]["trading"]["on"]  # new key, same account
+        bybit["answer"] = demo_key.DemoKeyInfo("78", demo_key.Decimal("50000"), True, None)
+        assert not (await b.post("/auth/demo", json=KEY)).json()["account"]["trading"]["on"]
+
+
+async def test_trading_needs_a_user_session(site):
+    async with site.browser() as anon:
+        assert (await anon.post("/auth/demo/trading", json=ON)).status_code == 401
+        assert (await anon.post("/auth/demo/stop")).status_code == 401

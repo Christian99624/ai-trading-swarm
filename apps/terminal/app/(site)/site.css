@@ -17,6 +17,7 @@ html:has(.site.theme-dark), body:has(.site.theme-dark) { background: #0b0f17; }
 .site-btn.small { min-height: 42px; padding: 0 18px; font-size: 14px; border-radius: 10px; }
 .site-btn.ghost { background: transparent; color: var(--color-text); border: 1px solid var(--color-edge); }
 .site-btn.danger { background: transparent; color: var(--color-down); border: 1px solid var(--color-edge); }
+.site-btn.stop { background: var(--color-down); }
 .site-link { color: var(--color-accent); font-weight: 700; cursor: pointer; }
 .site-link:hover { text-decoration: underline; }
 
@@ -104,6 +105,12 @@ html:has(.site.theme-dark), body:has(.site.theme-dark) { background: #0b0f17; }
 .howto p { font-size: 14.5px; }
 .kv { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 13px 0; border-top: 1px solid var(--color-line); font-size: 15px; }
 .kv > span:first-child { color: var(--color-muted); }
+.kv small { display: block; font-size: 13px; color: var(--color-dim); }
+.kv.trade > span:first-child { color: var(--color-ink2); }
+.kv.trade > :last-child { white-space: nowrap; }
+.trades-h { font-size: 15px; font-weight: 700; margin: 26px 0 10px; }
+.notice { font-size: 14px; font-weight: 600; padding: 11px 14px; border-radius: 11px; margin-bottom: 14px; background: var(--color-tint); color: var(--color-ink2); }
+.notice.bad { background: color-mix(in srgb, var(--color-down) 11%, var(--color-panel)); color: var(--color-down); }
 .kv > :last-child { overflow-wrap: anywhere; text-align: right; }
 
 .legal { max-width: 720px; padding: 40px 0 80px; }

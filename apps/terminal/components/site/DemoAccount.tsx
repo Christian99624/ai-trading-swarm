@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { type Demo, type DemoAccount as Account, site } from "@/lib/siteApi";
 import { Field, Message, PasswordField, useAction } from "./Form";
+import { money, TradingCard } from "./TradingCard";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("ru-RU");
 
@@ -10,19 +11,36 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("ru-RU");
 export function DemoAccount() {
   const [demo, setDemo] = useState<Demo | null>(null);
   const [replacing, setReplacing] = useState(false);
+  const [offline, setOffline] = useState(false);
   const { error, run } = useAction();
   useEffect(() => { void run(async () => setDemo(await site.demo())); }, []);
+  const t = demo?.account?.trading;
+  const live = !!t && (t.on || t.stopping || t.active > 0);
+  useEffect(() => {
+    if (!live) return;
+    // an answer that was under way when the user pressed a button must not undo what the button showed
+    let current = true;
+    const timer = setInterval(() => { void site.demo().then((d) => { if (current) { setDemo(d); setOffline(false); } }, () => setOffline(true)); }, 5000);
+    return () => { current = false; clearInterval(timer); };
+  }, [live, demo]);
   if (!demo) return <section className="site-card"><h3>Демо-счёт Bybit</h3><Message error={error} /></section>;
   if (!demo.available && !demo.account) {
     return <section className="site-card"><h3>Демо-счёт Bybit</h3><p>Подключение счетов пока закрыто. Ничего делать не нужно.</p></section>;
   }
+  const trading = demo.account && <TradingCard t={demo.account.trading} offline={offline && live} onChange={setDemo} />;
   if (demo.account && !replacing) {
-    return <Connected acc={demo.account} canReplace={demo.available} onReplace={() => setReplacing(true)} onGone={setDemo} />;
+    return (
+      <>
+        <Connected acc={demo.account} canReplace={demo.available} onReplace={() => setReplacing(true)} onGone={setDemo} />
+        {trading}
+      </>
+    );
   }
   return (
     <>
       <Connect acc={demo.account} onDone={(d) => { setDemo(d); setReplacing(false); }} onCancel={demo.account ? () => setReplacing(false) : undefined} />
       <HowTo ip={demo.server_ip} />
+      {live && trading}
     </>
   );
 }
@@ -80,17 +98,16 @@ function Connected({ acc, canReplace, onReplace, onGone }: { acc: Account; canRe
       <div className="flex items-center justify-between gap-4">
         <h3 className="min-w-0 truncate">{acc.name}</h3><span className="pill pill-ok">Подключён</span>
       </div>
-      <div className="demo-sum">{Number(acc.equity).toLocaleString("ru-RU", { minimumFractionDigits: 2 })} <small>USDT</small></div>
-      <div className="site-cap !mt-0 mb-4">Баланс на момент проверки ключа, {day(acc.checked_at)}</div>
+      <div className="demo-sum">{money(acc.trading.equity ?? acc.equity)} <small>USDT</small></div>
+      <div className="site-cap !mt-0 mb-4">{acc.trading.equity ? "Баланс с открытыми сделками" : `Баланс на момент проверки ключа, ${day(acc.checked_at)}`}</div>
       <div className="kv"><span>Ключ</span><b className="font-mono">{acc.key_hint}</b></div>
       <div className="kv"><span>Сервер</span><span>Bybit Demo Trading</span></div>
       <div className="kv"><span>Права</span><span>Контракты: ордера и позиции</span></div>
       <div className="kv"><span>Срок ключа</span><span>{acc.ip_bound ? "Не истекает, привязан к IP" : acc.key_expires_at ? `До ${day(acc.key_expires_at)}` : "Без привязки к IP"}</span></div>
-      <div className="kv"><span>Торговля роя</span><span className="pill pill-off">Скоро</span></div>
       <Message error={error} />
       {asking ? (
         <div className="pt-4 border-t border-line">
-          <p className="text-[14px] mb-3">Ключ удалится с платформы. Сам ключ на Bybit останется, его можно удалить там.</p>
+          <p className="text-[14px] mb-3">{acc.trading.active > 0 && <b className="block mb-2 text-down">Сделки роя ещё открыты. После отключения рой их не закроет, на Bybit останутся только стопы. Сначала нажмите «Стоп всё».</b>}Ключ удалится с платформы. Сам ключ на Bybit останется, его можно удалить там.</p>
           <div className="flex gap-3">
             <button className="site-btn small danger" disabled={busy} onClick={() => run(async () => onGone(await site.disconnectDemo()))}>Отключить счёт</button>
             <button className="site-btn small ghost" onClick={() => setAsking(false)}>Отмена</button>

@@ -135,6 +135,8 @@ class Settings(BaseSettings):
 
     # users' own Bybit demo keys: sealed with this public key (accounts/keybox.py). Empty = connecting is off.
     site_keys_public: str | None = None
+    site_trading: bool = False  # services/site_trader repeats the main account's trades on users' demo accounts
+    site_keys_private_file: str | None = None  # site_trader only; never give it to `accounts`
     site_server_ip: str | None = None  # shown to users so they can bind their key to this server
 
     # gateway
