@@ -140,7 +140,9 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
     if (!pending) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
+      // a focused field or button handles its own keys (Enter on «Отмена» must cancel, not confirm)
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (t?.tagName === "BUTTON" && e.key === "Enter") return;
       if (e.key === "Escape") cancel();
       else if (e.key === "Enter") confirm();
     };
