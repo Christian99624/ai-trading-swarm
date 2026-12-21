@@ -105,6 +105,8 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
 .nav-item[data-active="true"] { background: var(--color-tint); color: var(--color-accent); font-weight: 700; }
 .nav-item .ic { width: 16px; text-align: center; color: var(--color-dim); }
 .nav-item[data-active="true"] .ic { color: var(--color-accent); }
+.nav-mini .nav-item { justify-content: center; gap: 0; padding: 9px 0; }
+.nav-mini .nav-item .ic { font-size: 16px; }
 .nav-group { font-size: 11px; color: var(--color-dim); font-weight: 600; margin: 20px 10px 6px; }
 
 @keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }

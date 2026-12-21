@@ -14,6 +14,7 @@ import { SideNav, TEST_TFS, TfSwitch, TopNav, useViews } from "@/components/TopN
 import { DecisionTrace } from "@/components/Agents";
 import { TerminalView } from "@/components/TerminalView";
 import { api } from "@/lib/api";
+import { useLayout } from "@/lib/layout";
 import { useStore } from "@/lib/store";
 import { hub } from "@/lib/ws";
 
@@ -27,6 +28,7 @@ export default function Terminal() {
 
   useEffect(() => {
     initTheme();
+    useLayout.getState().load();
     api.portfolio().then(setPortfolio).catch(() => {});
     void refresh();
     void refreshStatus();

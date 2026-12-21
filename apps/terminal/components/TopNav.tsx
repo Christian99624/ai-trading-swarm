@@ -5,6 +5,7 @@ import { SwarmMark } from "./Brand";
 import { useStore } from "@/lib/store";
 import { api } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
+import { useLayout } from "@/lib/layout";
 
 /** Per-timeframe test summary for the menu: verdict counts, strategies trading on it, when it was computed. */
 export interface TfStat { tf: string; pass: number; watch: number; total: number; live: number; at: string | null }
@@ -84,49 +85,77 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
 export function SideNav({ view, setView, tests, open }: ReturnType<typeof useViews>) {
   const venues = useStore((s) => s.venues);
   const ws = useStore((s) => s.wsConnected);
-  const Item = ({ v, icon, children }: { v: View; icon: string; children: React.ReactNode }) => (
-    <button onClick={() => setView(v)} data-active={view === v} className="nav-item">
-      <span className="ic" aria-hidden>{icon}</span>{children}
+  const mini = useLayout((s) => s.navMini);
+  const toggle = () => { const l = useLayout.getState(); l.set({ navMini: !mini }); l.save(); };
+  const Item = ({ v, icon, children }: { v: View; icon: string; children: string }) => (
+    <button onClick={() => setView(v)} data-active={view === v} className="nav-item" title={mini ? children : undefined} aria-label={children}>
+      <span className="ic" aria-hidden>{icon}</span>{!mini && children}
     </button>
   );
   const up = venues.filter((v) => v.connected).length;
+  const allUp = up === venues.length && ws;
+  const conn = `${venues.length ? `Биржи ${up}/${venues.length}` : "Биржи —"} · WS ${ws ? "ok" : "нет"}`;
   return (
-    <aside className="w-[232px] shrink-0 bg-nav border-r border-line flex flex-col px-3.5 py-4 overflow-y-auto max-md:hidden">
-      <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] bg-panel border border-line">
+    <aside className={`${mini ? "nav-mini w-[64px] px-2.5" : "w-[232px] px-3.5"} shrink-0 bg-nav border-r border-line flex flex-col py-4 overflow-y-auto max-md:hidden`}>
+      <div className={`flex items-center gap-2.5 py-2 rounded-[10px] bg-panel border border-line ${mini ? "justify-center" : "px-2.5"}`}>
         <span className="w-[26px] h-[26px] rounded-[8px] grid place-items-center text-white bg-[linear-gradient(135deg,var(--color-accent),#6b93ff)]">
           <SwarmMark size={15} />
         </span>
-        <div className="leading-tight">
+        {!mini && <div className="leading-tight">
           <div className="font-extrabold text-[13.5px]">Swarm Trading</div>
           <div className="text-[10.5px] text-dim font-semibold">terminal beta</div>
-        </div>
+        </div>}
+        {!mini && <NavToggle mini={mini} onClick={toggle} className="ml-auto" />}
       </div>
-      <div className="nav-group">Рабочее пространство</div>
+      {mini ? <NavToggle mini={mini} onClick={toggle} className="self-center my-2" />
+        : <div className="nav-group">Рабочее пространство</div>}
       <Item v="home" icon="▦">Главная</Item>
       <Item v="terminal" icon="◫">Терминал</Item>
       <Item v="analysis" icon="∿">Анализ</Item>
       <Item v="lab" icon="⚗">Лаборатория</Item>
       <Item v="builder" icon="✦">Конструктор</Item>
       <Item v="news" icon="✉">Новости</Item>
-      <TestsMenu view={view} tests={tests} open={open} />
+      <TestsMenu view={view} tests={tests} open={open} mini={mini} />
       <div className="mt-auto pt-4 space-y-2">
+        {mini ? <>
+          <ThemeToggle className="block w-full py-1.5" />
+          <div className="py-3 grid place-items-center rounded-xl bg-panel border border-line" title={conn}>
+            <span className={`w-[9px] h-[9px] rounded-full ${allUp ? "bg-up" : "bg-warn"}`} role="img" aria-label={conn} />
+          </div>
+        </> : <>
         <ThemeToggle wide />
         <div className="p-3 rounded-xl bg-panel border border-line">
           <div className="text-[11px] text-dim font-semibold">Соединение</div>
           <div className="font-bold mt-1 flex items-center gap-1.5">
-            <span className={`w-[7px] h-[7px] rounded-full ${up === venues.length && ws ? "bg-up" : "bg-warn"}`} />
-            {venues.length ? `Биржи ${up}/${venues.length}` : "Биржи —"} · WS {ws ? "ok" : "нет"}
+            <span className={`w-[7px] h-[7px] rounded-full ${allUp ? "bg-up" : "bg-warn"}`} />
+            {conn}
           </div>
         </div>
+        </>}
       </div>
     </aside>
   );
 }
 
+function NavToggle({ mini, onClick, className }: { mini: boolean; onClick: () => void; className: string }) {
+  const label = mini ? "Развернуть меню" : "Свернуть меню";
+  return (
+    <button onClick={onClick} title={label} aria-label={label} aria-expanded={!mini}
+      className={`w-6 h-6 rounded-[7px] text-[15px] leading-none text-dim hover:text-text hover:bg-soft ${className}`}>{mini ? "»" : "«"}</button>
+  );
+}
+
 /** Tests in the sidebar: one item, with the timeframe switch under it (a dot marks a timeframe with a PASS or a live strategy). */
-function TestsMenu({ view, tests, open }: Pick<ReturnType<typeof useViews>, "view" | "tests" | "open">) {
+function TestsMenu({ view, tests, open, mini }: Pick<ReturnType<typeof useViews>, "view" | "tests" | "open"> & { mini: boolean }) {
   const stats = useTfStats();
   const cur = view.startsWith("test:") ? view.slice(5) : null;
+  if (mini) {
+    return (
+      <button onClick={() => open(cur ?? last(tests))} data-active={!!cur} className="nav-item" title="Тесты по ТФ" aria-label="Тесты по ТФ">
+        <span className="ic" aria-hidden>◷</span>
+      </button>
+    );
+  }
   return (
     <>
       <div className="nav-group">Тесты</div>

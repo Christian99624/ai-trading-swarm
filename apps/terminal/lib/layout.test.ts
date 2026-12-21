@@ -20,7 +20,7 @@ describe("moveBorder", () => {
 
 describe("parseLayout", () => {
   it("restores what was saved", () => {
-    const l = { ...EMPTY, side: 400, rows: { 4: [0.7, 0.3] }, cols: { 4: [[0.6, 0.4], even(2)] }, phonePanes: { 2: [null, 300] } };
+    const l = { ...EMPTY, side: 400, rows: { 4: [0.7, 0.3] }, cols: { 4: [[0.6, 0.4], even(2)] }, phonePanes: { 2: [null, 300] }, navMini: true };
     expect(parseLayout(JSON.stringify(l))).toEqual(l);
   });
   it("drops broken values", () => {

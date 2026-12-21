@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { AgentsPanel, ProposalsPanel } from "@/components/Agents";
 import { BottomTabs } from "@/components/BottomTabs";
 import { ChartGrid } from "@/components/ChartGrid";
@@ -12,10 +12,9 @@ import { Splitter } from "./Splitter";
 /** «Терминал»: charts, positions under them and the side rail, with draggable borders between the windows. */
 export function TerminalView() {
   const mobile = useIsMobile();
-  const { side, bottom, phoneBottom, load, set, save } = useLayout();
+  const { side, bottom, phoneBottom, set, save } = useLayout();
   const rail = useRef<HTMLElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
-  useEffect(load, []);
 
   // The room the windows share is measured at the press, so a size saved on a bigger screen drags from what is seen.
   const room = (axis: "w" | "h") => {

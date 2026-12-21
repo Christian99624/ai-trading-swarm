@@ -16,6 +16,8 @@ export interface Layout {
   cols: Record<string, number[][]>;
   phoneBottom: number | null;
   phonePanes: Record<string, (number | null)[]>;
+  /** The left menu shows icons only. */
+  navMini: boolean;
 }
 
 /** [rows, columns] of each desktop chart grid. */
@@ -31,7 +33,7 @@ export const PANE_MIN = { w: 150, h: 90 };
 export const PHONE_MIN = { pane: 200, bottom: 120 };
 
 const KEY = "swarm.layout.v1";
-export const EMPTY: Layout = { side: null, bottom: null, rows: {}, cols: {}, phoneBottom: null, phonePanes: {} };
+export const EMPTY: Layout = { side: null, bottom: null, rows: {}, cols: {}, phoneBottom: null, phonePanes: {}, navMini: false };
 
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(Math.max(min, max), v));
 export const even = (n: number): number[] => Array(n).fill(1 / n);
@@ -53,7 +55,7 @@ export function parseLayout(raw: string | null): Layout {
   let v: Partial<Layout> | null = null;
   try { v = JSON.parse(raw ?? "null"); } catch { /* ignore */ }
   if (!v || typeof v !== "object") return EMPTY;
-  const out: Layout = { ...EMPTY, side: px(v.side), bottom: px(v.bottom), phoneBottom: px(v.phoneBottom),
+  const out: Layout = { ...EMPTY, side: px(v.side), bottom: px(v.bottom), phoneBottom: px(v.phoneBottom), navMini: v.navMini === true,
     rows: {}, cols: {}, phonePanes: {} };
   for (const [n, [r, c]] of Object.entries(GRIDS)) {
     const rows = v.rows?.[n], cols = v.cols?.[n], phone = v.phonePanes?.[n];
@@ -77,8 +79,8 @@ export const useLayout = create<LayoutState>((set, get) => ({
   load: () => { try { set(parseLayout(localStorage.getItem(KEY))); } catch { /* private mode */ } },
   set: (p) => set(p),
   save: () => {
-    const { side, bottom, rows, cols, phoneBottom, phonePanes } = get();
-    try { localStorage.setItem(KEY, JSON.stringify({ side, bottom, rows, cols, phoneBottom, phonePanes })); } catch { /* private mode */ }
+    const { side, bottom, rows, cols, phoneBottom, phonePanes, navMini } = get();
+    try { localStorage.setItem(KEY, JSON.stringify({ side, bottom, rows, cols, phoneBottom, phonePanes, navMini })); } catch { /* private mode */ }
   },
   reset: (phone) => {
     set(phone ? { phoneBottom: null, phonePanes: {} } : { side: null, bottom: null, rows: {}, cols: {} });
@@ -86,7 +88,7 @@ export const useLayout = create<LayoutState>((set, get) => ({
   },
 }));
 
-/** Whether anything differs from the default sizes on this kind of screen. */
+/** Whether any window size differs from the default sizes on this kind of screen. */
 export const isCustom = (l: Layout, phone: boolean) => phone
   ? l.phoneBottom !== null || Object.values(l.phonePanes).some((p) => p.some((h) => h !== null))
   : l.side !== null || l.bottom !== null || Object.keys(l.rows).length > 0 || Object.keys(l.cols).length > 0;
