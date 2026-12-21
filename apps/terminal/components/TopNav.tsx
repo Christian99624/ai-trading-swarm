@@ -34,7 +34,7 @@ export function useTfStats(): Record<string, TfStat> {
 }
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "home" | "terminal" | "analysis" | "lab" | "builder" | "news" | `test:${string}`;
+export type View = "home" | "terminal" | "analysis" | "lab" | "builder" | "news" | "settings" | `test:${string}`;
 
 const KEY = "swarm.view.v2";
 const OLD_KEY = "swarm.view.v1";
@@ -78,7 +78,7 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
         <button onClick={() => open(last(tests))} data-active={view.startsWith("test:")} className="topnav-tab shrink-0">Тесты</button>
       </div>
       <div className="ml-auto shrink-0 flex items-stretch border-l border-line">
-        <AccountMenu compact className="pl-3" />
+        <AccountMenu onSettings={() => setView("settings")} compact className="pl-3" />
         <ThemeToggle className="px-3" />
       </div>
     </nav>
@@ -122,13 +122,13 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
       <TestsMenu view={view} tests={tests} open={open} mini={mini} />
       <div className="mt-auto pt-4 space-y-2">
         {mini ? <>
-          <AccountMenu compact className="w-full" />
+          <AccountMenu onSettings={() => setView("settings")} compact className="w-full" />
           <ThemeToggle className="block w-full py-1.5" />
           <div className="py-3 grid place-items-center rounded-xl bg-panel border border-line" title={conn}>
             <span className={`w-[9px] h-[9px] rounded-full ${allUp ? "bg-up" : "bg-warn"}`} role="img" aria-label={conn} />
           </div>
         </> : <>
-        <AccountMenu />
+        <AccountMenu onSettings={() => setView("settings")} />
         <ThemeToggle wide />
         <div className="p-3 rounded-xl bg-panel border border-line">
           <div className="text-[11px] text-dim font-semibold">Соединение</div>

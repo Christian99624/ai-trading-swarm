@@ -75,7 +75,7 @@ export function NotifyBell() {
               <button className="tab" data-active={tab === "settings"} onClick={() => setTab("settings")}>Настройки</button>
               <button className="ml-auto btn text-accent text-[12px]" onClick={() => { setSummaryOpen(true); setOpen(false); }}>☀ Сводка</button>
             </div>
-            {tab === "feed" ? <Feed items={items} /> : <Settings />}
+            {tab === "feed" ? <Feed items={items} /> : <div className="max-h-[70vh] overflow-auto"><NotifySettings /></div>}
           </div>
         </>
       )}
@@ -104,7 +104,8 @@ function Feed({ items }: { items: NotifyItem[] }) {
   );
 }
 
-function Settings() {
+/** Phone push and what to send: in the bell and in «Настройки профиля». */
+export function NotifySettings() {
   const [cfg, setCfg] = useState<NotifyConfig | null>(null);
   const [subscribed, setSubscribed] = useState<boolean | null>(null);
   const [msg, setMsg] = useState("");
@@ -141,7 +142,7 @@ function Settings() {
   }
 
   return (
-    <div className="p-3 space-y-3 max-h-[70vh] overflow-auto text-[13px]">
+    <div className="p-3 space-y-3 text-[13px]">
       <div className="rounded-xl bg-panel2 p-3 space-y-2">
         <div className="font-bold">Это устройство</div>
         {!pushSupported() && !iosNeedsInstall && <div className="text-dim">Этот браузер не поддерживает push-уведомления.</div>}

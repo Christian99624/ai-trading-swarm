@@ -10,6 +10,7 @@ import { LabPanel } from "@/components/Lab";
 import { BuilderPage } from "@/components/BuilderPage";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
+import { SettingsPage } from "@/components/SettingsPage";
 import { SideNav, TEST_TFS, TfSwitch, TopNav, useViews } from "@/components/TopNav";
 import { DecisionTrace } from "@/components/Agents";
 import { TerminalView } from "@/components/TerminalView";
@@ -58,6 +59,7 @@ export default function Terminal() {
       <TopNav {...nav} />
       {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
       {nav.view === "news" && <div className="flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
+      {nav.view === "settings" && <div className="flex-1 min-h-0 overflow-auto"><SettingsPage /></div>}
       {nav.view === "terminal" && (
         <TerminalView />
       )}

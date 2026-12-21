@@ -75,3 +75,7 @@ export function tradesWord(n: number): string {
   if (d === 1 && h !== 11) return `${n} сделка`;
   return d >= 2 && d <= 4 && (h < 12 || h > 14) ? `${n} сделки` : `${n} сделок`;
 }
+
+let cached: Promise<Me | null> | null = null;
+/** Who is signed in. Null when the accounts service is not in front of the dashboard (local run, SSH tunnel). */
+export const fetchMe = () => (cached ??= site.me().catch(() => { cached = null; return null; }));
