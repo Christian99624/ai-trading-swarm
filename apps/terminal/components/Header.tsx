@@ -9,6 +9,7 @@ import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { RiskOverview } from "@/lib/types";
 import { BybitDemoBadge } from "./BybitDemo";
+import { HyroBadge } from "./Hyro";
 
 
 function usePf() {
@@ -143,7 +144,7 @@ export function Header() {
         <div className="h-8 w-px bg-line" />
         <Meter label="Убыток за день" value={daily ? Number(daily.value) : 0} limit={daily ? Number(daily.limit) : 0} />
         <Meter label="Просадка" value={draw ? Number(draw.value) : 0} limit={draw ? Number(draw.limit) : 0} />
-        <div className="ml-auto flex items-center gap-2"><BybitDemoBadge /><ConnChip /><NotifyBell /><StopAll /></div>
+        <div className="ml-auto flex items-center gap-2"><BybitDemoBadge /><HyroBadge /><ConnChip /><NotifyBell /><StopAll /></div>
       </div>
       <div className="hidden max-md:block">
         <div className="flex items-center gap-2 px-3 h-[48px]">

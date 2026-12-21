@@ -1,0 +1,356 @@
+"""HyroTrader prop challenge: repeats the main account's trades on a HyroTrader Bybit **demo** sub-account.
+
+* Off unless ``HYRO_ENABLED=true`` and the sub-account's own API key is set. ``HYRO_DRY_RUN=true`` (default):
+  everything is computed and shown in the terminal, but no order is sent.
+* Every few seconds: read the main account's open positions (whatever ``EXECUTION_MODE`` trades), read the prop
+  sub-account, and open / resize / close prop positions so they follow the main ones, scaled so that a trade
+  risks the same share of the challenge balance as it does of the main account.
+* Every opening order passes the HyroTrader guard (``swarm_core.prop.hyro``): it carries its stop-loss, is
+  shrunk or skipped to keep the daily / max drawdown floors, the margin and notional caps, the low-cap cap and
+  our per-trade risk cap. Near a floor, every position the swarm opened on the prop account is closed and new
+  trades stop until the daily reset (or for good, near the max-drawdown floor).
+* Only trades the main account opened less than ``HYRO_ENTRY_WINDOW_S`` ago are copied: no late entries.
+  Only positions this service opened are ever touched.
+* Only ``api-demo.bybit.com`` is reachable (``BybitDemoClient``). Status: Redis key ``hyro:status``.
+
+Run: python -m services.prop_hyro.main
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import structlog
+from sqlalchemy import select
+from swarm_core.adapters.bybit.demo import BybitDemoClient, BybitDemoError
+from swarm_core.bus import streams as S
+from swarm_core.bus.streams import Bus
+from swarm_core.config.settings import get_settings
+from swarm_core.db.models import PositionRow
+from swarm_core.db.session import make_engine, make_sessionmaker
+from swarm_core.demo.follower import Action, paper_net_by_symbol, plan
+from swarm_core.log import setup_logging
+from swarm_core.prop.hyro import (
+    AccountCheck,
+    Rules,
+    check_account,
+    day_start,
+    floors,
+    make_rules,
+    position_risk,
+    size_entry,
+)
+from swarm_core.risk.state import get_kill_switch
+
+log = structlog.get_logger("prop_hyro")
+
+STATUS = "hyro:status"
+SINCE = "hyro:since"
+MANAGED = "hyro:managed"  # set of symbols this service opened
+LAST_MAIN = "hyro:last_main"  # hash symbol -> main net qty at last sync
+PROTECT = "hyro:protect"  # hash symbol -> "sl|tp" last applied
+ACTIONS = "hyro:actions"  # list, newest first
+DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
+HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
+ERROR_BACKOFF_S = 60
+TURNOVER_TTL_S = 600
+
+
+def _d(v: Any) -> Decimal:
+    return Decimal(str(v)) if v not in (None, "") else Decimal(0)
+
+
+class HyroFollower:
+    def __init__(self) -> None:
+        self.cfg = get_settings()
+        self.bus = Bus(self.cfg.redis_url)
+        self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
+        self.client: BybitDemoClient | None = None
+        self.rules: Rules | None = None
+        self.instr: dict[str, dict[str, Decimal]] = {}
+        self.turnover: dict[str, tuple[Decimal, float]] = {}
+        self.leverage_set: set[str] = set()
+        self.backoff: dict[str, float] = {}
+        self.skipped: dict[str, str] = {}  # symbol -> main net the skip was for (record once)
+        self.last_error: str | None = None
+
+    async def status(self, **kw: Any) -> None:
+        base = {"enabled": self.cfg.hyro_enabled, "dry_run": self.cfg.hyro_dry_run, "program": self.cfg.hyro_program,
+                "host": "api-demo.bybit.com", "updated": datetime.now(UTC).isoformat()}
+        await self.bus.set_json(STATUS, base | kw)
+
+    async def record(self, kind: str, symbol: str, side: str, qty: Decimal, ok: bool, detail: str) -> None:
+        entry = {"ts": datetime.now(UTC).isoformat(), "kind": kind, "symbol": symbol, "side": side,
+                 "qty": str(qty), "ok": ok, "detail": detail[:200]}
+        await self.bus.r.lpush(ACTIONS, S.dumps(entry))
+        await self.bus.r.ltrim(ACTIONS, 0, 99)
+        (log.info if ok else log.warning)("hyro_action", **entry)
+
+    # ---- inputs ----------------------------------------------------------------------
+
+    async def instrument(self, symbol: str) -> dict[str, Decimal] | None:
+        if symbol not in self.instr:
+            assert self.client
+            i = await self.client.instrument(symbol)
+            if i is None:
+                return None
+            self.instr[symbol] = {"lot": Decimal(i["lotSizeFilter"]["qtyStep"]),
+                                  "min": Decimal(i["lotSizeFilter"]["minOrderQty"])}
+        return self.instr[symbol]
+
+    async def is_lowcap(self, symbol: str, now: float) -> bool:
+        assert self.client and self.rules
+        cached = self.turnover.get(symbol)
+        if cached is None or now - cached[1] > TURNOVER_TTL_S:
+            cached = (await self.client.turnover_24h(symbol), now)
+            self.turnover[symbol] = cached
+        return cached[0] < self.rules.lowcap_turnover
+
+    async def main_account(self) -> tuple[dict[str, Any] | None, dict[str, PositionRow]]:
+        acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
+        if not acc:
+            return None, {}
+        state = await self.bus.get_json(S.portfolio_key(acc.decode()))
+        async with self.Session() as s:
+            rows = (await s.scalars(select(PositionRow).where(
+                PositionRow.account_id == uuid.UUID(acc.decode()), PositionRow.closed_at.is_(None)))).all()
+        return state, {f"{r.venue}:{r.symbol}": r for r in rows}
+
+    async def since(self) -> datetime:
+        raw = await self.bus.r.get(SINCE)
+        if raw is None:
+            now = datetime.now(UTC)
+            await self.bus.r.set(SINCE, now.isoformat())
+            return now
+        return datetime.fromisoformat(raw.decode())
+
+    async def day_figures(self, equity: Decimal, now: datetime) -> tuple[Decimal, Decimal, datetime]:
+        assert self.rules
+        start = day_start(now, self.rules.reset_hour_utc)
+        st = await self.bus.get_json(DAY)
+        if not st or st.get("day") != start.isoformat():
+            st = {"day": start.isoformat(), "start": str(equity), "peak": str(equity)}
+        st["peak"] = str(max(_d(st["peak"]), equity))
+        await self.bus.set_json(DAY, st)
+        return _d(st["start"]), _d(st["peak"]), start
+
+    async def halt(self) -> dict[str, Any] | None:
+        h = await self.bus.get_json(HALT)
+        if h and h.get("until") and datetime.fromisoformat(h["until"]) <= datetime.now(UTC):
+            await self.bus.r.delete(HALT)
+            return None
+        return h or None
+
+    # ---- one pass ----------------------------------------------------------------------
+
+    async def sync(self) -> None:
+        assert self.client and self.rules
+        r = self.rules
+        loop_t = asyncio.get_running_loop().time()
+        now = datetime.now(UTC)
+        wallet = await self.client.wallet()
+        equity = wallet["equity"]
+        d_start, d_peak, d0 = await self.day_figures(equity, now)
+        fl = floors(r, d_start, d_peak)
+        prop = {p["symbol"]: p for p in await self.client.positions()}
+
+        open_risk = gross = lowcap_val = Decimal(0)
+        for sym, p in prop.items():
+            val, mark = _d(p.get("positionValue")), _d(p.get("markPrice"))
+            open_risk += position_risk(p["side"] == "Buy", _d(p["size"]), mark, _d(p.get("stopLoss")) or None)
+            gross += val
+            if await self.is_lowcap(sym, loop_t):
+                lowcap_val += val
+        acc = check_account(r, equity, fl, open_risk)
+        managed = {m.decode() for m in await self.bus.r.smembers(MANAGED)}
+
+        halt = await self.halt()
+        if acc.state == "flatten":
+            for_good = equity <= fl.max + r.flatten * r.initial
+            until = None if for_good else (d0 + timedelta(days=1)).isoformat()
+            halt = {"until": until, "reason": acc.reason, "at": now.isoformat()}
+            await self.bus.set_json(HALT, halt)
+            for sym in sorted(managed & set(prop)):
+                p = prop[sym]
+                await self.execute(Action("close", sym, "Sell" if p["side"] == "Buy" else "Buy", _d(p["size"]), True),
+                                   detail="защита просадки")
+            if not self.cfg.hyro_dry_run:
+                prop = {p["symbol"]: p for p in await self.client.positions()}
+
+        state, rows = await self.main_account()
+        if state is None:
+            await self.status(ok=False, error="основной счёт ещё не опубликован")
+            return
+        since = await self.since()
+        eligible = {k for k, row in rows.items() if row.opened_at >= since}
+        main_net = paper_net_by_symbol(state.get("positions", {}), eligible)
+        last_main = {k.decode(): Decimal(v.decode()) for k, v in (await self.bus.r.hgetall(LAST_MAIN)).items()}
+        main_eq = _d(state.get("equity"))
+        ratio = (r.initial / main_eq * self.cfg.hyro_size_mult) if main_eq > 0 else Decimal(0)
+        kill = (await get_kill_switch(self.bus))["on"]
+        allow_open = not kill and halt is None and acc.state == "ok"
+
+        for sym in sorted((set(main_net) & set(self.cfg.symbols)) | managed):
+            if self.backoff.get(sym, 0) > loop_t:
+                continue
+            p = prop.get(sym)
+            size = _d(p["size"]) * (1 if p and p["side"] == "Buy" else -1) if p else Decimal(0)
+            net = main_net.get(sym, Decimal(0))
+            inst = await self.instrument(sym)
+            if inst is None:
+                continue
+            row = self._main_row(sym, net, rows)
+            fresh = row is not None and (now - row.opened_at).total_seconds() <= self.cfg.hyro_entry_window_s
+            actions = plan(sym, net, last_main.get(sym), size, sym in managed, ratio, inst["lot"], inst["min"],
+                           allow_open and (fresh or size != 0))
+            try:
+                opened = False
+                for a in actions:
+                    if a.kind in ("open", "add"):
+                        a = await self.guard(a, row, acc, gross, lowcap_val, loop_t, inst, net)
+                        if a is None:
+                            continue
+                        gross += a.qty * (row.avg_entry if row else Decimal(0))
+                        opened = opened or a.kind == "open"
+                    await self.execute(a, stop=row.stop_loss if row else None,
+                                       take=row.take_profit if row else None)
+                if net == 0:
+                    self.skipped.pop(sym, None)
+                    await self.bus.r.srem(MANAGED, sym)
+                    await self.bus.r.hdel(LAST_MAIN, sym)
+                    await self.bus.r.hdel(PROTECT, sym)
+                elif sym in managed or opened:
+                    await self.bus.r.hset(LAST_MAIN, sym, str(net))
+                    if size != 0 or opened:
+                        await self.protect(sym, row)
+            except Exception as e:  # keep following the other coins
+                self.backoff[sym] = loop_t + ERROR_BACKOFF_S
+                self.last_error = f"{sym}: {e}"
+                log.error("hyro_sync_failed", symbol=sym, error=str(e))
+
+        managed = {m.decode() for m in await self.bus.r.smembers(MANAGED)}
+        positions = [{"symbol": p["symbol"], "side": p["side"], "size": p["size"], "avg_price": p.get("avgPrice"),
+                      "mark": p.get("markPrice"), "unrealized_pnl": p.get("unrealisedPnl"),
+                      "stop_loss": p.get("stopLoss") or None, "take_profit": p.get("takeProfit") or None,
+                      "managed": p["symbol"] in managed} for p in prop.values()]
+        actions = [S.loads(x) for x in await self.bus.r.lrange(ACTIONS, 0, 19)]
+        await self.status(
+            ok=True, error=self.last_error, since=since.isoformat(), kill_switch=kill, halt=halt,
+            equity=str(equity), available=str(wallet["available"]), unrealized_pnl=str(wallet["upnl"]),
+            ratio=str(round(ratio, 6)), guard=acc.state, guard_reason=acc.reason,
+            rules={"initial": str(r.initial), "daily_pct": str(r.daily_pct), "max_pct": str(r.max_pct),
+                   "daily_mode": r.daily_mode, "reset_hour_utc": r.reset_hour_utc, "safety": str(r.safety),
+                   "flatten": str(r.flatten), "risk_cap": str(r.risk_cap), "max_notional": str(r.max_notional)},
+            day={"start": str(d_start), "peak": str(d_peak), "reset_at": (d0 + timedelta(days=1)).isoformat()},
+            floors={"daily": str(fl.daily), "max": str(fl.max), "nearest": str(fl.nearest)},
+            open_risk=str(open_risk), room=str(acc.room), gross_notional=str(gross),
+            positions=positions, actions=actions)
+
+    @staticmethod
+    def _main_row(sym: str, net: Decimal, rows: dict[str, PositionRow]) -> PositionRow | None:
+        cand = [x for x in rows.values() if x.symbol == sym and (x.side == "buy") == (net > 0)]
+        return max(cand, key=lambda x: x.opened_at) if cand and net != 0 else None
+
+    async def guard(self, a: Action, row: PositionRow | None, acc: AccountCheck, gross: Decimal,
+                    lowcap_val: Decimal, loop_t: float, inst: dict[str, Decimal], net: Decimal) -> Action | None:
+        assert self.rules
+        price = row.avg_entry if row else Decimal(0)
+        dec = size_entry(self.rules, acc, a.qty, price, row.stop_loss if row else None, gross,
+                         await self.is_lowcap(a.symbol, loop_t), lowcap_val, inst["lot"], inst["min"])
+        if dec.qty <= 0:
+            if self.skipped.get(a.symbol) != str(net):
+                self.skipped[a.symbol] = str(net)
+                await self.record("skip", a.symbol, a.side, a.qty, True, dec.reason)
+            return None
+        if dec.reason:
+            log.info("hyro_reduced", symbol=a.symbol, wanted=str(a.qty), qty=str(dec.qty), why=dec.reason)
+        return Action(a.kind, a.symbol, a.side, dec.qty, a.reduce_only)
+
+    async def execute(self, a: Action, stop: Decimal | None = None, take: Decimal | None = None,
+                      detail: str = "") -> None:
+        assert self.client
+        if self.cfg.hyro_dry_run:
+            key = f"{a.kind}:{a.side}:{a.qty}"
+            if self.skipped.get(f"dry:{a.symbol}") != key:
+                self.skipped[f"dry:{a.symbol}"] = key
+                await self.record(a.kind, a.symbol, a.side, a.qty, True, f"проверка без ордеров {detail}".strip())
+            return
+        if not a.reduce_only and a.symbol not in self.leverage_set:
+            await self.client.set_leverage(a.symbol, self.cfg.hyro_leverage)
+            self.leverage_set.add(a.symbol)
+        try:
+            oid = await self.client.market(a.symbol, a.side, a.qty, a.reduce_only,
+                                           f"ats-hyro-{a.kind}-{uuid.uuid4().hex[:16]}",
+                                           stop_loss=None if a.reduce_only else stop,
+                                           take_profit=None if a.reduce_only else take)
+        except Exception as e:
+            await self.record(a.kind, a.symbol, a.side, a.qty, False, str(e))
+            raise
+        await self.record(a.kind, a.symbol, a.side, a.qty, True, f"ордер {oid} {detail}".strip())
+        if a.kind == "open":
+            await self.bus.r.sadd(MANAGED, a.symbol)
+            await self.bus.r.hset(PROTECT, a.symbol, f"{stop or ''}|{take or ''}")
+
+    async def protect(self, sym: str, row: PositionRow | None) -> None:
+        """Copy the main position's SL/TP (trailing moves, edits on the chart) to the prop position."""
+        assert self.client
+        if row is None or self.cfg.hyro_dry_run:
+            return
+        want = f"{row.stop_loss or ''}|{row.take_profit or ''}"
+        have = await self.bus.r.hget(PROTECT, sym)
+        if have is not None and have.decode() == want:
+            return
+        try:
+            await self.client.trading_stop(sym, row.stop_loss, row.take_profit)
+        except BybitDemoError as e:
+            log.warning("hyro_protect_failed", symbol=sym, error=str(e))
+            self.last_error = f"{sym} SL/TP: {e.msg}"
+        await self.bus.r.hset(PROTECT, sym, want)
+
+    # ---- loop ------------------------------------------------------------------------
+
+    async def idle(self, error: str) -> None:
+        while True:
+            await self.status(ok=False, error=error)
+            await asyncio.sleep(30)
+
+    async def run(self) -> None:
+        c = self.cfg
+        if not c.hyro_enabled:
+            log.info("hyro_disabled")
+            await self.idle("выключено (HYRO_ENABLED=false)")
+        if c.live_trading_enabled:
+            raise SystemExit("LIVE_TRADING_ENABLED must stay false")
+        try:
+            self.rules = make_rules(c.hyro_program, c.hyro_initial_balance, c.hyro_daily_dd, c.hyro_max_dd,
+                                    daily_mode=c.hyro_daily_mode, reset_hour_utc=c.hyro_reset_hour_utc,
+                                    safety=c.hyro_safety, flatten=c.hyro_flatten, risk_cap=c.hyro_risk_cap,
+                                    leverage=c.hyro_leverage)
+            self.client = BybitDemoClient(c.hyro_api_key or "", c.hyro_api_secret or "")
+        except ValueError as e:
+            await self.idle(str(e))
+        if c.bybit_demo_api_key and c.hyro_api_key == c.bybit_demo_api_key:
+            await self.idle("ключ HyroTrader совпадает с ключом основного демо-счёта: нужен отдельный субсчёт")
+        log.info("hyro_started", program=c.hyro_program, initial=str(c.hyro_initial_balance), dry_run=c.hyro_dry_run)
+        while True:
+            try:
+                await self.sync()
+            except Exception as e:
+                self.last_error = str(e)
+                log.error("hyro_loop_failed", error=str(e))
+                await self.status(ok=False, error=str(e)[:300])
+                await asyncio.sleep(10)
+            await asyncio.sleep(c.hyro_poll_s)
+
+
+def main() -> None:
+    setup_logging("prop_hyro")
+    asyncio.run(HyroFollower().run())
+
+
+if __name__ == "__main__":
+    main()

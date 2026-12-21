@@ -227,6 +227,17 @@ export interface BybitDemoStatus {
   positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
 }
 
+/** /prop/hyro: HyroTrader prop sub-account (services/prop_hyro). */
+export interface HyroStatus extends BybitDemoStatus {
+  dry_run?: boolean; program?: string; guard?: "ok" | "block" | "flatten"; guard_reason?: string;
+  halt?: { until: string | null; reason: string; at?: string } | null;
+  rules?: { initial: string; daily_pct: string; max_pct: string; daily_mode: string; reset_hour_utc: number;
+    safety: string; flatten: string; risk_cap: string; max_notional: string };
+  day?: { start: string; peak: string; reset_at: string };
+  floors?: { daily: string; max: string; nearest: string };
+  open_risk?: string; room?: string; gross_notional?: string;
+}
+
 /** /analytics/live-vs-lab: a live strategy next to the out-of-sample lab run it trades from. */
 export interface LabSide {
   code: string; timeframe: string | null; verdict: string | null; trades: number | null; win_rate: number | null;

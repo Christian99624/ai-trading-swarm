@@ -48,6 +48,11 @@ services:
     <<: *backend
     command: ["python", "-m", "services.bybit_demo.main"]
 
+  # HyroTrader prop challenge sub-account (off until HYRO_ENABLED=true). docs/prop-hyrotrader.md
+  prop-hyro:
+    <<: *backend
+    command: ["python", "-m", "services.prop_hyro.main"]
+
   agents:
     <<: *backend
     command: ["python", "-m", "services.agents.main"]

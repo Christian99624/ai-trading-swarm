@@ -64,6 +64,27 @@ class Settings(BaseSettings):
     bybit_demo_copy_existing: bool = False  # also copy paper positions opened before the follower was enabled
     bybit_demo_poll_s: float = 3.0
 
+    # HyroTrader prop challenge (docs/prop-hyrotrader.md): a separate Bybit DEMO sub-account that repeats the
+    # main account's trades under HyroTrader's drawdown limits. Off by default; with dry-run on it only shows
+    # what it would do and sends no orders.
+    hyro_enabled: bool = False
+    hyro_dry_run: bool = True
+    hyro_api_key: str | None = None
+    hyro_api_secret: str | None = None
+    hyro_program: str = "two_step"  # two_step | one_step | core | instant
+    hyro_initial_balance: Decimal = Decimal("0")  # challenge size, USDT (e.g. 10000)
+    hyro_daily_dd: Decimal | None = None  # override the program's daily drawdown (share, e.g. 0.05)
+    hyro_max_dd: Decimal | None = None  # override the program's max drawdown
+    hyro_daily_mode: str = "trailing"  # trailing (default HyroTrader) | swing (paid add-on)
+    hyro_reset_hour_utc: int = 0
+    hyro_safety: Decimal = Decimal("0.01")  # worst case (all stops hit) stays this far above the floor
+    hyro_flatten: Decimal = Decimal("0.005")  # close everything this close to the floor
+    hyro_risk_cap: Decimal = Decimal("0.01")  # max loss to stop of one trade, share of initial balance
+    hyro_size_mult: Decimal = Decimal("1")  # prop qty = main qty × initial / main equity × this
+    hyro_leverage: int = 5
+    hyro_entry_window_s: int = 120  # copy only trades the main account opened less than this ago
+    hyro_poll_s: float = 3.0
+
     # agents (Stage 3)
     agents_enabled: bool = True
     agent_venue: str = "bybit"  # venue the agents trade on (paper)

@@ -70,6 +70,13 @@ async def health() -> dict[str, Any]:
     return {"ok": True, "ts": datetime.now(UTC).isoformat()}
 
 
+@app.get(f"{api}/prop/hyro")
+async def prop_hyro_status() -> dict[str, Any]:
+    """HyroTrader prop sub-account (services/prop_hyro): limits, floors, positions, recent actions."""
+    st = await bus.get_json("hyro:status")
+    return st or {"enabled": False, "ok": False, "error": "prop-hyro service is not running"}
+
+
 @app.get(f"{api}/bybit-demo")
 async def bybit_demo_status() -> dict[str, Any]:
     """State of the Bybit demo follower (services/bybit_demo): balance, positions, recent actions."""

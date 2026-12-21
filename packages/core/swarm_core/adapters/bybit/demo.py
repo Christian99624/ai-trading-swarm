@@ -91,6 +91,11 @@ class BybitDemoClient:
         items = res.get("list") or []
         return items[0] if items else None
 
+    async def turnover_24h(self, symbol: str) -> Decimal:
+        res = await self._call("GET", "/v5/market/tickers", {"category": "linear", "symbol": symbol})
+        items = res.get("list") or [{}]
+        return Decimal(items[0].get("turnover24h") or "0")
+
     async def set_leverage(self, symbol: str, leverage: int) -> None:
         try:
             await self._call("POST", "/v5/position/set-leverage", {

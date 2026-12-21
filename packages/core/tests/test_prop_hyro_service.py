@@ -1,0 +1,223 @@
+"""services/prop_hyro against a fake HyroTrader Bybit demo sub-account and an in-memory Redis."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
+from types import SimpleNamespace
+
+import pytest
+from swarm_core.bus import streams as S
+from swarm_core.prop.hyro import make_rules
+
+from services.prop_hyro import main as M
+
+
+class FakeRedis:
+    def __init__(self):
+        self.kv, self.sets, self.hashes, self.lists = {}, {}, {}, {}
+
+    async def get(self, k):
+        return self.kv.get(k)
+
+    async def set(self, k, v, ex=None):
+        self.kv[k] = v if isinstance(v, bytes) else str(v).encode()
+
+    async def delete(self, k):
+        self.kv.pop(k, None)
+
+    async def smembers(self, k):
+        return {x.encode() for x in self.sets.get(k, set())}
+
+    async def sadd(self, k, v):
+        self.sets.setdefault(k, set()).add(v)
+
+    async def srem(self, k, v):
+        self.sets.get(k, set()).discard(v)
+
+    async def hgetall(self, k):
+        return {a.encode(): b.encode() for a, b in self.hashes.get(k, {}).items()}
+
+    async def hget(self, k, f):
+        v = self.hashes.get(k, {}).get(f)
+        return v.encode() if v is not None else None
+
+    async def hset(self, k, f, v):
+        self.hashes.setdefault(k, {})[f] = str(v)
+
+    async def hdel(self, k, f):
+        self.hashes.get(k, {}).pop(f, None)
+
+    async def lpush(self, k, v):
+        self.lists.setdefault(k, []).insert(0, v)
+
+    async def ltrim(self, k, a, b):
+        self.lists[k] = self.lists.get(k, [])[a:b + 1]
+
+    async def lrange(self, k, a, b):
+        return self.lists.get(k, [])[a:b + 1]
+
+
+class FakeBus:
+    def __init__(self):
+        self.r = FakeRedis()
+
+    async def set_json(self, k, v, ex=None):
+        await self.r.set(k, S.dumps(v))
+
+    async def get_json(self, k):
+        raw = await self.r.get(k)
+        return S.loads(raw) if raw else None
+
+
+class FakeProp:
+    """HyroTrader Bybit demo sub-account."""
+
+    def __init__(self, equity=D("10000")):
+        self.equity = equity
+        self.pos: dict[str, dict] = {}
+        self.orders: list[tuple] = []
+
+    async def wallet(self):
+        return {"equity": self.equity, "available": self.equity, "upnl": D(0)}
+
+    async def positions(self):
+        return [{"symbol": s, "side": p["side"], "size": str(p["size"]), "avgPrice": "100", "markPrice": "100",
+                 "positionValue": str(p["size"] * 100), "unrealisedPnl": "0",
+                 "stopLoss": str(p.get("sl") or ""), "takeProfit": str(p.get("tp") or "")}
+                for s, p in self.pos.items() if p["size"] > 0]
+
+    async def instrument(self, sym):
+        return {"lotSizeFilter": {"qtyStep": "0.01", "minOrderQty": "0.01"}}
+
+    async def turnover_24h(self, sym):
+        return D("1e9")
+
+    async def set_leverage(self, *a):
+        pass
+
+    async def market(self, sym, side, qty, reduce_only, link, stop_loss=None, take_profit=None):
+        self.orders.append((sym, side, qty, reduce_only, stop_loss, take_profit))
+        p = self.pos.get(sym)
+        if reduce_only:
+            p["size"] -= qty
+        else:
+            self.pos[sym] = {"side": side, "size": (p["size"] if p else D(0)) + qty, "sl": stop_loss,
+                             "tp": take_profit}
+        return "oid"
+
+    async def trading_stop(self, sym, sl, tp):
+        self.pos[sym]["sl"], self.pos[sym]["tp"] = sl, tp
+
+
+def row(sym="SOLUSDT", side="buy", entry="100", sl="98", tp="106", age_s=5):
+    return SimpleNamespace(symbol=sym, side=side, venue="bybit", avg_entry=D(entry), stop_loss=D(sl),
+                           take_profit=D(tp), opened_at=datetime.now(UTC) - timedelta(seconds=age_s),
+                           id=uuid.uuid4())
+
+
+def follower(monkeypatch, dry=False, **cfg):
+    f = M.HyroFollower.__new__(M.HyroFollower)
+    f.cfg = SimpleNamespace(hyro_enabled=True, hyro_dry_run=dry, hyro_program="two_step", hyro_size_mult=D("1"),
+                            hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
+    f.bus, f.client = FakeBus(), FakeProp()
+    f.rules = make_rules("two_step", D("10000"))
+    f.instr, f.turnover, f.leverage_set, f.backoff, f.skipped, f.last_error = {}, {}, set(), {}, {}, None
+    f.main = {"equity": "50000", "positions": {}}
+    f.rows = {}
+
+    async def main_account():
+        return f.main, f.rows
+
+    async def no_kill(bus):
+        return {"on": False}
+
+    monkeypatch.setattr(f, "main_account", main_account)
+    monkeypatch.setattr(M, "get_kill_switch", no_kill)
+    return f
+
+
+async def start(f):
+    await f.bus.r.set(M.SINCE, (datetime.now(UTC) - timedelta(hours=1)).isoformat())
+
+
+@pytest.mark.asyncio
+async def test_copies_main_trade_with_stop_scaled_to_challenge(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    # main: 50 SOL on a 50k account, stop 2 away = 100 USDT risk (0.2%); prop 10k -> 10 SOL, 20 USDT risk
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders == [("SOLUSDT", "Buy", D("10.00"), False, D("98"), D("106"))]
+    st = await f.bus.get_json(M.STATUS)
+    assert st["guard"] == "ok" and D(st["floors"]["daily"]) == D("9500")
+    # main closes -> prop closes
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    assert f.client.orders[-1][:4] == ("SOLUSDT", "Sell", D("10.00"), True)
+
+
+@pytest.mark.asyncio
+async def test_late_trades_are_not_copied(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row(age_s=600)}
+    await f.sync()
+    assert f.client.orders == []
+
+
+@pytest.mark.asyncio
+async def test_risk_cap_shrinks_big_trade(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    # main risks 5% (2,500 on 50k): prop would risk 500 -> capped at 1% = 100 USDT -> 50 SOL at 2 USDT stop
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "1250"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders[0][2] <= D("50")
+
+
+@pytest.mark.asyncio
+async def test_flatten_near_daily_floor_and_halt(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    f.client.equity = D("9540")  # 40 above the 9,500 daily floor (< 0.5% = 50)
+    await f.sync()
+    assert f.client.orders[-1][3] is True  # closed
+    st = await f.bus.get_json(M.STATUS)
+    assert st["halt"]["until"] and st["guard"] == "flatten"
+    # a new main trade is not copied while halted
+    f.client.equity = D("9700")
+    f.main["positions"]["bybit:BTCUSDT"] = {"qty": "0.5"}
+    f.rows["bybit:BTCUSDT"] = row("BTCUSDT", entry="100", sl="99")
+    n = len(f.client.orders)
+    await f.sync()
+    assert len(f.client.orders) == n
+
+
+@pytest.mark.asyncio
+async def test_dry_run_sends_nothing(monkeypatch):
+    f = follower(monkeypatch, dry=True)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    await f.sync()
+    assert f.client.orders == []
+    acts = [S.loads(x) for x in await f.bus.r.lrange(M.ACTIONS, 0, 9)]
+    assert len(acts) == 1 and acts[0]["kind"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_manual_positions_left_alone(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.client.pos["BTCUSDT"] = {"side": "Buy", "size": D("1"), "sl": D("95")}
+    await f.sync()
+    assert f.client.orders == []
