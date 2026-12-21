@@ -1,1 +1,11 @@
-{"version": 1, "rules": {}, "session_blocks": {}, "block_hours": 4, "params": {}}
+{
+ "version": 1,
+ "source": "bybit",
+ "rules": {
+  "session.weekend": {"ag_breakout": "block"},
+  "portfolio.btc_against": {"ag_trend_pullback": "block", "ag_session_breakout": "block"}
+ },
+ "session_blocks": {"ag_breakout": {"blocks": [1, 2], "action": "block"}},
+ "block_hours": 4,
+ "params": {"crowd_z": 2.0, "oi_z": 2.5}
+}
