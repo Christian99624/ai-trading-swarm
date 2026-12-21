@@ -63,7 +63,7 @@ export default function Terminal() {
           max-md:flex max-md:flex-col max-md:flex-none">
           <ChartGrid />
           <aside className="row-span-2 min-h-0 max-md:order-last">
-            <SideRail proposals={<ProposalsPanel />} agents={<AgentsPanel />} log={<EventLog />} />
+            <SideRail proposals={<ProposalsPanel />} agents={<AgentsPanel />} log={<EventLog under />} />
           </aside>
           <BottomTabs />
         </main>

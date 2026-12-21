@@ -47,12 +47,15 @@ export function OrderBookPanel() {
   );
 }
 
-export function EventLog() {
+export function EventLog({ under }: { under?: boolean } = {}) {
   const log = useStore((s) => s.log);
   const tone = { up: "text-up", down: "text-down", warn: "text-warn", dim: "text-dim" } as const;
   return (
-    <div className="panel flex flex-col min-h-0 flex-1 max-md:flex-none max-md:h-80">
-      <div className="panel-title">Журнал событий</div>
+    <div className={`panel flex flex-col min-h-0 flex-1 max-md:flex-none max-md:h-80${under ? " min-h-[220px] border-t border-line" : ""}`}>
+      <div className="panel-title">
+        Журнал событий
+        {under && <span className="ml-auto normal-case tracking-normal text-[10px] text-dim">{log.length}</span>}
+      </div>
       <div className="overflow-auto flex-1 min-h-0 py-1">
         {log.length === 0 && <div className="px-2 text-dim text-[11px]">событий пока нет</div>}
         {log.map((e) => (
@@ -67,25 +70,21 @@ export function EventLog() {
   );
 }
 
-/** Terminal side rail: agents, order book and event log as tabs instead of a tall stack; proposals stay on top. */
+/** Terminal side rail: agents with the live event log right under them, and the order book; proposals stay on top. */
 export function SideRail({ agents, proposals, log }: { agents: React.ReactNode; proposals: React.ReactNode; log: React.ReactNode }) {
-  const [tab, setTab] = useState<"agents" | "book" | "log">("agents");
-  const logCount = useStore((s) => s.log.length);
+  const [tab, setTab] = useState<"agents" | "book">("agents");
   return (
     <div className="flex flex-col gap-3 min-h-0 h-full max-md:h-auto">
       {proposals}
       <div className="panel flex flex-col min-h-0 flex-1 overflow-hidden max-md:flex-none">
         <div className="flex border-b border-line px-2 shrink-0">
-          {([["agents", "Агенты"], ["book", "Стакан"], ["log", "Журнал"]] as const).map(([k, l]) => (
-            <button key={k} className="tab flex items-center gap-1.5" data-active={tab === k} onClick={() => setTab(k)}>
-              {l}{k === "log" && logCount > 0 && <span className="text-[10.5px] rounded-full px-1.5 bg-soft text-dim">{logCount}</span>}
-            </button>
+          {([["agents", "Агенты"], ["book", "Стакан"]] as const).map(([k, l]) => (
+            <button key={k} className="tab flex items-center gap-1.5" data-active={tab === k} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
         <div className="embed flex-1 min-h-0 overflow-auto flex flex-col">
-          {tab === "agents" && agents}
+          {tab === "agents" && <><div className="shrink-0">{agents}</div>{log}</>}
           {tab === "book" && <OrderBookPanel />}
-          {tab === "log" && log}
         </div>
       </div>
     </div>
