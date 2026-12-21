@@ -1,8 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import { BottomTabs } from "@/components/BottomTabs";
-import { ChartGrid } from "@/components/ChartGrid";
 import { Header } from "@/components/Header";
 import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
@@ -13,8 +11,8 @@ import { BuilderPage } from "@/components/BuilderPage";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
 import { SideNav, TEST_TFS, TfSwitch, TopNav, useViews } from "@/components/TopNav";
-import { AgentsPanel, DecisionTrace, ProposalsPanel } from "@/components/Agents";
-import { EventLog, SideRail } from "@/components/Panels";
+import { DecisionTrace } from "@/components/Agents";
+import { TerminalView } from "@/components/TerminalView";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { hub } from "@/lib/ws";
@@ -59,14 +57,7 @@ export default function Terminal() {
       {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
       {nav.view === "news" && <div className="flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
       {nav.view === "terminal" && (
-        <main className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_320px] grid-rows-[minmax(0,1fr)_240px] gap-3 px-6 py-4
-          max-md:flex max-md:flex-col max-md:flex-none">
-          <ChartGrid />
-          <aside className="row-span-2 min-h-0 max-md:order-last">
-            <SideRail proposals={<ProposalsPanel />} agents={<AgentsPanel />} log={<EventLog under />} />
-          </aside>
-          <BottomTabs />
-        </main>
+        <TerminalView />
       )}
       {nav.view === "analysis" && (
         <div className="flex-1 min-h-0 overflow-auto">

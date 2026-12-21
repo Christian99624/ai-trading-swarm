@@ -12,7 +12,8 @@ import type { Order, Position, RiskOverview } from "@/lib/types";
 
 const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск"] as const;
 
-export function BottomTabs() {
+/** `sized`: the person set its height, so on a phone it fills the wrapper instead of growing with its rows. */
+export function BottomTabs({ sized = false }: { sized?: boolean }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
   const view = useAccount((s) => s.view);
   const hyro = useAccount((s) => s.hyro);
@@ -24,7 +25,7 @@ export function BottomTabs() {
     "Позиции": onHyro ? (hyro?.positions ?? []).length : positions.length + openOrders.length, "Ордера": openOrders.length };
 
   return (
-    <div className="panel flex flex-col min-h-0 h-full max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]">
+    <div className={`panel flex flex-col min-h-0 h-full ${sized ? "" : "max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]"}`}>
       <div className="flex border-b border-line px-2 overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
         {TABS.map((t) => (
           <button key={t} className="tab flex items-center gap-1.5" data-active={tab === t} onClick={() => setTab(t)}>
