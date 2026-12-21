@@ -6,8 +6,8 @@ import type { Position } from "@/lib/types";
 import type { DragState } from "./useLevelDrag";
 
 /** Position box on a chart pane: stop / take with their USDT result, the live drag tooltip, save status. */
-export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, error, clearError, addLevel }: {
-  position: Position; mark: number | null; feeTaker: number;
+export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, error, clearError, addLevel, readOnly = false }: {
+  position: Position; mark: number | null; feeTaker: number; readOnly?: boolean;
   dragView: DragState | null; saving: LevelKind | null; error: string | null;
   clearError: () => void; addLevel: (kind: LevelKind, price: number) => void;
 }) {
@@ -21,6 +21,7 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
     const v = kind === "sl" ? p.stop_loss : p.take_profit;
     const name = kind === "sl" ? "Стоп" : "Тейк";
     if (v == null) {
+      if (readOnly) return <div className="text-dim">{name}: нет</div>;
       return (
         <button className="text-dim hover:text-text underline decoration-dotted" onClick={() =>
           addLevel(kind, kind === "sl" ? defaultSl(p) : defaultTp(p))}>+ {name.toLowerCase()}</button>
@@ -43,8 +44,10 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
   return (
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
-        title="Линии стопа и тейка на графике можно тянуть мышкой или пальцем: новый уровень сразу уходит на Bybit">
+        title={readOnly ? "Позиция на проп-счёте HyroTrader. Стоп и тейк повторяют основной счёт: двигайте их там"
+          : "Линии стопа и тейка на графике можно тянуть мышкой или пальцем: новый уровень сразу уходит на Bybit"}>
         <div>
+          {readOnly && <span className="text-accent font-semibold">ПРОП · </span>}
           <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"} {p.qty}</span>{" "}
           <span className={pnlClass(p.unrealized_pnl)}>{signed(p.unrealized_pnl)} USDT</span>
         </div>

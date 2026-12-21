@@ -20,7 +20,7 @@ export interface DragState { kind: LevelKind; price: number; y: number }
 const HIT_MOUSE = 7;
 const HIT_TOUCH = 18;
 
-export function useLevelDrag({ box, chart, series, position, mark, tick, theme }: {
+export function useLevelDrag({ box, chart, series, position, mark, tick, theme, readOnly = false }: {
   box: RefObject<HTMLDivElement | null>;
   chart: RefObject<IChartApi | null>;
   series: RefObject<ISeriesApi<"Candlestick"> | null>;
@@ -28,6 +28,8 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
   mark: number | null;
   tick: string | undefined;
   theme: string;
+  /** Prop account positions: lines are drawn, but levels follow the main account and can't be dragged. */
+  readOnly?: boolean;
 }) {
   const refresh = useStore((s) => s.refresh);
   const lines = useRef<{ entry?: IPriceLine; sl?: IPriceLine; tp?: IPriceLine }>({});
@@ -41,7 +43,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
   const fit = useRef<number[]>([]);
   // latest values for the DOM listeners, which are attached once
   const live = useRef({ position, mark, tick });
-  live.current = { position, mark, tick };
+  live.current = { position: readOnly ? undefined : position, mark, tick };
 
   // (re)draw the entry / SL / TP lines
   useEffect(() => {
