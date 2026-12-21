@@ -28,7 +28,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme, 
   mark: number | null;
   tick: string | undefined;
   theme: string;
-  /** Prop account positions: lines are drawn, but levels follow the main account and can't be dragged. */
+  /** Show the lines but don't let them be dragged (prop account). */
   readOnly?: boolean;
 }) {
   const refresh = useStore((s) => s.refresh);
@@ -42,8 +42,8 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme, 
   // levels the price scale must keep in view (frozen while dragging, so the scale doesn't run away)
   const fit = useRef<number[]>([]);
   // latest values for the DOM listeners, which are attached once
-  const live = useRef({ position, mark, tick });
-  live.current = { position: readOnly ? undefined : position, mark, tick };
+  const live = useRef({ position, mark, tick, readOnly });
+  live.current = { position, mark, tick, readOnly };
 
   // (re)draw the entry / SL / TP lines
   useEffect(() => {
@@ -94,7 +94,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme, 
 
   const save = async (kind: LevelKind, price: number, before: number | null) => {
     const p = live.current.position;
-    if (!p) return;
+    if (!p || live.current.readOnly) return;
     setSaving(kind);
     setError(null);
     try {
@@ -113,7 +113,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme, 
   const addLevel = (kind: LevelKind, price: number) => {
     const p = live.current.position;
     const s = series.current;
-    if (!p || !s) return;
+    if (!p || !s || live.current.readOnly) return;
     const px = toTick(clampLevel(kind, p.side, price, live.current.mark ?? 0), live.current.tick);
     lines.current[kind] = s.createPriceLine({ price: px, color: kind === "sl" ? C.down : C.up, lineWidth: 2,
       lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: levelTitle(kind, p, px) });
@@ -128,7 +128,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme, 
     const yOf = (clientY: number) => clientY - el.getBoundingClientRect().top;
     const hit = (y: number, tol: number): LevelKind | null => {
       const s = series.current;
-      if (!s || !live.current.position) return null;
+      if (!s || !live.current.position || live.current.readOnly) return null;
       let best: LevelKind | null = null, bd = tol;
       for (const k of ["sl", "tp"] as LevelKind[]) {
         const v = shown.current[k];

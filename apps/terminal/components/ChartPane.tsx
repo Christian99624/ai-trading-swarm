@@ -19,14 +19,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
+import { hyroOrders, hyroPosition, useAccount } from "@/lib/account";
 import { useStore } from "@/lib/store";
-import { TIMEFRAMES, type AgentMarker, type Timeframe, type Venue } from "@/lib/types";
+import { TIMEFRAMES, type AgentMarker, type BybitDemoAction, type Timeframe, type Venue } from "@/lib/types";
 import { hub } from "@/lib/ws";
 import { C, chartColors, useTheme } from "@/lib/theme";
 import { TradeMarkCard, type MarkInfo } from "./TradeMark";
 import { LevelOverlay } from "./LevelOverlay";
-import { useAccount } from "@/lib/account";
-import type { HyroStatus, Position } from "@/lib/types";
 import { useLevelDrag } from "./useLevelDrag";
 
 const TF_SEC: Record<Timeframe, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
@@ -62,11 +61,11 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)),
     [instruments, cfg.venue],
   );
-  const view = useAccount((s) => s.view);
+  // the account picked in the header: its position, levels and trades are the ones drawn
   const hyro = useAccount((s) => s.hyro);
-  const onHyro = view === "hyro" && !!hyro?.enabled;
-  const hyroPos = onHyro && cfg.venue === "bybit" ? hyroPosition(hyro!, cfg.symbol) : undefined;
-  const position = onHyro ? hyroPos : positions.find((p) => p.venue === cfg.venue && p.symbol === cfg.symbol);
+  const onHyro = useAccount((s) => s.view === "hyro" && !!s.hyro?.enabled);
+  const position = onHyro ? (cfg.venue === "bybit" ? hyroPosition(hyro, cfg.symbol) : undefined)
+    : positions.find((p) => p.venue === cfg.venue && p.symbol === cfg.symbol);
 
   // create chart once
   useEffect(() => {
@@ -165,16 +164,29 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   useEffect(() => {
     api.markers(cfg.venue, cfg.symbol).then(setAgentMarks).catch(() => setAgentMarks([]));
   }, [cfg.venue, cfg.symbol, markersVersion]);
+  // a string, so that the 5 s prop poll redraws the marks only when there is something new
+  const propOrders = onHyro && cfg.venue === "bybit" ? JSON.stringify(hyroOrders(hyro, cfg.symbol)) : "[]";
+  useEffect(() => { setCard(null); }, [onHyro]);
   useEffect(() => {
     if (!markersRef.current) return;
-    // on the prop account only its own open position is marked: the main account's trades belong to the other view
-    const mine = (onHyro ? (hyroPos ? [hyroPos] : []) : [...trades, ...positions]).filter((p) => p.venue === cfg.venue
-      && p.symbol === cfg.symbol && !p.source.startsWith("agent:"));
+    const mine = [...trades, ...positions].filter((p) => p.venue === cfg.venue && p.symbol === cfg.symbol
+      && !p.source.startsWith("agent:"));
     // marks sit on the bar they happened in, each with an id so a click can find it
     const step = TF_SEC[cfg.tf];
     const bar = (iso: string) => (Math.floor(new Date(iso).getTime() / 1000 / step) * step) as UTCTimestamp;
     const m: SeriesMarker<Time>[] = [];
     const map = new Map<string, { info: MarkInfo; time: number }>();
+    if (onHyro) {
+      for (const a of JSON.parse(propOrders) as BybitDemoAction[]) {
+        const buy = a.side === "Buy", entry = a.kind === "open" || a.kind === "add";
+        m.push({ time: bar(a.ts), position: buy ? "belowBar" : "aboveBar",
+          color: entry ? (buy ? C.up : C.down) : C.accent, shape: entry ? (buy ? "arrowUp" : "arrowDown") : "circle",
+          text: `проп ${{ open: "вход", add: "добор", reduce: "часть", close: "выход" }[a.kind] ?? a.kind}` });
+      }
+      marksRef.current = map;
+      markersRef.current.setMarkers(m.sort((x, y) => (x.time as number) - (y.time as number)));
+      return;
+    }
     const put = (id: string, info: MarkInfo, mk: SeriesMarkerBar<Time>) => {
       m.push({ ...mk, id });
       map.set(id, { info, time: mk.time as number });
@@ -205,7 +217,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     m.sort((a, b) => (a.time as number) - (b.time as number));
     marksRef.current = map;
     markersRef.current.setMarkers(m);
-  }, [trades, positions, agentMarks, cfg.venue, cfg.symbol, cfg.tf, theme, onHyro, hyroPos?.id]);
+  }, [trades, positions, agentMarks, onHyro, propOrders, cfg.venue, cfg.symbol, cfg.tf, theme]);
 
   const change = last ? ((last.close - last.open) / last.open) * 100 : null;
 
@@ -264,16 +276,3 @@ export const DEFAULT_PANES: PaneConfig[] = [
   { venue: "bybit", symbol: "BTCUSDT", tf: "1h" },
   { venue: "bybit", symbol: "ETHUSDT", tf: "1h" },
 ];
-
-/** The prop sub-account's position on a coin, in the shape the chart draws (Bybit side/size -> buy/sell, qty). */
-function hyroPosition(h: HyroStatus, symbol: string): Position | undefined {
-  const p = (h.positions ?? []).find((x) => x.symbol === symbol);
-  if (!p) return undefined;
-  const lvl = (v?: string | null) => (v && v !== "0" ? v : null);
-  return {
-    id: `hyro:${p.symbol}:${p.side}:${p.avg_price}`, venue: "bybit", symbol: p.symbol, side: p.side === "Buy" ? "buy" : "sell",
-    qty: p.size, avg_entry: p.avg_price ?? "0", stop_loss: lvl(p.stop_loss), take_profit: lvl(p.take_profit),
-    realized_pnl: "0", fees: "0", opened_at: h.since ?? new Date().toISOString(), closed_at: null, exit_price: null,
-    close_reason: null, source: p.managed ? "hyro" : "manual", mark: p.mark ?? null, unrealized_pnl: p.unrealized_pnl ?? null,
-  };
-}

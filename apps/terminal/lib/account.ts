@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { api } from "./api";
-import type { HyroStatus } from "./types";
+import type { HyroStatus, Position } from "./types";
 
 /** Which account the header and «Позиции» show: the swarm's main Bybit demo or the HyroTrader prop. */
 export type AccountView = "main" | "hyro";
@@ -42,6 +42,27 @@ export function useHyroPoll() {
     const t = setInterval(load, 5000);
     return () => { alive = false; polling -= 1; clearInterval(t); };
   }, [setHyro]);
+}
+
+const level = (v?: string | null) => (v && Number(v) > 0 ? v : null);
+
+/** The prop account's open position on a coin, in the shape the chart draws. Read-only: its id is not a row of
+ *  the main account, and the prop service moves its stop / take itself. */
+export function hyroPosition(h: HyroStatus | null, symbol: string): Position | undefined {
+  const p = h?.positions?.find((x) => x.symbol === symbol);
+  if (!p) return undefined;
+  return { id: `hyro:${symbol}`, venue: "bybit", symbol, side: p.side === "Buy" ? "buy" : "sell", qty: p.size,
+    avg_entry: p.avg_price ?? "0", stop_loss: level(p.stop_loss), take_profit: level(p.take_profit),
+    realized_pnl: "0", fees: "0", opened_at: "", closed_at: null, exit_price: null, close_reason: null,
+    source: "hyro", mark: level(p.mark), unrealized_pnl: p.unrealized_pnl ?? null };
+}
+
+const DRY = "проверка без ордеров"; // detail prefix services/prop_hyro gives to orders it did not send
+
+/** Orders really sent to the prop account for a coin, oldest first (the service keeps the last 20). */
+export function hyroOrders(h: HyroStatus | null, symbol: string) {
+  return (h?.actions ?? []).filter((a) => a.symbol === symbol && a.ok && a.kind !== "skip"
+    && !a.detail.startsWith(DRY)).reverse();
 }
 
 /** Header figures of the prop account in the same shape the main header uses. */

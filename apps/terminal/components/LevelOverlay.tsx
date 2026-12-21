@@ -7,9 +7,10 @@ import type { DragState } from "./useLevelDrag";
 
 /** Position box on a chart pane: stop / take with their USDT result, the live drag tooltip, save status. */
 export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, error, clearError, addLevel, readOnly = false }: {
-  position: Position; mark: number | null; feeTaker: number; readOnly?: boolean;
+  position: Position; mark: number | null; feeTaker: number;
   dragView: DragState | null; saving: LevelKind | null; error: string | null;
   clearError: () => void; addLevel: (kind: LevelKind, price: number) => void;
+  readOnly?: boolean;
 }) {
   const long = p.side === "buy";
   const entry = Number(p.avg_entry);
@@ -44,10 +45,10 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
   return (
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
-        title={readOnly ? "Позиция на проп-счёте HyroTrader. Стоп и тейк повторяют основной счёт: двигайте их там"
+        title={readOnly ? "Проп-счёт: стоп и тейк повторяют основной счёт, здесь их не двигают"
           : "Линии стопа и тейка на графике можно тянуть мышкой или пальцем: новый уровень сразу уходит на Bybit"}>
         <div>
-          {readOnly && <span className="text-accent font-semibold">ПРОП · </span>}
+          {readOnly && <span className="text-accent font-semibold">ПРОП </span>}
           <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"} {p.qty}</span>{" "}
           <span className={pnlClass(p.unrealized_pnl)}>{signed(p.unrealized_pnl)} USDT</span>
         </div>
