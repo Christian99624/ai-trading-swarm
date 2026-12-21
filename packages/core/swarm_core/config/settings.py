@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     smtp_password: str | None = None
     smtp_from: str | None = None  # defaults to smtp_user
 
+    # users' own Bybit demo keys: sealed with this public key (accounts/keybox.py). Empty = connecting is off.
+    site_keys_public: str | None = None
+    site_server_ip: str | None = None  # shown to users so they can bind their key to this server
+
     # gateway
     gateway_host: str = "0.0.0.0"
     gateway_port: int = 8000

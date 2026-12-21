@@ -19,8 +19,8 @@ export function Field({ label, ...input }: { label: string } & React.InputHTMLAt
   return <label className="field">{label}<div className="field-box"><input {...input} /></div></label>;
 }
 
-export function PasswordField({ label, value, onChange, fresh = false }: {
-  label: string; value: string; onChange: (v: string) => void; fresh?: boolean;
+export function PasswordField({ label, value, onChange, fresh = false, secret = false }: {
+  label: string; value: string; onChange: (v: string) => void; fresh?: boolean; secret?: boolean;
 }) {
   const [show, setShow] = useState(false);
   return (
@@ -28,7 +28,7 @@ export function PasswordField({ label, value, onChange, fresh = false }: {
       <label>{label}
         <div className="field-box has-toggle">
           <input type={show ? "text" : "password"} value={value} onChange={(e) => onChange(e.target.value)} required
-            autoComplete={fresh ? "new-password" : "current-password"} minLength={fresh ? 10 : undefined} maxLength={200}
+            autoComplete={secret ? "off" : fresh ? "new-password" : "current-password"} minLength={fresh ? 10 : undefined} maxLength={200}
             placeholder={fresh ? "Не короче 10 символов" : undefined} autoCapitalize="none" spellCheck={false} />
           <button type="button" className="field-toggle" aria-pressed={show} onClick={() => setShow(!show)}>{show ? "Скрыть" : "Показать"}</button>
         </div>

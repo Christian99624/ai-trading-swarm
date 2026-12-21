@@ -74,6 +74,19 @@ services:
     <<: *backend
     # --ws none: the check for /ws arrives with the browser's upgrade headers and must be answered as plain HTTP
     command: ["uvicorn", "services.accounts.main:app", "--host", "0.0.0.0", "--port", "9000", "--no-access-log", "--ws", "none"]
+    # Faces the internet, so it gets its own settings only: no .env, no exchange or LLM keys.
+    env_file: []
+    environment:
+      DATABASE_URL: postgresql+asyncpg://swarm:swarm@postgres:5432/swarm
+      LIVE_TRADING_ENABLED: "false"
+      SIGNUP_OPEN: ${SIGNUP_OPEN:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SITE_KEYS_PUBLIC: ${SITE_KEYS_PUBLIC:-}
+      SITE_SERVER_IP: ${SITE_SERVER_IP:-}
 
   # Strategy Lab runs (nightly and on request). Background work: trading always gets the CPU first.
   lab:

@@ -2,18 +2,23 @@
 
 import { useEffect, useState } from "react";
 import { ThemeToggle } from "@/components/TopNav";
-import { type Me, site, SiteError } from "@/lib/siteApi";
+import { site, SiteError, type UserMe } from "@/lib/siteApi";
 import { initTheme } from "@/lib/theme";
+import { DemoAccount } from "./DemoAccount";
 import { Message, PasswordField, useAction } from "./Form";
 import { Logo } from "./Shell";
 
 export function Profile() {
-  const [me, setMe] = useState<Me | null>(null);
+  const [me, setMe] = useState<UserMe | null>(null);
   const { error, run } = useAction();
   useEffect(() => {
     initTheme();
     void run(async () => {
-      try { setMe(await site.me()); } catch (e) {
+      try {
+        const m = await site.me();
+        if (m.role === "owner") window.location.replace("/"); // the owner's account lives in the dashboard
+        else setMe(m);
+      } catch (e) {
         if (e instanceof SiteError && e.status === 401) window.location.replace("/login");
         else throw e;
       }
@@ -33,11 +38,7 @@ export function Profile() {
         <Message error={error} />
         {me && (
           <div className="profile-grid">
-            <section className="site-card">
-              <h3>Демо-счёт Bybit</h3>
-              <p>Подключение по API-ключу появится здесь на следующем этапе. Ничего делать пока не нужно.</p>
-              <div className="kv mt-4"><span>Статус</span><span className="pill pill-off">Скоро</span></div>
-            </section>
+            <DemoAccount />
             <Account me={me} />
           </div>
         )}
@@ -46,7 +47,7 @@ export function Profile() {
   );
 }
 
-function Account({ me }: { me: Me }) {
+function Account({ me }: { me: UserMe }) {
   const [open, setOpen] = useState<"password" | "delete" | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const show = (v: "password" | "delete") => { setDone(null); setOpen(open === v ? null : v); };
@@ -83,7 +84,7 @@ function DeleteForm() {
   const { busy, error, run } = useAction();
   return (
     <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await site.remove(cur); window.location.assign("/welcome"); }); }}>
-      <p className="text-[14px] mb-3">Почта и пароль удалятся сразу. Вернуть аккаунт нельзя.</p>
+      <p className="text-[14px] mb-3">Почта, пароль и ключ Bybit удалятся сразу. Вернуть аккаунт нельзя.</p>
       <PasswordField label="Пароль" value={cur} onChange={setCur} />
       <Message error={error} />
       <button className="site-btn small danger" disabled={busy}>Удалить навсегда</button>

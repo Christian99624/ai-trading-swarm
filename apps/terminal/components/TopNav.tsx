@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AccountMenu } from "./AccountMenu";
 import { SwarmMark } from "./Brand";
 import { useStore } from "@/lib/store";
 import { api } from "@/lib/api";
@@ -76,7 +77,10 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
         <Tab v="news">Новости</Tab>
         <button onClick={() => open(last(tests))} data-active={view.startsWith("test:")} className="topnav-tab shrink-0">Тесты</button>
       </div>
-      <ThemeToggle className="ml-auto shrink-0 px-3 border-l border-line" />
+      <div className="ml-auto shrink-0 flex items-stretch border-l border-line">
+        <AccountMenu compact className="pl-3" />
+        <ThemeToggle className="px-3" />
+      </div>
     </nav>
   );
 }
@@ -118,11 +122,13 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
       <TestsMenu view={view} tests={tests} open={open} mini={mini} />
       <div className="mt-auto pt-4 space-y-2">
         {mini ? <>
+          <AccountMenu compact className="w-full" />
           <ThemeToggle className="block w-full py-1.5" />
           <div className="py-3 grid place-items-center rounded-xl bg-panel border border-line" title={conn}>
             <span className={`w-[9px] h-[9px] rounded-full ${allUp ? "bg-up" : "bg-warn"}`} role="img" aria-label={conn} />
           </div>
         </> : <>
+        <AccountMenu />
         <ThemeToggle wide />
         <div className="p-3 rounded-xl bg-panel border border-line">
           <div className="text-[11px] text-dim font-semibold">Соединение</div>

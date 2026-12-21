@@ -98,6 +98,10 @@ html:has(.site.theme-dark), body:has(.site.theme-dark) { background: #0b0f17; }
 .profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
 .profile .site-card { padding: 24px; }
 .profile .site-card > p { font-size: 15px; margin-top: 8px; }
+.demo-sum { font: 700 32px var(--font-mono); letter-spacing: -.03em; margin: 18px 0 4px; }
+.demo-sum small { font-size: 15px; color: var(--color-dim); }
+.howto { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--color-line); font-size: 15px; }
+.howto p { font-size: 14.5px; }
 .kv { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 13px 0; border-top: 1px solid var(--color-line); font-size: 15px; }
 .kv > span:first-child { color: var(--color-muted); }
 .kv > :last-child { overflow-wrap: anywhere; text-align: right; }

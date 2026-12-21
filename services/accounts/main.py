@@ -24,10 +24,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from swarm_core.accounts import mail
+from swarm_core.accounts import demo_key, keybox, mail
 from swarm_core.accounts import security as sec
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import SiteCode, SiteSession, SiteUser
+from swarm_core.db.models import SiteCode, SiteDemoAccount, SiteSession, SiteUser
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.log import setup_logging
 
@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI):
     s.mails_ip = sec.Limiter(10, 3600)
     s.mails_to = sec.Limiter(5, 3600)
     s.mails_all = sec.Limiter(200, 86400)
+    s.key_checks = sec.Limiter(10, 3600)
     s.bg = set()
     log.info("accounts_up", owner=bool(s.owner.cfg), signup=signup_open(cfg))
     yield
@@ -376,9 +377,80 @@ async def logout_link(request: Request, db: DB) -> Response:
 
 
 @app.get("/auth/me")
-async def me(user: User, response: Response) -> dict:
+async def me(request: Request, response: Response, db: DB) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return {"email": user.email, "created_at": user.created_at.isoformat()}
+    owner = request.app.state.owner
+    if owner.cookie_ok(request.cookies.get(OWNER_COOKIE)):
+        return {"role": "owner", "name": owner.cfg["user"]}
+    user = await need_user(request, db)
+    return {"role": "user", "name": user.email, "email": user.email, "created_at": user.created_at.isoformat()}
+
+
+# ---- the user's Bybit demo account ---------------------------------------------------------
+
+
+class DemoIn(BaseModel):
+    name: str = Field(default="", max_length=40)
+    api_key: str = Field(max_length=100)
+    api_secret: str = Field(max_length=200)
+
+
+def _demo(cfg, row: SiteDemoAccount | None) -> dict:
+    return {
+        "available": bool(cfg.site_keys_public), "server_ip": cfg.site_server_ip or None,
+        "account": row and {
+            "name": row.name, "key_hint": row.key_hint, "equity": f"{row.equity:.2f}", "ip_bound": row.ip_bound,
+            "key_expires_at": row.key_expires_at and row.key_expires_at.isoformat(),
+            "checked_at": row.checked_at.isoformat()}}
+
+
+@app.get("/auth/demo")
+async def demo_status(user: User, request: Request, response: Response, db: DB) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _demo(request.app.state.cfg, await db.get(SiteDemoAccount, user.id))
+
+
+@app.post("/auth/demo")
+async def demo_connect(body: DemoIn, user: User, request: Request, db: DB) -> dict:
+    """Checks the key on Bybit, then stores it sealed. A failed check keeps the previous key."""
+    s, uid = request.app.state, user.id
+    if not s.cfg.site_keys_public:
+        raise HTTPException(503, "Подключение пока закрыто")
+    key, secret = body.api_key.strip(), body.api_secret.strip()
+    if not (key.isascii() and key.isalnum() and secret.isascii() and secret.isalnum()):
+        raise HTTPException(422, "Скопируйте ключ и секрет из Bybit целиком, без пробелов")
+    if s.key_checks.blocked(str(uid)):
+        raise HTTPException(429, "Слишком много проверок. Попробуйте через час.")
+    s.key_checks.hit(str(uid))
+    await db.commit()  # don't hold a database connection while Bybit answers
+    try:
+        info = await demo_key.check(key, secret)
+    except demo_key.KeyRejected as e:
+        raise HTTPException(400, str(e)) from None
+    except demo_key.BybitUnavailable as e:
+        log.warning("key_check_failed", reason=str(e))
+        raise HTTPException(502, "Bybit сейчас не отвечает. Попробуйте позже.") from None
+    row = await db.get(SiteDemoAccount, uid) or SiteDemoAccount(user_id=uid)
+    row.name = body.name.strip() or "Мой демо-счёт"
+    row.key_hint = f"{key[:4]}…{key[-2:]}"
+    row.sealed = keybox.seal(s.cfg.site_keys_public, str(uid), {"key": key, "secret": secret})
+    row.bybit_uid, row.equity = info.uid, info.equity
+    row.ip_bound, row.key_expires_at, row.checked_at = info.ip_bound, info.expires_at, now()
+    db.add(row)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Этот демо-счёт уже подключён к другому аккаунту") from None
+    log.info("demo_connected", user=str(uid))
+    return _demo(s.cfg, row)
+
+
+@app.post("/auth/demo/delete")
+async def demo_disconnect(user: User, request: Request, db: DB) -> dict:
+    await db.execute(delete(SiteDemoAccount).where(SiteDemoAccount.user_id == user.id))
+    await db.commit()
+    return _demo(request.app.state.cfg, None)
 
 
 class PasswordIn(BaseModel):

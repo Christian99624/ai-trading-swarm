@@ -10,15 +10,17 @@ import re
 
 import httpx
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
+from swarm_core.accounts import demo_key, keybox
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import Base, SiteCode, SiteSession, SiteUser
+from swarm_core.db.models import Base, SiteCode, SiteDemoAccount, SiteSession, SiteUser
 
 from tests.integration.conftest import TEST_DB
 
 PW = "long enough password"
-TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession)]
+PRIVATE, PUBLIC = keybox.new_pair()
+TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession, SiteDemoAccount)]
 
 
 @pytest.fixture
@@ -27,7 +29,7 @@ async def site(tmp_path, monkeypatch):
     try:
         async with eng.begin() as c:
             await c.run_sync(lambda x: Base.metadata.create_all(x, tables=TABLES))
-            await c.execute(text("TRUNCATE site_users, site_codes, site_sessions CASCADE"))
+            await c.execute(text("TRUNCATE site_users, site_codes, site_sessions, site_demo_accounts CASCADE"))
     except OSError:
         pytest.skip("postgres not running")
     f = tmp_path / "secret.json"
@@ -37,7 +39,7 @@ async def site(tmp_path, monkeypatch):
 
     cfg = get_settings().model_copy(update={
         "database_url": TEST_DB, "login_config": str(f), "signup_open": True, "smtp_host": "smtp.test",
-        "smtp_from": "bot@test.org"})
+        "smtp_from": "bot@test.org", "site_keys_public": PUBLIC, "site_server_ip": "5.6.7.8"})
     monkeypatch.setattr(m, "get_settings", lambda: cfg)
     box: list[tuple[str, str, str]] = []
     monkeypatch.setattr(m.mail, "send", lambda _cfg, to, subject, body: box.append((to, subject, body)))
@@ -225,3 +227,81 @@ async def test_mail_limit_per_address(site):
             await site.signup(b)
     async with site.browser("4.4.4.9") as b:
         assert (await b.post("/auth/signup", json=form())).status_code == 429
+
+
+async def test_me_tells_owner_from_user(site):
+    async with site.browser() as boss, site.browser() as ann:
+        await site.register(ann)
+        await boss.post("/auth/login", json={"login": "boss", "password": "owner pass"})
+        assert (await boss.get("/auth/me")).json() == {"role": "owner", "name": "boss"}
+        me = (await ann.get("/auth/me")).json()
+        assert (me["role"], me["name"]) == ("user", "ann@mail.com")
+        assert (await boss.get("/auth/demo")).status_code == 401
+
+
+KEY = {"name": "", "api_key": " AbcdKeyKeyKeyZr ", "api_secret": "VerySecretValue123"}
+
+
+@pytest.fixture
+def bybit(monkeypatch):
+    """What Bybit answers: a DemoKeyInfo or an exception."""
+    state = {"answer": demo_key.DemoKeyInfo("77", demo_key.Decimal("50000"), True, None)}
+
+    async def check(key, secret, http=None):
+        if isinstance(state["answer"], Exception):
+            raise state["answer"]
+        return state["answer"]
+
+    monkeypatch.setattr(demo_key, "check", check)
+    return state
+
+
+async def test_connect_demo_key(site, bybit):
+    async with site.browser() as anon, site.browser() as b:
+        assert (await anon.post("/auth/demo", json=KEY)).status_code == 401
+        await site.register(b)
+        assert (await b.get("/auth/demo")).json() == {"available": True, "server_ip": "5.6.7.8", "account": None}
+        r = await b.post("/auth/demo", json=KEY)
+        assert r.status_code == 200 and "VerySecret" not in r.text and "KeyKey" not in r.text
+        acc = (await b.get("/auth/demo")).json()["account"]
+        assert (acc["name"], acc["key_hint"], acc["equity"]) == ("Мой демо-счёт", "Abcd…Zr", "50000.00")
+        async with site.engine.connect() as c:
+            row = (await c.execute(select(SiteDemoAccount.__table__))).mappings().one()
+        assert "VerySecret" not in str(dict(row)) and "KeyKey" not in str(dict(row))
+        assert keybox.unseal(PRIVATE, str(row["user_id"]), row["sealed"]) == {
+            "key": "AbcdKeyKeyKeyZr", "secret": "VerySecretValue123"}
+
+        bybit["answer"] = demo_key.KeyRejected("Срок истёк")
+        r = await b.post("/auth/demo", json=KEY | {"api_key": "OtherKey00"})
+        assert (r.status_code, r.json()["detail"]) == (400, "Срок истёк")
+        bybit["answer"] = demo_key.BybitUnavailable("x")
+        assert (await b.post("/auth/demo", json=KEY)).status_code == 502
+        assert (await b.get("/auth/demo")).json()["account"] == acc  # the working key stays
+
+        assert (await b.post("/auth/demo/delete")).json()["account"] is None
+        assert (await b.get("/auth/demo")).json()["account"] is None
+
+
+async def test_demo_accounts_are_separate(site, bybit):
+    async with site.browser() as ann, site.browser("2.2.2.2") as bob:
+        await site.register(ann)
+        await site.register(bob, "bob@mail.com")
+        await ann.post("/auth/demo", json=KEY)
+        assert (await bob.get("/auth/demo")).json()["account"] is None
+        assert (await bob.post("/auth/demo", json=KEY)).status_code == 409  # one Bybit account, one user
+        await bob.post("/auth/demo/delete")
+        assert (await ann.get("/auth/demo")).json()["account"]
+        await ann.post("/auth/delete", json={"current": PW})
+        assert (await bob.post("/auth/demo", json=KEY)).status_code == 200  # the key went with the account
+
+
+async def test_key_form_limits(site, bybit):
+    async with site.browser() as b:
+        await site.register(b)
+        for bad in ("", "with space", "ключ", "a\nb"):
+            assert (await b.post("/auth/demo", json=KEY | {"api_key": bad})).status_code == 422
+        for _ in range(10):
+            assert (await b.post("/auth/demo", json=KEY)).status_code == 200
+        assert (await b.post("/auth/demo", json=KEY)).status_code == 429
+        site.app.state.cfg = site.settings.model_copy(update={"site_keys_public": None})
+        assert (await b.post("/auth/demo", json=KEY)).status_code == 503

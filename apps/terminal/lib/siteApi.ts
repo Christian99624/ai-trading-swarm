@@ -26,7 +26,12 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export interface CodeSent { id: string; resend_s: number }
-export interface Me { email: string; created_at: string }
+export type Me = { role: "owner"; name: string } | UserMe;
+export interface UserMe { role: "user"; name: string; email: string; created_at: string }
+export interface DemoAccount {
+  name: string; key_hint: string; equity: string; ip_bound: boolean; key_expires_at: string | null; checked_at: string;
+}
+export interface Demo { available: boolean; server_ip: string | null; account: DemoAccount | null }
 
 export const site = {
   config: () => call<{ signup_open: boolean }>("config"),
@@ -38,6 +43,9 @@ export const site = {
   reset: (email: string) => call<CodeSent>("reset", { email }),
   resetConfirm: (id: string, code: string, password: string) => call<unknown>("reset/confirm", { id, code, password }),
   me: () => call<Me>("me"),
+  demo: () => call<Demo>("demo"),
+  connectDemo: (name: string, api_key: string, api_secret: string) => call<Demo>("demo", { name, api_key, api_secret }),
+  disconnectDemo: () => call<Demo>("demo/delete", {}),
   password: (current: string, password: string) => call<unknown>("password", { current, password }),
   remove: (current: string) => call<unknown>("delete", { current }),
 };

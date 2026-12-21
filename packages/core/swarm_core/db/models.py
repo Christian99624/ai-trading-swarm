@@ -427,3 +427,19 @@ class SiteSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site_users.id", ondelete="CASCADE"), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SiteDemoAccount(Base):
+    """A user's own Bybit demo account. The API key and secret are sealed (accounts/keybox.py): the web service
+    that writes this row cannot read them back."""
+
+    __tablename__ = "site_demo_accounts"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site_users.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(40))
+    key_hint: Mapped[str] = mapped_column(String(16))
+    sealed: Mapped[str] = mapped_column(Text)
+    bybit_uid: Mapped[str] = mapped_column(String(32), unique=True)
+    ip_bound: Mapped[bool] = mapped_column(Boolean)
+    key_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    equity: Mapped[Decimal] = mapped_column(PRICE)  # USDT, when the key was checked
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
