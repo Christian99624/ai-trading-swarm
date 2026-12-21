@@ -132,7 +132,8 @@ async def env(monkeypatch):
             uid = uuid.uuid4()
             self.bybit[name] = FakeBybit()
             async with Session() as s:
-                s.add(SiteUser(id=uid, email=f"{name}@mail.com", password_hash="x", terms_accepted_at=datetime.now(UTC)))
+                s.add(SiteUser(id=uid, email=f"{name}@mail.com", password_hash="x",
+                               terms_accepted_at=datetime.now(UTC)))
                 await s.flush()
                 vals = {"trading": True, "trading_since": datetime.now(UTC) - timedelta(hours=1),
                         "risk_pct": D("1"), "daily_loss_pct": D(5), "state": {}} | kw
