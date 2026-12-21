@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import json
 import re
+import uuid
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -14,13 +16,23 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from swarm_core.accounts import demo_key, keybox
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import Base, SiteCode, SiteDemoAccount, SiteSession, SiteTrade, SiteUser
+from swarm_core.db.models import (
+    Base,
+    DecisionRow,
+    SiteCode,
+    SiteDemoAccount,
+    SiteSession,
+    SiteTrade,
+    SiteUser,
+    StrategyRow,
+)
 
 from tests.integration.conftest import TEST_DB
 
 PW = "long enough password"
 PRIVATE, PUBLIC = keybox.new_pair()
-TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession, SiteDemoAccount, SiteTrade)]
+TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession, SiteDemoAccount, SiteTrade,
+                                DecisionRow, StrategyRow)]
 
 
 @pytest.fixture
@@ -29,7 +41,7 @@ async def site(tmp_path, monkeypatch):
     try:
         async with eng.begin() as c:
             await c.run_sync(lambda x: Base.metadata.create_all(x, tables=TABLES))
-            await c.execute(text("TRUNCATE site_users, site_codes, site_sessions, site_demo_accounts CASCADE"))
+            await c.execute(text("TRUNCATE site_users, site_codes, strategies, decisions CASCADE"))
     except OSError:
         pytest.skip("postgres not running")
     f = tmp_path / "secret.json"
@@ -350,3 +362,32 @@ async def test_trading_needs_a_user_session(site):
     async with site.browser() as anon:
         assert (await anon.post("/auth/demo/trading", json=ON)).status_code == 401
         assert (await anon.post("/auth/demo/stop")).status_code == 401
+
+
+async def test_choose_strategies(site, bybit):
+    async with site.engine.begin() as c:
+        await c.execute(StrategyRow.__table__.insert(), [
+            {"code": "breakout", "name": "Breakout", "is_enabled": True, "params": {}, "weight": 1},
+            {"code": "trend_pullback", "name": "x", "is_enabled": False, "params": {}, "weight": 1},
+            {"code": "lab:a", "name": "Lab A", "is_enabled": True, "params": {"live": True}, "weight": 1},
+            {"code": "lab:b", "name": "Lab B", "is_enabled": True, "params": {"live": False}, "weight": 1},
+            {"code": "lab:cb_12ab34cd", "name": "secret plan", "is_enabled": True, "params": {"live": True},
+             "weight": 1}])
+        await c.execute(DecisionRow.__table__.insert(), [
+            {"id": uuid.uuid4(), "venue": "bybit", "symbol": "S", "timeframe": "5m", "trigger_type": "x",
+             "trigger_payload": {}, "status": "closed", "strategy_code": "breakout", "r_multiple": r,
+             "closed_at": datetime.now(UTC)} for r in (2, -1)])
+    async with site.browser() as b:
+        await site.register(b)
+        assert (await b.post("/auth/demo/strategies", json={"codes": None})).status_code == 409
+        r = await b.post("/auth/demo", json=KEY)
+        t = r.json()["account"]["trading"]
+        assert "secret plan" not in r.text and t["chosen"] is None
+        assert [(x["name"], x["trades"], x["wins"], x["r"]) for x in t["strategies"]] == [
+            ("Пробой уровня", 2, 1, 1.0), ("Lab A", 0, 0, 0.0), ("Авторская стратегия 34cd", 0, 0, 0.0)]
+        for bad, code in (([], 422), (["lab:b"], 409), (["nope"], 409)):
+            assert (await b.post("/auth/demo/strategies", json={"codes": bad})).status_code == code
+        t = (await b.post("/auth/demo/strategies", json={"codes": ["lab:a", "lab:a"]})).json()["account"]["trading"]
+        assert t["chosen"] == ["lab:a"]
+        t = (await b.post("/auth/demo/strategies", json={"codes": None})).json()["account"]["trading"]
+        assert t["chosen"] is None

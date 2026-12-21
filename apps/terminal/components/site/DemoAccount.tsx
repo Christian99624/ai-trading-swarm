@@ -3,12 +3,13 @@
 import { useEffect, useState } from "react";
 import { type Demo, type DemoAccount as Account, site } from "@/lib/siteApi";
 import { Field, Message, PasswordField, useAction } from "./Form";
+import { StrategiesCard } from "./StrategiesCard";
 import { money, TradingCard } from "./TradingCard";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("ru-RU");
 
 /** The user's own Bybit demo account: connect with an API key, replace the key, disconnect. */
-export function DemoAccount() {
+export function DemoAccount({ children }: { children: React.ReactNode }) {
   const [demo, setDemo] = useState<Demo | null>(null);
   const [replacing, setReplacing] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -23,24 +24,39 @@ export function DemoAccount() {
     const timer = setInterval(() => { void site.demo().then((d) => { if (current) { setDemo(d); setOffline(false); } }, () => setOffline(true)); }, 5000);
     return () => { current = false; clearInterval(timer); };
   }, [live, demo]);
-  if (!demo) return <section className="site-card"><h3>Демо-счёт Bybit</h3><Message error={error} /></section>;
+  if (!demo) return <><section className="site-card"><h3>Демо-счёт Bybit</h3><Message error={error} /></section>{children}</>;
   if (!demo.available && !demo.account) {
-    return <section className="site-card"><h3>Демо-счёт Bybit</h3><p>Подключение счетов пока закрыто. Ничего делать не нужно.</p></section>;
+    return <>
+      <section className="site-card"><h3>Демо-счёт Bybit</h3><p>Подключение счетов пока закрыто. Ничего делать не нужно.</p></section>
+      {children}
+    </>;
   }
-  const trading = demo.account && <TradingCard t={demo.account.trading} offline={offline && live} onChange={setDemo} />;
-  if (demo.account && !replacing) {
+  const acc = demo.account;
+  const trading = acc && <TradingCard t={acc.trading} offline={offline && live} onChange={setDemo} />;
+  if (acc && !replacing) {
     return (
       <>
-        <Connected acc={demo.account} canReplace={demo.available} onReplace={() => setReplacing(true)} onGone={setDemo} />
-        {trading}
+        <div className="stack">
+          <Connected acc={acc} canReplace={demo.available} onReplace={() => setReplacing(true)} onGone={setDemo} />
+          {trading}
+        </div>
+        <div className="stack">
+          <StrategiesCard t={acc.trading} onChange={setDemo} />
+          {children}
+        </div>
       </>
     );
   }
   return (
     <>
-      <Connect acc={demo.account} onDone={(d) => { setDemo(d); setReplacing(false); }} onCancel={demo.account ? () => setReplacing(false) : undefined} />
-      <HowTo ip={demo.server_ip} />
-      {live && trading}
+      <div className="stack">
+        <Connect acc={acc} onDone={(d) => { setDemo(d); setReplacing(false); }} onCancel={acc ? () => setReplacing(false) : undefined} />
+        {live && trading}
+      </div>
+      <div className="stack">
+        <HowTo ip={demo.server_ip} />
+        {children}
+      </div>
     </>
   );
 }

@@ -71,7 +71,7 @@ export function TradingCard({ t, offline, onChange }: { t: Trading; offline: boo
         <h4 className="trades-h">Последние сделки</h4>
         {t.trades.map((x) => (
           <div key={x.id} className="kv trade">
-            <span><b>{x.symbol}</b> {SIDE[x.side]}<small>{new Date(x.at).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}{x.note && ` · ${x.note}`}</small></span>
+            <span><b>{x.symbol}</b> {SIDE[x.side]}<small>{new Date(x.at).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}{x.strategy && ` · ${x.strategy}`}{x.note && ` · ${x.note}`}</small></span>
             {x.status === "closed" ? <b className={`font-mono ${x.pnl ? tone(x.pnl) : ""}`}>{x.pnl ? money(x.pnl, true) : "считаем"}</b>
               : <span className="text-dim text-[13.5px]">{x.status === "skipped" ? "Пропущена" : "Не открылась"}</span>}
           </div>
@@ -88,6 +88,7 @@ function Notice({ t, offline }: { t: Trading; offline: boolean }) {
     : t.error ? [t.error + (t.active ? " Открытые сделки можно закрыть на Bybit." : ""), true]
     : t.on && t.limit_hit ? ["Дневной лимит потерь достигнут. Новые сделки начнутся после 00:00 UTC.", true]
     : t.on && t.paused ? ["Рой сейчас на паузе и новых сделок не открывает.", false]
+    : t.on && t.chosen?.length === 0 ? ["Выбранные стратегии сейчас не торгуют. Выберите другие в блоке «Стратегии».", true]
     : t.on && !t.active ? ["Рой ждёт новую сделку. Уже открытые сделки роя не повторяются.", false]
     : !t.on && !t.stopping && t.active ? ["Новых сделок не будет. Открытые рой доведёт до конца.", false] : [null, false];
   return text ? <div className={`notice ${bad ? "bad" : ""}`} role={bad ? "alert" : "status"}>{text}</div> : null;

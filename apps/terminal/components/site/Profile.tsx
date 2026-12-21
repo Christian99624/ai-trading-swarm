@@ -38,8 +38,7 @@ export function Profile() {
         <Message error={error} />
         {me && (
           <div className="profile-grid">
-            <DemoAccount />
-            <Account me={me} />
+            <DemoAccount><Account me={me} /></DemoAccount>
           </div>
         )}
       </main>

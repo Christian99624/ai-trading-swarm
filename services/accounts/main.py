@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from swarm_core.accounts import demo_key, keybox, mail
+from swarm_core.accounts import demo_key, keybox, mail, strategies
 from swarm_core.accounts import security as sec
 from swarm_core.config.settings import get_settings
 from swarm_core.db.models import SiteCode, SiteDemoAccount, SiteSession, SiteTrade, SiteUser
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI):
     s.mails_ip = sec.Limiter(10, 3600)
     s.mails_to = sec.Limiter(5, 3600)
     s.mails_all = sec.Limiter(200, 86400)
+    s.catalog = (0.0, {})  # the swarm's strategies, read at most once a minute
     s.key_checks = sec.Limiter(10, 3600)
     s.bg = set()
     log.info("accounts_up", owner=bool(s.owner.cfg), signup=signup_open(cfg))
@@ -405,6 +407,18 @@ class TradingIn(BaseModel):
     daily_loss_pct: Literal["2", "3", "5"]
 
 
+class StrategiesIn(BaseModel):
+    codes: Annotated[list[Annotated[str, Field(max_length=64)]], Field(min_length=1, max_length=100)] | None
+
+
+async def _catalog(db: AsyncSession) -> dict[str, dict]:
+    at, items = app.state.catalog
+    if not at or time.monotonic() - at > 60:
+        items = await strategies.catalog(db)
+        app.state.catalog = (time.monotonic(), items)
+    return items
+
+
 async def _demo(cfg, db: AsyncSession, row: SiteDemoAccount | None) -> dict:
     out: dict = {"available": bool(cfg.site_keys_public), "server_ip": cfg.site_server_ip or None, "account": None}
     if row is None:
@@ -434,9 +448,13 @@ async def _trading(cfg, db: AsyncSession, row: SiteDemoAccount) -> dict:
     if asked := row.stop_at or (row.trading_since if row.trading else None):
         seen.append(asked)
     busy = row.trading or row.stop_at is not None or bool(active)
+    known = await _catalog(db)
     day_start = Decimal(st["day_start"]) if st.get("day") == now().date().isoformat() else None
     return {
         "available": cfg.site_trading, "on": row.trading, "stopping": row.stop_at is not None,
+        "strategies": list(known.values()),
+        # a chosen strategy the swarm has switched off since then stays chosen, but has nothing to repeat
+        "chosen": None if row.strategies is None else [c for c in row.strategies if c in known],
         "risk_pct": f"{row.risk_pct.normalize():f}", "daily_loss_pct": f"{row.daily_loss_pct.normalize():f}",
         "stale": busy and (not seen or max(seen) < now() - TRADER_SILENT),
         "active": active, "error": st.get("error") if busy else None, "paused": bool(st.get("paused")),
@@ -445,6 +463,7 @@ async def _trading(cfg, db: AsyncSession, row: SiteDemoAccount) -> dict:
         "day_pnl": str(Decimal(st["equity"]) - day_start) if busy and day_start is not None else None,
         "positions": st.get("positions", []) if active else [],
         "trades": [{"id": str(t.id), "symbol": t.symbol, "side": t.side, "status": t.status, "note": t.note,
+                    "strategy": known.get(t.strategy, {}).get("name"),
                     "at": (t.closed_at or t.opened_at).isoformat(),
                     "pnl": None if t.realized_pnl is None else f"{t.realized_pnl:.2f}"} for t in rows]}
 
@@ -514,6 +533,20 @@ async def demo_trading(body: TradingIn, user: User, request: Request, db: DB) ->
     await db.commit()
     log.info("demo_trading", user=str(user.id), on=body.on, risk=body.risk_pct, daily=body.daily_loss_pct)
     return await _demo(cfg, db, row)
+
+
+@app.post("/auth/demo/strategies")
+async def demo_strategies(body: StrategiesIn, user: User, request: Request, db: DB) -> dict:
+    """Which strategies of the swarm open trades on the user's account; null = all, also ones added later."""
+    if body.codes is not None and not set(body.codes) <= set(await _catalog(db)):
+        raise HTTPException(409, "Список стратегий изменился. Обновите страницу.")
+    row = await db.get(SiteDemoAccount, user.id, with_for_update=True)
+    if row is None:
+        raise HTTPException(409, "Сначала подключите демо-счёт")
+    row.strategies = body.codes and sorted(set(body.codes))
+    await db.commit()
+    log.info("demo_strategies", user=str(user.id), count=None if body.codes is None else len(row.strategies))
+    return await _demo(request.app.state.cfg, db, row)
 
 
 @app.post("/auth/demo/stop")

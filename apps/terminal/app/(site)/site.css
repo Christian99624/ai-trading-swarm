@@ -95,6 +95,11 @@ html:has(.site.theme-dark), body:has(.site.theme-dark) { background: #0b0f17; }
 
 /* profile */
 .profile { padding: 26px 0 60px; }
+.stack { display: grid; gap: 20px; min-width: 0; }
+.kv.strategy { cursor: pointer; }
+.kv.strategy > span:first-child { display: flex; align-items: center; gap: 11px; }
+.kv.strategy input { width: 18px; height: 18px; accent-color: var(--color-accent); flex: none; }
+.kv.strategy > :last-child { flex: none; }
 .profile h1 { font-size: 30px; margin-bottom: 22px; }
 .profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
 .profile .site-card { padding: 24px; }
@@ -127,7 +132,7 @@ html:has(.site.theme-dark), body:has(.site.theme-dark) { background: #0b0f17; }
   .hero { padding: 40px 0 34px; }
   .hero p { font-size: 17px; margin: 18px auto 24px; }
   .three, .profile-grid { grid-template-columns: 1fr; gap: 30px; }
-  .profile-grid { gap: 14px; }
+  .profile-grid, .stack { gap: 14px; }
   .path, .key-path { grid-template-columns: 1fr; }
   .path > i, .key-path > i { border-top: 0; border-left: 2px dashed var(--color-dash); height: 20px; margin: 0 auto; }
   .trio { padding: 60px 0 50px; }

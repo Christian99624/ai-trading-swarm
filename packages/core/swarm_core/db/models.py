@@ -450,6 +450,8 @@ class SiteDemoAccount(Base):
     stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # «Стоп всё», cleared once all is closed
     risk_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("0.5"), server_default="0.5")
     daily_loss_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal(3), server_default="3")
+    strategies: Mapped[list | None] = mapped_column(JSON(none_as_null=True).with_variant(
+        JSONB(none_as_null=True), "postgresql"))  # strategy codes; None = every strategy of the swarm
     # Written by services/site_trader:
     state: Mapped[dict] = mapped_column(JSONT, default=dict, server_default="{}")
 
@@ -463,6 +465,7 @@ class SiteTrade(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site_users.id", ondelete="CASCADE"))
     bybit_uid: Mapped[str] = mapped_column(String(32))
     source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))  # positions.id
+    strategy: Mapped[str | None] = mapped_column(String(64))
     symbol: Mapped[str] = mapped_column(String(64))
     side: Mapped[str] = mapped_column(String(8))  # buy | sell
     status: Mapped[str] = mapped_column(String(16))  # pending | open | closing | closed | skipped | failed

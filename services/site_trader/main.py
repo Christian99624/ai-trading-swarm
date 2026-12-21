@@ -4,7 +4,8 @@
 * Every few seconds, for each user who switched trading on: follow the trades opened there (close with the main
   position, take over partial closes and SL/TP changes) and open the main account's new positions, sized by the
   user's own risk (accounts/sizing.py). Only positions the main account opened after the user switched trading on
-  and less than ``ENTRY_WINDOW_S`` ago are repeated.
+  and less than ``ENTRY_WINDOW_S`` ago are repeated, and only the swarm's own decisions of the strategies the user
+  chose: positions the owner opened by hand are not.
 * A coin where the user already has a position is left alone; only this service's own trades are ever closed.
 * «Стоп всё» (``stop_at``) works even when Redis or the main account's data is unavailable.
 * Users are independent: an error on one account is shown to that user and doesn't hold up the others.
@@ -33,7 +34,7 @@ from swarm_core.adapters.bybit.demo import BybitDemoClient, BybitDemoError
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import PositionRow, SiteDemoAccount, SiteTrade
+from swarm_core.db.models import DecisionRow, PositionRow, SiteDemoAccount, SiteTrade
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.log import setup_logging
 from swarm_core.prop.hyro import position_risk
@@ -83,6 +84,7 @@ class Main:
     """The main account's side of one pass."""
 
     rows: dict[uuid.UUID, PositionRow] = field(default_factory=dict)  # open now, or followed by some user
+    strategy: dict[uuid.UUID, str | None] = field(default_factory=dict)  # decision id -> strategy code
     allow_open: bool = False
 
 
@@ -129,6 +131,9 @@ class SiteTrader:
             want.append((PositionRow.account_id == account) & PositionRow.closed_at.is_(None))
         async with self.Session() as s:
             m.rows = {r.id: r for r in await s.scalars(select(PositionRow).where(or_(*want)))}
+            made = [r.decision_id for r in m.rows.values() if r.closed_at is None and r.decision_id]
+            m.strategy = {i: code for i, code in await s.execute(
+                select(DecisionRow.id, DecisionRow.strategy_code).where(DecisionRow.id.in_(made)))}
         return m
 
     async def instrument(self, c: BybitDemoClient, symbol: str) -> sizing.Instrument:
@@ -333,7 +338,8 @@ class SiteTrader:
     async def open_new(self, c: BybitDemoClient, acc: SiteDemoAccount, main: Main, pos: dict[str, Any],
                        ours: set[str], room: sizing.Room) -> None:
         fresh = [r for r in main.rows.values() if r.closed_at is None and r.opened_at >= acc.trading_since
-                 and (now() - r.opened_at).total_seconds() <= ENTRY_WINDOW_S]
+                 and (now() - r.opened_at).total_seconds() <= ENTRY_WINDOW_S and r.decision_id in main.strategy
+                 and (acc.strategies is None or main.strategy[r.decision_id] in acc.strategies)]
         if not fresh:
             return
         async with self.Session() as s:
@@ -351,7 +357,8 @@ class SiteTrader:
             qty, why = (D(0), "по этой монете у вас уже есть позиция") if r.symbol in pos else \
                 sizing.size(room, acc.risk_pct, long, r.avg_entry, sl, tp, price, inst)
             t = SiteTrade(id=uuid.uuid4(), user_id=acc.user_id, bybit_uid=acc.bybit_uid, source_id=r.id,
-                          symbol=r.symbol, side=r.side, status="pending" if qty else "skipped", note=why, qty=qty,
+                          strategy=main.strategy[r.decision_id], symbol=r.symbol, side=r.side,
+                          status="pending" if qty else "skipped", note=why, qty=qty,
                           source_qty=r.qty, stop_loss=sl, take_profit=tp, close_try=0, opened_at=now())
             if not qty:
                 async with self.Session() as s:

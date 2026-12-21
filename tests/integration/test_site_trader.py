@@ -17,6 +17,7 @@ from swarm_core.adapters.bybit.demo import BybitDemoError
 from swarm_core.db.models import (
     Account,
     Base,
+    DecisionRow,
     PositionRow,
     SiteCode,
     SiteDemoAccount,
@@ -28,7 +29,8 @@ from swarm_core.db.models import (
 from services.site_trader import main as M
 from tests.integration.conftest import TEST_DB
 
-TABLES = [m.__table__ for m in (Account, PositionRow, SiteUser, SiteCode, SiteSession, SiteDemoAccount, SiteTrade)]
+TABLES = [m.__table__ for m in (Account, DecisionRow, PositionRow, SiteUser, SiteCode, SiteSession, SiteDemoAccount,
+                                SiteTrade)]
 PRIVATE, PUBLIC = keybox.new_pair()
 
 
@@ -117,7 +119,7 @@ async def env(monkeypatch):
     try:
         async with eng.begin() as c:
             await c.run_sync(lambda x: Base.metadata.create_all(x, tables=TABLES))
-            await c.execute(text("TRUNCATE site_users, site_codes, site_demo_accounts, positions, accounts CASCADE"))
+            await c.execute(text("TRUNCATE site_users, site_codes, positions, decisions, accounts CASCADE"))
     except OSError:
         pytest.skip("postgres not running")
     Session = async_sessionmaker(eng, expire_on_commit=False)
@@ -143,11 +145,18 @@ async def env(monkeypatch):
                 await s.commit()
             return uid
 
-        async def main(self, sym="SOLUSDT", side="buy", qty="50", entry="100", sl="98", tp="106", age_s=5):
+        async def main(self, sym="SOLUSDT", side="buy", qty="50", entry="100", sl="98", tp="106", age_s=5,
+                       strategy="breakout"):
+            """strategy=None: opened by the owner by hand."""
+            d = DecisionRow(id=uuid.uuid4(), venue="bybit", symbol=sym, timeframe="5m", trigger_type="x",
+                            trigger_payload={}, status="executed", strategy_code=strategy) if strategy else None
             r = PositionRow(id=uuid.uuid4(), account_id=self.account, venue="bybit", symbol=sym, side=side, qty=D(qty),
                             avg_entry=D(entry), stop_loss=sl and D(sl), take_profit=D(tp), realized_pnl=D(0),
-                            fees=D(0), opened_at=datetime.now(UTC) - timedelta(seconds=age_s), source="x")
+                            fees=D(0), opened_at=datetime.now(UTC) - timedelta(seconds=age_s), source="x",
+                            decision_id=d and d.id)
             async with Session() as s:
+                if d:
+                    s.add(d)
                 s.add(r)
                 await s.commit()
             return r.id
@@ -396,3 +405,21 @@ async def test_refused_order_is_shown_and_not_repeated(env):
     await t.sync()
     [x] = await env.trades(ann)
     assert (x.status, x.note) == ("failed", "На демо-счёте не хватает свободных средств.")
+
+
+async def test_only_the_chosen_strategies_and_never_manual_trades(env):
+    ann = await env.user(strategies=["breakout"])
+    await env.user("bob")
+    await env.main("SOLUSDT", strategy="breakout")
+    await env.main("LTCUSDT", strategy="trend_pullback")
+    await env.main("BTCUSDT", strategy=None)
+    t = env.trader()
+    await t.sync()
+    assert set(env.bybit["ann"].pos) == {"SOLUSDT"} and set(env.bybit["bob"].pos) == {"SOLUSDT", "LTCUSDT"}
+    assert [x.strategy for x in await env.trades(ann)] == ["breakout"]
+    # giving a strategy up doesn't abandon its open trade
+    await env.set(SiteDemoAccount, SiteDemoAccount.user_id, ann, strategies=["trend_pullback"])
+    src = (await env.trades(ann))[0].source_id
+    await env.set(PositionRow, PositionRow.id, src, closed_at=datetime.now(UTC))
+    await t.sync()
+    assert "SOLUSDT" not in env.bybit["ann"].pos
