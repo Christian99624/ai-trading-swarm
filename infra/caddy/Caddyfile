@@ -18,12 +18,20 @@
 		}
 		respond @foreign 403
 
-		@login path /login /logout
-		reverse_proxy @login login:9000
+		# Public site: accounts API and pages that hold no data of the owner. docs/accounts.md
+		@accounts {
+			path /auth/* /logout
+			not path /auth/check
+		}
+		reverse_proxy @accounts accounts:9000
+		@public path /welcome /join /login /reset /profile /terms /privacy /site/* /_next/static/* /icon-192.png /icon-512.png /apple-touch-icon.png /manifest.webmanifest
+		reverse_proxy @public terminal:3000
 
-		# Everything below needs a valid session cookie.
-		forward_auth login:9000 {
-			uri /check
+		# Everything below is the owner's dashboard: /auth/check answers 200 to the owner only.
+		forward_auth accounts:9000 {
+			uri /auth/check
+			header_up -Upgrade
+			header_up -Connection
 		}
 		@api path /api/* /ws
 		reverse_proxy @api gateway:8000

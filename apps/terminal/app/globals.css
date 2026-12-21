@@ -31,7 +31,7 @@
 }
 
 /* Dark theme: same layout, deep navy canvas, lighter accent and PnL colours for contrast. */
-html[data-theme="dark"] {
+html[data-theme="dark"], .theme-dark {
   --color-bg: #0b0f17;
   --color-panel: #121826;
   --color-panel2: #171e2d;

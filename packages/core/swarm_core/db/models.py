@@ -390,3 +390,40 @@ HYPERTABLES = {
     "liquidations": "ts",
     "balance_snapshots": "ts",
 }
+
+
+# --- public site accounts (services/accounts) --------------------------------------
+
+
+class SiteUser(Base):
+    """Someone who registered on the public site. The dashboard owner is not here: they log in with the
+    server's own login file, so the owner's access never depends on this table."""
+
+    __tablename__ = "site_users"
+    id: Mapped[uuid.UUID] = _id()
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+    terms_accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+
+class SiteCode(Base):
+    """An e-mailed 6-digit code. A sign-up keeps its password here until the code is confirmed, so a code only
+    ever activates the password typed in the same browser."""
+
+    __tablename__ = "site_codes"
+    id: Mapped[uuid.UUID] = _id()
+    kind: Mapped[str] = mapped_column(String(16))  # signup | reset
+    email: Mapped[str] = mapped_column(String(254), index=True)
+    password_hash: Mapped[str | None] = mapped_column(String(200))
+    code_hash: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SiteSession(Base):
+    __tablename__ = "site_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site_users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

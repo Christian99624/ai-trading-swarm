@@ -69,6 +69,12 @@ services:
     environment: { <<: *backend-env, LAB_RESULTS_DIR: /lab/results }
     volumes: ["labdata:/lab:ro"]
 
+  # Public site: sign-up, login, and the check that keeps the dashboard private. docs/accounts.md
+  accounts:
+    <<: *backend
+    # --ws none: the check for /ws arrives with the browser's upgrade headers and must be answered as plain HTTP
+    command: ["uvicorn", "services.accounts.main:app", "--host", "0.0.0.0", "--port", "9000", "--no-access-log", "--ws", "none"]
+
   # Strategy Lab runs (nightly and on request). Background work: trading always gets the CPU first.
   lab:
     <<: *backend
