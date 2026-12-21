@@ -65,7 +65,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
   }, [series, theme, position?.id, position?.avg_entry, position?.stop_loss, position?.take_profit, position?.qty,
     position?.side]);
 
-  // keep entry / SL / TP inside the auto-scaled price range, else a far take-profit is off screen
+  // keep entry / SL / TP inside the auto-scaled price range when they are reasonably close
   useEffect(() => {
     const s = series.current;
     if (!s) return;
@@ -74,8 +74,12 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
         const r = orig();
         const lv = fit.current;
         if (!r?.priceRange || !lv.length) return r;
-        return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...lv),
-          maxValue: Math.max(r.priceRange.maxValue, ...lv) } };
+        // grow the range at most by its own height each way: a far-away level (e.g. a take-profit 85% off)
+        // must not squash the candles into a line; it stays in the position box instead
+        const { minValue: lo, maxValue: hi } = r.priceRange;
+        const span = Math.max(hi - lo, hi * 0.002);
+        return { ...r, priceRange: { minValue: Math.max(Math.min(lo, ...lv), lo - span),
+          maxValue: Math.min(Math.max(hi, ...lv), hi + span) } };
       },
     });
   }, [series]);
