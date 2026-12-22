@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AvatarPicker } from "@/components/Avatar";
 import { PageHero } from "@/components/Brand";
 import { DayCard } from "@/components/DayCard";
+import { DemoRisk } from "@/components/DemoRisk";
 import { HyperliquidSettings } from "@/components/HyperliquidSettings";
 import { NotifySettings } from "@/components/NotifyBell";
 import { OwnerGuide } from "@/components/OwnerGuide";
@@ -52,6 +53,7 @@ export function SettingsPage({ open }: { open: (v: View) => void }) {
             <Line label="HyroTrader">{hyro?.enabled ? <b className="tabular-nums">{hyro.equity ? `${num(hyro.equity)} USDT` : "—"}</b> : <span className="text-dim">не подключён</span>}</Line>
             <Line label="Hyperliquid">{hl?.enabled && hl.address ? <b className="tabular-nums">{hl.ok && hl.equity ? `${num(hl.equity)} USDC` : "—"}</b> : <span className="text-dim">не подключён</span>}</Line>
           </Card>
+          <DemoRisk />
           <PropSettings />
           <HyperliquidSettings />
           <Card title="Оформление">
