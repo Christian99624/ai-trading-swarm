@@ -31,9 +31,9 @@ export function useSave(onDone: () => void, onClose: () => void) {
 }
 
 /** Confirm adding a lab strategy to trading, or change the coins of one that already trades. */
-export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, initial, risk, perSymbol, editing,
+export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, initial, risk, perSymbol, editing, noStop,
   onSave, onDone, onClose }: {
-  code: string; name: string; verdict: LabStrategy["verdict"] | null; reasons: string[]; timeframe: string;
+  code: string; name: string; verdict: LabStrategy["verdict"] | null; reasons: string[]; timeframe: string; noStop?: boolean;
   all: string[]; initial: string[]; risk?: number; perSymbol?: LabStrategy["per_symbol"]; editing?: boolean;
   onSave: (symbols: string[]) => Promise<unknown>; onDone: () => void; onClose: () => void;
 }) {
@@ -49,8 +49,11 @@ export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, in
       {verdict === "REJECT" && !editing && (
         <div className="border border-down/50 bg-down/10 text-down rounded p-2">
           Стратегия не прошла отбор лаборатории{reasons.length ? `: ${reasons.join("; ")}` : ""}. Высок риск, что она будет терять
-          деньги.
+          деньги. Включить можно: она будет торговать как остальные.
         </div>
+      )}
+      {noStop && !editing && (
+        <div className="text-dim">У стратегии нет стопа: в торговлю пойдёт её вариант со стопом 3 ATR ({code}_stop), те же входы и выходы.</div>
       )}
       {verdict === "WATCH" && !editing && (
         <div className="text-dim">WATCH: прошла отбор на 2024+, но не все условия PASS{reasons.length ? `: ${reasons.join("; ")}` : ""}.</div>

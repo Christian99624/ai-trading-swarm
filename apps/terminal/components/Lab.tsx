@@ -173,7 +173,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
         </div>
       </div>
 
-      {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict}
+      {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict} noStop={adding.sizing !== "risk"}
         reasons={adding.verdict_reasons} timeframe={tf ?? adding.timeframe} all={Object.keys(adding.per_symbol)}
         initial={doc.live.suggested[adding.code] ?? []} risk={doc.risk_per_trade}
         perSymbol={adding.per_symbol} onClose={() => setAdding(null)}

@@ -301,8 +301,15 @@ function Check({ item, res, dirty, busy, meta, spec, onLive, onUnlive, onDelete 
             <button className="btn flex-1 border border-edge bg-panel" disabled={!!busy} onClick={onUnlive}>Убрать из торговли</button>
           </>
         ) : (
-          <button className="btn flex-1 bg-accent text-white" title={res?.verdict === "REJECT" ? "REJECT в торговлю не идёт" : ""}
-            disabled={!!busy || !res || dirty || res.verdict === "REJECT"} onClick={onLive}>+ В торговлю</button>
+          <>
+            {res?.verdict === "REJECT" && (
+              <div className="w-full rounded-[10px] border border-down/40 bg-down/5 text-down text-[12px] font-semibold p-2.5">
+                Вердикт REJECT: стратегия не прошла отбор, высок риск, что она будет терять деньги. Включить можно, она будет торговать как остальные.
+              </div>
+            )}
+            <button className={`btn flex-1 text-white ${res?.verdict === "REJECT" ? "bg-down" : "bg-accent"}`}
+              disabled={!!busy || !res || dirty} onClick={onLive}>{res?.verdict === "REJECT" ? "+ В торговлю всё равно" : "+ В торговлю"}</button>
+          </>
         )}
         {item && (
           <button className={`btn w-full border ${sure ? "bg-down text-white border-down" : "border-down/40 text-down bg-panel"}`}
