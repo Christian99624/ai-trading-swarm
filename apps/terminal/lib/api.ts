@@ -1,7 +1,8 @@
 import type {
-  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, MarketPulse, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
   AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
+import type { MarketPulse } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
