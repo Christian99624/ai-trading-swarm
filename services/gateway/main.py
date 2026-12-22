@@ -418,7 +418,10 @@ async def _hyro_command(op: str, symbol: str, **kw: Any) -> dict[str, Any]:
         raise HTTPException(503, st.get("error") or "проп-счёт не подключён")
     cid = uuid4().hex
     await bus.r.rpush(HYRO_CMDS, json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
-    got = await bus.r.blpop([f"hyro:cmd:{cid}"], timeout=HYRO_CMD_TIMEOUT_S)
+    # short waits: the Redis client may drop a blocking read after ~5 s (socket timeout on the server)
+    got, deadline = None, time.monotonic() + HYRO_CMD_TIMEOUT_S
+    while got is None and time.monotonic() < deadline:
+        got = await bus.r.blpop([f"hyro:cmd:{cid}"], timeout=4)
     if got is None:
         raise HTTPException(504, "проп-сервис не ответил, проверьте позицию через минуту")
     res = json.loads(got[1])

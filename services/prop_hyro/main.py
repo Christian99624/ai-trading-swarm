@@ -373,7 +373,7 @@ class HyroFollower:
     async def commands(self) -> None:
         while True:
             try:
-                got = await self.bus.r.blpop([COMMANDS], timeout=5)
+                got = await self.bus.r.blpop([COMMANDS], timeout=3)  # under the client's ~5 s socket timeout
                 if got is None:
                     continue
                 cmd = S.loads(got[1])
