@@ -3,12 +3,16 @@
 import { defaultSl, defaultTp, money, movePct, netPnlAt, pnlAt, type LevelKind } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import type { Position } from "@/lib/types";
-import type { DragState } from "./useLevelDrag";
+import { PositionActions } from "./PositionActions";
+import { ConfirmDialog, LevelChanges, PositionLine } from "./ConfirmChange";
+import type { DragState, PendingLevel } from "./useLevelDrag";
 
 /** Position box on a chart pane: stop / take with their USDT result, the live drag tooltip, save status. */
-export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, error, clearError, addLevel, readOnly = false }: {
+export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, confirm, cancel, saving, error,
+  clearError, addLevel, readOnly = false }: {
   position: Position; mark: number | null; feeTaker: number;
-  dragView: DragState | null; saving: LevelKind | null; error: string | null;
+  dragView: DragState | null; pending: PendingLevel | null; confirm: () => void; cancel: () => void;
+  saving: LevelKind | null; error: string | null;
   clearError: () => void; addLevel: (kind: LevelKind, price: number) => void;
   readOnly?: boolean;
 }) {
@@ -46,7 +50,7 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
         title={readOnly ? "Проп-счёт: стоп и тейк повторяют основной счёт, здесь их не двигают"
-          : "Линии стопа и тейка на графике можно тянуть мышкой или пальцем: новый уровень сразу уходит на Bybit"}>
+          : "Линии стопа и тейка на графике можно тянуть мышкой или пальцем: после подтверждения новый уровень уходит на Bybit"}>
         <div>
           {readOnly && <span className="text-accent font-semibold">ПРОП </span>}
           <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"} {p.qty}</span>{" "}
@@ -54,13 +58,22 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, saving, er
         </div>
         {row("sl")}
         {row("tp")}
-        {tpR != null && <div className="text-dim">тейк/стоп {tpR.toFixed(1)}R</div>}
+        {tpR != null && !pending && <div className="text-dim">тейк/стоп {tpR.toFixed(1)}R</div>}
+        {!readOnly && <div className="pt-0.5"><PositionActions p={p} compact /></div>}
+        {pending && !dragView && <span className="text-dim">ждёт подтверждения…</span>}
         {error && (
           <div className="text-down max-w-[260px]">
             {error} <button className="text-dim underline" onClick={clearError}>ок</button>
           </div>
         )}
       </div>
+      {pending && !dragView && !readOnly && (
+        <ConfirmDialog title={pending.kind === "sl" ? "Изменить стоп?" : "Изменить тейк?"} subtitle={<PositionLine p={p} />}
+          onOk={confirm} onCancel={cancel}>
+          <LevelChanges p={p} changes={[{ kind: pending.kind, before: pending.before, after: pending.price }]} />
+          <div className="text-dim">С комиссией: {money(netPnlAt(p, pending.price, feeTaker))} USDT</div>
+        </ConfirmDialog>
+      )}
       {dragView && (
         <div className="absolute right-[72px] z-20 -translate-y-1/2 pointer-events-none text-[11px] bg-panel border border-line rounded px-2 py-1 shadow tabular-nums"
           style={{ top: Math.max(dragView.y, 44) }}>

@@ -51,8 +51,12 @@ export const api = {
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),
-  closePosition: (venue: Venue, symbol: string) =>
-    req<OrderEvent>(`/positions/${venue}/${symbol}/close`, { method: "POST" }),
+  /** fraction < 1 closes that share of the position by market (lot-rounded on the server). */
+  closePosition: (venue: Venue, symbol: string, fraction = 1) =>
+    req<OrderEvent>(`/positions/${venue}/${symbol}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" }),
+  setAutoBreakeven: (id: string, trigger: string) =>
+    req<{ trigger: string; stop: string }>(`/positions/${id}/auto-breakeven`, { method: "PUT", body: JSON.stringify({ trigger }) }),
+  clearAutoBreakeven: (id: string) => req<{ ok: boolean }>(`/positions/${id}/auto-breakeven`, { method: "DELETE" }),
   protect: (id: string, body: { stop_loss?: string; take_profit?: string }) =>
     req<Position>(`/positions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   riskStatus: () => req<{ kill_switch: KillSwitch; events: { ts: string; kind: string; details: unknown }[] }>(
