@@ -78,10 +78,12 @@ function CloseDialog({ p, fraction, onDone, onCancel }: {
   p: Position; fraction: number; onDone: () => Promise<void>; onCancel: () => void;
 }) {
   const inst = useStore((s) => s.instruments.find((i) => i.venue === p.venue && i.symbol === p.symbol));
-  const lot = Number(inst?.lot_size ?? 0);
+  // Hyperliquid has its own lots: the size's own decimals are the closest guess here, the service rounds for real
+  const bybit = !p.id.startsWith("hl:") && inst ? inst.lot_size : null;
+  const decimals = ((bybit ?? p.qty).split(".")[1] ?? "").replace(/0+$/, "").length;
+  const lot = bybit ? Number(bybit) : 10 ** -decimals;
   const qty = Math.abs(Number(p.qty));
   const part = fraction >= 1 ? qty : lot > 0 ? Math.floor((qty * fraction) / lot + 1e-9) * lot : qty * fraction;
-  const decimals = (inst?.lot_size?.split(".")[1] ?? "").replace(/0+$/, "").length;
   const upnl = Number(p.unrealized_pnl ?? 0) * (part / (qty || 1));
   const full = fraction >= 1;
   return (

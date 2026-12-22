@@ -154,8 +154,10 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   // position lines: entry + draggable SL / TP (saved to the position, execution moves them on Bybit)
   const inst = instruments.find((i) => i.venue === cfg.venue && i.symbol === cfg.symbol);
   const markNow = position?.mark ? Number(position.mark) : last?.close ?? null;
+  // on Hyperliquid only the trades the swarm opened can be changed from here
+  const readOnly = shown === "hl" && !follower?.positions?.find((p) => p.symbol === cfg.symbol)?.managed;
   const lv = useLevelDrag({ box, chart: chartRef, series: candleRef, position, mark: markNow,
-    tick: inst?.tick_size, theme });
+    tick: inst?.tick_size, theme, readOnly });
   const feeTaker = Number(inst?.fee_taker ?? 0.00055);
 
   // agent entry/exit markers (from the decision log) and manual trades
@@ -256,7 +258,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
               : "gateway недоступен"}
           </div>
         )}
-        {position && <LevelOverlay position={position} mark={markNow} feeTaker={feeTaker} {...lv} />}
+        {position && <LevelOverlay readOnly={readOnly} position={position} mark={markNow} feeTaker={feeTaker} {...lv} />}
       </div>
     </div>
   );
