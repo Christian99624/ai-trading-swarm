@@ -155,7 +155,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   const inst = instruments.find((i) => i.venue === cfg.venue && i.symbol === cfg.symbol);
   const markNow = position?.mark ? Number(position.mark) : last?.close ?? null;
   const lv = useLevelDrag({ box, chart: chartRef, series: candleRef, position, mark: markNow,
-    tick: inst?.tick_size, theme, readOnly: onHyro });
+    tick: inst?.tick_size, theme });
   const feeTaker = Number(inst?.fee_taker ?? 0.00055);
 
   // agent entry/exit markers (from the decision log) and manual trades
@@ -260,7 +260,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
               : "gateway недоступен"}
           </div>
         )}
-        {position && <LevelOverlay position={position} mark={markNow} feeTaker={feeTaker} readOnly={onHyro} {...lv} />}
+        {position && <LevelOverlay position={position} mark={markNow} feeTaker={feeTaker} prop={onHyro} {...lv} />}
       </div>
     </div>
   );

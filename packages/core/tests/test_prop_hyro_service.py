@@ -323,3 +323,76 @@ async def test_journal_links_decision_and_books_result(monkeypatch):
     assert await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT") is None
     done = M.S.loads((await f.bus.r.lrange(M.CLOSED, 0, 0))[0])
     assert D(done["pnl"]) == D("-21.09") and D(done["exit_price"]) == D("98") and done["decision_id"]
+
+
+async def open_sol(f):
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == D("10.00")
+
+
+async def test_stop_set_by_hand_is_kept_when_main_stop_moves(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    res = await f.command({"id": "1", "op": "protect", "symbol": "SOLUSDT", "stop_loss": "99"})
+    assert res["ok"] and f.client.pos["SOLUSDT"]["sl"] == D("99") and f.client.pos["SOLUSDT"]["tp"] == D("106")
+    f.rows["bybit:SOLUSDT"] = row(sl="98.5", tp="107")  # trailing on the main account
+    await f.sync()
+    # own stop stays, the take still follows the main account (it was not set by hand)
+    assert f.client.pos["SOLUSDT"]["sl"] == D("99") and f.client.pos["SOLUSDT"]["tp"] == D("107")
+    st = await f.bus.get_json(M.STATUS)
+    assert st["positions"][0]["manual"] is True
+
+
+async def test_stop_on_wrong_side_rejected(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    res = await f.command({"id": "1", "op": "protect", "symbol": "SOLUSDT", "stop_loss": "101"})
+    assert not res["ok"] and f.client.pos["SOLUSDT"]["sl"] == D("98")
+
+
+async def test_partial_close_by_hand_then_follows_only_the_close(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    res = await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "0.5"})
+    assert res["ok"] and f.client.pos["SOLUSDT"]["size"] == D("5.00")
+    await f.sync()  # not topped back up
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "25"}}  # main closes half: not repeated on a manual coin
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == D("5.00")
+    f.main["positions"], f.rows = {}, {}  # main closes: the prop follows
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == 0 and await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None
+
+
+async def test_full_close_by_hand_is_not_reopened(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    assert (await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"}))["ok"]
+    await f.sync()
+    assert "SOLUSDT" not in {p["symbol"] for p in await f.client.positions()}
+    assert len(f.client.orders) == 2
+
+
+async def test_too_small_part_rejected(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    f.client.pos["SOLUSDT"]["size"] = D("0.03")
+    res = await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "0.25"})
+    assert not res["ok"] and len(f.client.orders) == 1
+
+
+async def test_auto_breakeven_on_prop(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.bus.r.hset(M.AUTO_BE, "SOLUSDT", M.S.dumps({"side": "Buy", "trigger": "101", "stop": "99.5"}))
+    await f.sync()  # mark 100 < trigger 101: waits
+    assert f.client.pos["SOLUSDT"]["sl"] == D("98")
+    assert (await f.bus.get_json(M.STATUS))["positions"][0]["auto_breakeven"]["trigger"] == "101"
+    await f.bus.r.hset(M.AUTO_BE, "SOLUSDT", M.S.dumps({"side": "Buy", "trigger": "100", "stop": "99.5"}))
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["sl"] == D("99.5") and await f.bus.r.hget(M.AUTO_BE, "SOLUSDT") is None
+    await f.sync()  # the main account's stop (98) does not undo it
+    assert f.client.pos["SOLUSDT"]["sl"] == D("99.5")

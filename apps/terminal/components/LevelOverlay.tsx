@@ -9,12 +9,14 @@ import type { DragState, PendingLevel } from "./useLevelDrag";
 
 /** Position box on a chart pane: stop / take with their USDT result, the live drag tooltip, save status. */
 export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, confirm, cancel, saving, error,
-  clearError, addLevel, readOnly = false }: {
+  clearError, addLevel, readOnly = false, prop = false }: {
   position: Position; mark: number | null; feeTaker: number;
   dragView: DragState | null; pending: PendingLevel | null; confirm: () => void; cancel: () => void;
   saving: LevelKind | null; error: string | null;
   clearError: () => void; addLevel: (kind: LevelKind, price: number) => void;
   readOnly?: boolean;
+  /** a HyroTrader prop position: changes go to the prop account only */
+  prop?: boolean;
 }) {
   const long = p.side === "buy";
   const entry = Number(p.avg_entry);
@@ -49,10 +51,12 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, c
   return (
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
-        title={readOnly ? "Проп-счёт: стоп и тейк повторяют основной счёт, здесь их не двигают"
+        title={readOnly ? "Только просмотр" : prop
+          ? "Проп-счёт: стоп и тейк можно тянуть, после подтверждения они уйдут на проп-счёт и дальше не будут копироваться с основного"
           : "Линии стопа и тейка на графике можно тянуть мышкой или пальцем: после подтверждения новый уровень уходит на Bybit"}>
         <div>
-          {readOnly && <span className="text-accent font-semibold">ПРОП </span>}
+          {prop && <span className="text-accent font-semibold">ПРОП </span>}
+          {prop && p.manual && <span className="text-accent">вручную </span>}
           <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"} {p.qty}</span>{" "}
           <span className={pnlClass(p.unrealized_pnl)}>{signed(p.unrealized_pnl)} USDT</span>
         </div>

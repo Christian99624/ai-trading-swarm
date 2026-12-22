@@ -44,24 +44,33 @@ export function useHyroPoll() {
   }, [setHyro]);
 }
 
+/** After a change on the prop account: show the service's fresh status right away. */
+export async function refreshHyro() {
+  try { useAccount.getState().setHyro(await api.hyro()); } catch { /* the 5 s poll will catch up */ }
+}
+
+export const isHyro = (p: { id: string }) => p.id.startsWith("hyro:");
+
 const level = (v?: string | null) => (v && Number(v) > 0 ? v : null);
 
-/** The prop account's open position on a coin, in the shape the chart draws. Read-only: its id is not a row of
- *  the main account, and the prop service moves its stop / take itself. */
+/** The prop account's open position on a coin, in the shape the chart and the position buttons use. Its id is
+ *  `hyro:<symbol>`: lib/api sends stop / take, close and auto-breakeven for it to the prop service. */
 export function hyroPosition(h: HyroStatus | null, symbol: string): Position | undefined {
   const p = h?.positions?.find((x) => x.symbol === symbol);
   if (!p) return undefined;
   return { id: `hyro:${symbol}`, venue: "bybit", symbol, side: p.side === "Buy" ? "buy" : "sell", qty: p.size,
     avg_entry: p.avg_price ?? "0", stop_loss: level(p.stop_loss), take_profit: level(p.take_profit),
     realized_pnl: "0", fees: "0", opened_at: "", closed_at: null, exit_price: null, close_reason: null,
-    source: "hyro", mark: level(p.mark), unrealized_pnl: p.unrealized_pnl ?? null };
+    source: "hyro", mark: level(p.mark), unrealized_pnl: p.unrealized_pnl ?? null,
+    auto_breakeven: p.auto_breakeven ?? null, manual: !!p.manual };
 }
 
+const ORDER_KINDS = new Set(["open", "add", "reduce", "close"]); // not "skip", "manual" (stop/take), "auto_be"
 const DRY = "проверка без ордеров"; // detail prefix services/prop_hyro gives to orders it did not send
 
 /** Orders really sent to the prop account for a coin, oldest first (the service keeps the last 20). */
 export function hyroOrders(h: HyroStatus | null, symbol: string) {
-  return (h?.actions ?? []).filter((a) => a.symbol === symbol && a.ok && a.kind !== "skip"
+  return (h?.actions ?? []).filter((a) => a.symbol === symbol && a.ok && ORDER_KINDS.has(a.kind)
     && !a.detail.startsWith(DRY)).reverse();
 }
 

@@ -82,6 +82,7 @@ export function LevelChanges({ p, changes }: { p: Position; changes: LevelChange
 export function PositionLine({ p }: { p: Position }) {
   return (
     <span>
+      {p.id.startsWith("hyro:") && <b className="text-accent">Проп HyroTrader · </b>}
       <b>{p.symbol.replace(/USDT$/, "")}</b>{" "}
       <span className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</span>{" "}
       {p.qty} · вход {fmtPrice(p.avg_entry)}

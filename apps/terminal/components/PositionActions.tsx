@@ -7,6 +7,7 @@
  */
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { isHyro, refreshHyro } from "@/lib/account";
 import { breakevenStop, money, pnlAt, priceForPnl } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -31,7 +32,7 @@ export function PositionActions({ p, compact = false }: { p: Position; compact?:
   const beReady = mark != null && (long ? mark > be : mark < be);
   const beTighter = sl == null || (long ? be > sl : be < sl);
   const btn = `btn bg-panel2 border border-line ${compact ? "!px-1.5 !py-0 text-[10px]" : "!py-0.5"}`;
-  const done = async () => { setAsk(null); await refresh(); };
+  const done = async () => { setAsk(null); await (isHyro(p) ? refreshHyro() : refresh()); };
 
   return (
     <span className={`inline-flex items-center ${compact ? "flex-wrap gap-1" : "gap-1.5 whitespace-nowrap"}`}>
@@ -87,7 +88,7 @@ function CloseDialog({ p, fraction, onDone, onCancel }: {
     <ConfirmDialog title={full ? "Закрыть позицию по рынку?" : `Закрыть ${fraction * 100}% позиции?`}
       subtitle={<PositionLine p={p} />} okText="Закрыть" danger onCancel={onCancel}
       onOk={async () => {
-        const r = await api.closePosition(p.venue, p.symbol, fraction);
+        const r = await api.closeAny(p, fraction);
         if (r.status === "rejected") throw new Error(r.reason ?? "отклонено");
         await onDone();
       }}>

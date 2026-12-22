@@ -1,7 +1,7 @@
 "use client";
 
 import { CoinLink } from "@/components/CoinLink";
-import { useAccount } from "@/lib/account";
+import { isHyro, refreshHyro, useAccount } from "@/lib/account";
 import { HyroPositionsTable } from "./Hyro";
 import { useEffect, useState } from "react";
 import { ConfirmDialog, LevelChanges, PositionLine, type LevelChange } from "./ConfirmChange";
@@ -37,8 +37,11 @@ export function BottomTabs({ sized = false }: { sized?: boolean }) {
       </div>
       <div className="overflow-auto flex-1 min-h-0">
         {tab === "Позиции" && onHyro && hyro && <>
-          <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки. Основной счёт: переключатель вверху.</div>
-          <HyroPositionsTable st={hyro} />
+          <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки.
+            Если поменять стоп, тейк или закрыть часть здесь, эта позиция дальше ведётся вручную: её стоп и тейк больше не
+            копируются с основного счёта, но при закрытии основной позиции она закроется тоже.</div>
+          <HyroPositionsTable st={hyro} actions={(p) => (
+            <span className="inline-flex gap-2 items-center"><Protect p={p} /><PositionActions p={p} /></span>)} />
         </>}
         {tab === "Позиции" && !onHyro && <>
           <PositionsTable rows={positions} hasLimits={openOrders.length > 0} />
@@ -84,7 +87,7 @@ function Protect({ p }: { p: Position }) {
     for (const c of changes) if (c.after != null) body[c.kind === "sl" ? "stop_loss" : "take_profit"] = String(c.after);
     await api.protect(p.id, body);
     setAsk(null);
-    await refresh();
+    await (isHyro(p) ? refreshHyro() : refresh());
   }
   return (
     <span className="inline-flex gap-1 items-center">

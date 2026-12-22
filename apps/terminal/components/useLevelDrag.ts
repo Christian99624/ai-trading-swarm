@@ -11,6 +11,7 @@
 import { LineStyle, type IChartApi, type IPriceLine, type ISeriesApi } from "lightweight-charts";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { api } from "@/lib/api";
+import { isHyro, refreshHyro } from "@/lib/account";
 import { clampLevel, levelTitle, toTick, type LevelKind } from "@/lib/levels";
 import { useStore } from "@/lib/store";
 import { C } from "@/lib/theme";
@@ -107,7 +108,7 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme, 
     setError(null);
     try {
       await api.protect(p.id, kind === "sl" ? { stop_loss: String(price) } : { take_profit: String(price) });
-      await refresh();
+      await (isHyro(p) ? refreshHyro() : refresh());
     } catch (e) {
       shown.current[kind] = before;
       const s = series.current, l = lines.current[kind];
