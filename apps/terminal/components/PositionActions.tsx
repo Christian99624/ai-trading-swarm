@@ -86,6 +86,10 @@ function CloseDialog({ p, fraction, onDone, onCancel }: {
   const part = fraction >= 1 ? qty : lot > 0 ? Math.floor((qty * fraction) / lot + 1e-9) * lot : qty * fraction;
   const upnl = Number(p.unrealized_pnl ?? 0) * (part / (qty || 1));
   const full = fraction >= 1;
+  // closing a swarm trade by hand pauses the coin; a prop position doesn't say who opened it
+  const pause = p.id.startsWith("hyro:") ? "Если сделку открыл рой, сам он эту монету на пропе 4 часа не откроет."
+    : p.id.startsWith("hl:") ? "Сам рой эту монету на Hyperliquid 4 часа не откроет."
+    : p.decision_id ? "Сам рой эту монету 4 часа не откроет." : null;
   return (
     <ConfirmDialog title={full ? "Закрыть позицию по рынку?" : `Закрыть ${fraction * 100}% позиции?`}
       subtitle={<PositionLine p={p} />} okText="Закрыть" danger onCancel={onCancel}
@@ -104,6 +108,7 @@ function CloseDialog({ p, fraction, onDone, onCancel }: {
       </div>
       <div className="text-dim">{full ? "Стоп и тейк снимутся вместе с позицией." : "Стоп и тейк остаются на оставшейся части."}
         {" "}Итог может немного отличаться из-за проскальзывания и комиссии.</div>
+      {full && pause && <div className="text-dim">{pause}</div>}
     </ConfirmDialog>
   );
 }
