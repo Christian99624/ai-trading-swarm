@@ -63,7 +63,7 @@ Override the program figures with `HYRO_DAILY_DD` / `HYRO_MAX_DD` if your dashbo
 
 Status: `GET /api/v1/prop/hyro` (Redis `hyro:status`).
 
-## Challenge simulator (Лаборатория → Челлендж)
+## Challenge simulator (menu «Симулятор», also Лаборатория → Челлендж)
 
 Answers «would the swarm have passed Two-Step, and in how many days». `services/lab/prop_job.py` takes what trades
 now (live lab strategies with their coins and risk, the agents' setups that are on), replays it on the lab's Bybit

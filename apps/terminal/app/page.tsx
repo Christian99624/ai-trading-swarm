@@ -6,7 +6,7 @@ import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
 import { HomePage } from "@/components/HomePage";
 import { initTheme } from "@/lib/theme";
-import { LabPage } from "@/components/LabPage";
+import { LabPage, SimulatorPage } from "@/components/LabPage";
 import { BuilderPage } from "@/components/BuilderPage";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
@@ -73,6 +73,7 @@ export default function Terminal() {
           <LabPage />
         </div>
       )}
+      {nav.view === "simulator" && <div className="flex-1 min-h-0 overflow-auto"><SimulatorPage /></div>}
       {nav.view === "builder" && (
         <div className="flex-1 min-h-0 overflow-auto">
           <PageHero index="III.02" crumb="КОНСТРУКТОР / МОИ СТРАТЕГИИ" title="Конструктор стратегий" tail=" · без кода" />
