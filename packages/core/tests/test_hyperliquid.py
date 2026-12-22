@@ -282,6 +282,28 @@ async def test_dry_run_sends_nothing(svc):
     assert st["missing"] == ["TAOUSDT"]
 
 
+@pytest.mark.parametrize(("params", "qty"), [({"hl_risk_mult": 0.25, "risk_mult": 0.1}, "0.11"), (None, "0.46"),
+                                             ({"risk_mult": 0.25}, "0.46"), ({"hl_risk_mult": 3}, "0.46"),
+                                             ({"hl_risk_mult": 0}, None)])
+async def test_strategy_can_trade_at_a_share_of_the_risk(svc, params, qty):
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            pass
+
+        async def scalar(self, q):
+            return params
+
+    svc.Session = Session
+    r = row()
+    r.decision_id = uuid.uuid4()
+    svc.set_main(r)
+    await svc.sync()
+    assert svc.client.orders == ([(True, D(qty), False)] if qty else [])
+
+
 @pytest.mark.parametrize("change", ["old", "kill", "paused", "day", "small", "past_stop", "foreign"])
 async def test_not_opened(svc, change):
     svc.set_main(row(age_s=300 if change == "old" else 5, sl="85" if change == "small" else "98"))
