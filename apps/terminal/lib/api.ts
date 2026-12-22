@@ -2,6 +2,7 @@ import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
   AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroConfig, HyroStatus, HyroTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
+import type { MarketPulse } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -33,6 +34,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export interface OrderInput {
   venue: Venue; symbol: string; side: Side; type: "market" | "limit"; qty: string;
   price?: string; stop_loss?: string; take_profit?: string; reduce_only?: boolean;
+  /** Limit orders: minutes until an unfilled order is cancelled. */
+  valid_minutes?: number;
 }
 
 const hyroSym = (id: string) => (id.startsWith("hyro:") ? encodeURIComponent(id.slice(5)) : null);
@@ -42,6 +45,7 @@ export const api = {
   candles: (venue: Venue, symbol: string, tf: string, limit = 500) =>
     req<Candle[]>(`/market/candles?venue=${venue}&symbol=${symbol}&tf=${tf}&limit=${limit}`),
   book: (venue: Venue, symbol: string) => req<Book>(`/market/orderbook/${venue}/${symbol}`),
+  pulse: (venue: Venue, symbol: string) => req<MarketPulse>(`/market/pulse?venue=${venue}&symbol=${symbol}`),
   instruments: () => req<Instrument[]>("/market/instruments"),
   venues: () => req<VenueStatus[]>("/venues"),
   bybitDemo: () => req<BybitDemoStatus>("/bybit-demo"),

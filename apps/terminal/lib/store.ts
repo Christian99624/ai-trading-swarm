@@ -11,6 +11,8 @@ export interface LogEntry {
   id: number; ts: number; kind: "order" | "risk" | "system" | "agent" | "bot"; text: string; tone: "up" | "down" | "warn" | "dim";
   /** Entries with a key are updated in place (one journal line per decision round). */
   key?: string;
+  /** An agent line about a real entry or exit: the journal's «Сделки» filter shows it with the orders. */
+  trade?: boolean;
 }
 
 export interface Selection { venue: Venue; symbol: string; side?: Side; price?: number }
@@ -107,7 +109,7 @@ export const useStore = create<State>((set, get) => ({
         ? `ВХОД ${d.side === "buy" ? "LONG" : "SHORT"} ${d.symbol} @ ${d.price}`
         : d.action === "closed" ? `ЗАКРЫТА ${d.symbol} · ${d.r_multiple}R · ${d.net_pnl} USDT`
         : `EXIT ${d.symbol} · ${d.rationale}`;
-      pushLog({ kind: "agent", tone: kind === "entry" ? "up" : "dim", text });
+      pushLog({ kind: "agent", tone: kind === "entry" ? "up" : "dim", text, trade: true });
       if (d.action === "closed") void get().refreshAgents();
     }
   },
