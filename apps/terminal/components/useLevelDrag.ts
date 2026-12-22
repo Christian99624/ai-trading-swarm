@@ -5,7 +5,7 @@
  *
  * lightweight-charts has no draggable price lines, so the pane catches mouse/touch presses near the SL or TP
  * line in the capture phase (before the chart pans) and moves the line with the pointer. On release the new level
- * waits for «Подтвердить» (or Enter; «Отмена» / Esc puts the line back); only then it is saved through
+ * waits in a confirmation pop-up («Применить»; «Отмена» / Esc puts the line back); only then it is saved through
  * PATCH /positions/{id} and the execution service moves the stop/take on Bybit.
  */
 import { LineStyle, type IChartApi, type IPriceLine, type ISeriesApi } from "lightweight-charts";
@@ -134,21 +134,6 @@ export function useLevelDrag({ box, chart, series, position, mark, tick, theme }
     setPending(null);
     void save(pd.kind, pd.price, pd.before);
   };
-
-  // Enter confirms, Esc cancels while an edit waits
-  useEffect(() => {
-    if (!pending) return;
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      // a focused field or button handles its own keys (Enter on «Отмена» must cancel, not confirm)
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (t?.tagName === "BUTTON" && e.key === "Enter") return;
-      if (e.key === "Escape") cancel();
-      else if (e.key === "Enter") confirm();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
 
   /** Add a missing SL or TP at `price` (button in the pane); waits for confirmation like a drag. */
   const addLevel = (kind: LevelKind, price: number) => {

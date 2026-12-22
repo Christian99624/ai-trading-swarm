@@ -113,3 +113,38 @@ async def test_move_stop_and_take(stack):
     assert (await client.patch(f"/api/v1/positions/{pid}", json={"take_profit": "99500"})).status_code == 400
     pos = (await client.get("/api/v1/positions")).json()[0]
     assert D(pos["stop_loss"]) == D("99000") and D(pos["take_profit"]) == D("104000")
+
+
+async def test_partial_close_and_auto_breakeven(stack):
+    """25/50/75% buttons close a lot-rounded share; auto-breakeven moves the stop once the mark reaches the trigger."""
+    bus, client, exe = stack
+    assert (await order(client, qty="0.04", stop_loss="98010"))["status"] == "filled"
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    half = await client.post("/api/v1/positions/binance/BTCUSDT/close?fraction=0.5")
+    assert half.json()["status"] == "filled", half.text
+    for _ in range(30):
+        pos = (await client.get("/api/v1/positions")).json()[0]
+        if D(pos["qty"]) == D("0.02"):
+            break
+        await asyncio.sleep(0.1)
+    assert D(pos["qty"]) == D("0.02")
+    # a share below min_qty (or leaving less than it) is refused
+    assert (await client.post("/api/v1/positions/binance/BTCUSDT/close?fraction=0.01")).status_code == 400
+
+    # trigger below breakeven is refused; a valid one is stored and shown on the position
+    low = await client.put(f"/api/v1/positions/{pos['id']}/auto-breakeven", json={"trigger": "100000"})
+    assert low.status_code == 400
+    ok = await client.put(f"/api/v1/positions/{pos['id']}/auto-breakeven", json={"trigger": "100500"})
+    assert ok.status_code == 200, ok.text
+    be = D(ok.json()["stop"])
+    assert be > D(pos["avg_entry"])
+    assert (await client.get("/api/v1/positions")).json()[0]["auto_breakeven"]["trigger"] == "100500"
+
+    await set_market(bus, bid=D("100600"), ask=D("100620"))  # mark 100610 >= trigger
+    for _ in range(50):
+        pos = (await client.get("/api/v1/positions")).json()[0]
+        if pos["stop_loss"] and D(pos["stop_loss"]) == be:
+            break
+        await asyncio.sleep(0.1)
+    assert D(pos["stop_loss"]) == be
+    assert pos["auto_breakeven"] is None  # applied once, then removed

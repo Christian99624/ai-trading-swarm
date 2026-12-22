@@ -15,6 +15,7 @@ Run: python -m services.execution.main
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -27,6 +28,7 @@ from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
     Account,
+    AuditLogRow,
     BalanceSnapshotRow,
     FillRow,
     OrderRow,
@@ -377,6 +379,44 @@ class ExecutionService:
         log.info("protective_close", symbol=symbol, reason=reason)
         await self.execute(order, abs(pos.qty), abs(pos.qty), close_reason=reason)
 
+    # ---- auto breakeven (set by the person per position) ---------------------------------
+
+    async def auto_breakeven(self, marks: dict[str, Decimal]) -> None:
+        """Once the mark reaches a position's trigger, move its stop to the stored breakeven price.
+
+        Rules live in the Redis hash ``S.AUTO_BE`` (set from the terminal). A stop only gets tighter; the rule is
+        removed once applied or when its position is gone. The exchange engine pushes the new stop to Bybit on its
+        next protection sync.
+        """
+        rules = await self.bus.r.hgetall(S.AUTO_BE)
+        for pid_raw, raw in rules.items():
+            pid = pid_raw.decode() if isinstance(pid_raw, bytes) else pid_raw
+            try:
+                rule = json.loads(raw)
+                mark = marks.get(f"{rule['venue']}:{rule['symbol']}")
+                async with self.Session() as s:
+                    row = await s.get(PositionRow, uuid.UUID(pid))
+                    if row is None or row.closed_at is not None:
+                        await self.bus.r.hdel(S.AUTO_BE, pid)
+                        continue
+                    if not mark:
+                        continue
+                    long, trigger, stop = row.side == "buy", Decimal(rule["trigger"]), Decimal(rule["stop"])
+                    if (mark < trigger) if long else (mark > trigger):
+                        continue
+                    tighter = row.stop_loss is None or ((stop > row.stop_loss) if long else (stop < row.stop_loss))
+                    valid = (mark > stop) if long else (mark < stop)
+                    if tighter and valid:
+                        before = str(row.stop_loss)
+                        row.stop_loss = stop
+                        s.add(AuditLogRow(actor="user:auto_breakeven", action="position_protect", target=pid,
+                                          before={"stop_loss": before}, after={"stop_loss": str(stop)}))
+                        await s.commit()
+                        log.info("auto_breakeven", symbol=row.symbol, stop=str(stop), mark=str(mark))
+                    await self.bus.r.hdel(S.AUTO_BE, pid)
+            except Exception as e:  # one bad rule must not stop the loop
+                log.warning("auto_breakeven_failed", position=pid, error=str(e))
+
     # ---- portfolio ------------------------------------------------------------------
 
     async def refresh_marks(self) -> None:
@@ -437,6 +477,7 @@ class ExecutionService:
             await asyncio.sleep(1)
             try:
                 await self.refresh_marks()
+                await self.auto_breakeven({k: v for k, v in self.marks.items()})
                 st = await self.publish_portfolio()
                 n += 1
                 if n % 60 == 0:

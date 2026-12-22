@@ -72,3 +72,27 @@ export function money(v: number): string {
 export function levelTitle(kind: LevelKind, p: Pick<Position, "side" | "qty" | "avg_entry">, price: number): string {
   return `${kind === "sl" ? "SL" : "TP"} ${money(pnlAt(p, price))} USDT`;
 }
+
+/** Expected slippage on the stop order, as in the Exit Agent and the Strategy Lab. */
+export const BE_SLIPPAGE = 0.0002;
+
+/**
+ * Breakeven stop: the trade nets zero after the entry fee, the exit fee and slippage, rounded in our favour.
+ * Mirrors `breakeven()` in swarm_core/agents/exit.py (the server computes the auto-breakeven stop with it).
+ */
+export function breakevenStop(p: Pick<Position, "side" | "avg_entry">, feeTaker: number, tick: string | number): number {
+  const e = Number(p.avg_entry), t = Number(tick);
+  const decimals = (String(tick).split(".")[1] ?? "").replace(/0+$/, "").length;
+  if (p.side === "buy") {
+    const raw = (e * (1 + feeTaker)) / (1 - feeTaker - BE_SLIPPAGE);
+    return t > 0 ? Number((Math.ceil(raw / t - 1e-9) * t).toFixed(decimals)) : raw;
+  }
+  const raw = (e * (1 - feeTaker)) / (1 + feeTaker + BE_SLIPPAGE);
+  return t > 0 ? Number((Math.floor(raw / t + 1e-9) * t).toFixed(decimals)) : raw;
+}
+
+/** Price at which the position shows `usd` of profit (gross), e.g. the auto-breakeven trigger. */
+export function priceForPnl(p: Pick<Position, "side" | "qty" | "avg_entry">, usd: number): number {
+  const qty = Math.abs(Number(p.qty));
+  return Number(p.avg_entry) + (p.side === "buy" ? 1 : -1) * (qty > 0 ? usd / qty : 0);
+}

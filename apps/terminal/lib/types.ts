@@ -30,6 +30,8 @@ export interface Position {
   stop_loss: string | null; take_profit: string | null; realized_pnl: string; fees: string;
   opened_at: string; closed_at: string | null; exit_price: string | null; close_reason: string | null;
   source: string; mark?: string | null; unrealized_pnl?: string | null; net_pnl?: string;
+  /** Set by the person: the stop moves to `stop` (breakeven after fees) once the mark reaches `trigger`. */
+  auto_breakeven?: { trigger: string; stop: string } | null;
 }
 
 export interface Order {

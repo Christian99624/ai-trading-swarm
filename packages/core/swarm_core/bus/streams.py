@@ -43,6 +43,10 @@ def mark_key(venue: str, symbol: str) -> str:
     return f"md:mark:{venue}:{symbol}"
 
 
+# position id -> {"venue", "symbol", "side", "trigger", "stop"}: move the stop to `stop` once the mark reaches `trigger`
+AUTO_BE = "positions:auto_breakeven"
+
+
 def managed_key(venue: str, symbol: str) -> str:
     return f"agents:managed:{venue}:{symbol}"
 

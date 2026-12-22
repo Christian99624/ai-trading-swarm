@@ -3,6 +3,8 @@
 import { defaultSl, defaultTp, money, movePct, netPnlAt, pnlAt, type LevelKind } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import type { Position } from "@/lib/types";
+import { PositionActions } from "./PositionActions";
+import { ConfirmDialog, LevelChanges, PositionLine } from "./ConfirmChange";
 import type { DragState, PendingLevel } from "./useLevelDrag";
 
 /** Position box on a chart pane: stop / take with their USDT result, the live drag tooltip, save status. */
@@ -45,7 +47,7 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, c
   return (
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
-        title="Линии стопа и тейка на графике можно тянуть мышкой или пальцем: после «Подтвердить» новый уровень уходит на Bybit">
+        title="Линии стопа и тейка на графике можно тянуть мышкой или пальцем: после подтверждения новый уровень уходит на Bybit">
         <div>
           <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"} {p.qty}</span>{" "}
           <span className={pnlClass(p.unrealized_pnl)}>{signed(p.unrealized_pnl)} USDT</span>
@@ -53,13 +55,21 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, c
         {row("sl")}
         {row("tp")}
         {tpR != null && !pending && <div className="text-dim">тейк/стоп {tpR.toFixed(1)}R</div>}
-        {pending && !dragView && <Confirm p={p} pd={pending} feeTaker={feeTaker} onOk={confirm} onCancel={cancel} />}
+        <div className="pt-0.5"><PositionActions p={p} compact /></div>
+        {pending && !dragView && <span className="text-dim">ждёт подтверждения…</span>}
         {error && (
           <div className="text-down max-w-[260px]">
             {error} <button className="text-dim underline" onClick={clearError}>ок</button>
           </div>
         )}
       </div>
+      {pending && !dragView && (
+        <ConfirmDialog title={pending.kind === "sl" ? "Изменить стоп?" : "Изменить тейк?"} subtitle={<PositionLine p={p} />}
+          onOk={confirm} onCancel={cancel}>
+          <LevelChanges p={p} changes={[{ kind: pending.kind, before: pending.before, after: pending.price }]} />
+          <div className="text-dim">С комиссией: {money(netPnlAt(p, pending.price, feeTaker))} USDT</div>
+        </ConfirmDialog>
+      )}
       {dragView && (
         <div className="absolute right-[72px] z-20 -translate-y-1/2 pointer-events-none text-[11px] bg-panel border border-line rounded px-2 py-1 shadow tabular-nums"
           style={{ top: Math.max(dragView.y, 44) }}>
@@ -81,29 +91,5 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, c
         </div>
       )}
     </>
-  );
-}
-
-/** The unconfirmed new level: old → new, its USDT, and the two buttons. Nothing goes to Bybit before «Подтвердить». */
-function Confirm({ p, pd, feeTaker, onOk, onCancel }: {
-  p: Position; pd: PendingLevel; feeTaker: number; onOk: () => void; onCancel: () => void;
-}) {
-  const name = pd.kind === "sl" ? "стоп" : "тейк";
-  const usd = pnlAt(p, pd.price);
-  return (
-    <div className="mt-1 pt-1 border-t border-line space-y-1">
-      <div className="tabular-nums">
-        <span className="text-dim">{pd.before == null ? `Новый ${name}` : `Перенести ${name}`}</span>{" "}
-        {pd.before != null && <><span className="text-dim line-through">{fmtPrice(pd.before)}</span> → </>}
-        <span className="font-semibold">{fmtPrice(pd.price)}</span>{" "}
-        <span className={`font-semibold ${pnlClass(usd)}`}>{money(usd)} USDT</span>
-        <span className="text-dim"> · с комиссией {money(netPnlAt(p, pd.price, feeTaker))}</span>
-      </div>
-      <div className="flex gap-1.5">
-        <button className="btn !py-0.5 !px-2 bg-accent text-white rounded" onClick={onOk}>Подтвердить</button>
-        <button className="btn !py-0.5 !px-2 bg-panel2 border border-line rounded" onClick={onCancel}>Отмена</button>
-        <span className="text-dim self-center max-md:hidden">Enter / Esc</span>
-      </div>
-    </div>
   );
 }

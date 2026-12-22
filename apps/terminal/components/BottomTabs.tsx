@@ -2,6 +2,8 @@
 
 import { CoinLink } from "@/components/CoinLink";
 import { useEffect, useState } from "react";
+import { ConfirmDialog, LevelChanges, PositionLine, type LevelChange } from "./ConfirmChange";
+import { PositionActions } from "./PositionActions";
 import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
@@ -48,30 +50,51 @@ export function BottomTabs() {
 function Protect({ p }: { p: Position }) {
   const [sl, setSl] = useState(p.stop_loss ?? "");
   const [tp, setTp] = useState(p.take_profit ?? "");
+  const [ask, setAsk] = useState<LevelChange[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const refresh = useStore((s) => s.refresh);
   // a stop/take dragged on the chart (or moved by the Exit agent) shows up here too
   useEffect(() => { setSl(p.stop_loss ?? ""); }, [p.stop_loss]);
   useEffect(() => { setTp(p.take_profit ?? ""); }, [p.take_profit]);
-  async function save() {
-    try {
-      await api.protect(p.id, { stop_loss: sl || undefined, take_profit: tp || undefined });
-      setErr(null);
-      await refresh();
-    } catch (e) { setErr((e as Error).message); }
+  // «OK» only opens the confirmation; nothing is sent until «Применить»
+  function review() {
+    const num = (v: string) => (v.trim() === "" ? null : Number(v.replace(",", ".")));
+    const changes: LevelChange[] = [];
+    const nsl = num(sl), ntp = num(tp);
+    if ((nsl !== null && !Number.isFinite(nsl)) || (ntp !== null && !Number.isFinite(ntp))) { setErr("не число"); return; }
+    const osl = p.stop_loss != null ? Number(p.stop_loss) : null, otp = p.take_profit != null ? Number(p.take_profit) : null;
+    if (nsl !== null && nsl !== osl) changes.push({ kind: "sl", before: osl, after: nsl });
+    if (ntp !== null && ntp !== otp) changes.push({ kind: "tp", before: otp, after: ntp });
+    setErr(null);
+    if (changes.length) setAsk(changes);
+  }
+  async function apply(changes: LevelChange[]) {
+    const body: { stop_loss?: string; take_profit?: string } = {};
+    for (const c of changes) if (c.after != null) body[c.kind === "sl" ? "stop_loss" : "take_profit"] = String(c.after);
+    await api.protect(p.id, body);
+    setAsk(null);
+    await refresh();
   }
   return (
     <span className="inline-flex gap-1 items-center">
-      <input className="input !w-24 !py-0.5" value={sl} onChange={(e) => setSl(e.target.value)} placeholder="SL" />
-      <input className="input !w-24 !py-0.5" value={tp} onChange={(e) => setTp(e.target.value)} placeholder="TP" />
-      <button className="btn bg-panel2 border border-line !py-0.5" onClick={save}>OK</button>
+      <input className="input !w-24 !py-0.5" value={sl} onChange={(e) => setSl(e.target.value)} placeholder="SL"
+        onKeyDown={(e) => e.key === "Enter" && review()} />
+      <input className="input !w-24 !py-0.5" value={tp} onChange={(e) => setTp(e.target.value)} placeholder="TP"
+        onKeyDown={(e) => e.key === "Enter" && review()} />
+      <button className="btn bg-panel2 border border-line !py-0.5" onClick={review}>OK</button>
       {err && <span className="text-down" title={err}>!</span>}
+      {ask && (
+        <ConfirmDialog title={ask.length > 1 ? "Изменить стоп и тейк?" : ask[0].kind === "sl" ? "Изменить стоп?" : "Изменить тейк?"}
+          subtitle={<PositionLine p={p} />} onOk={() => apply(ask)}
+          onCancel={() => { setAsk(null); setSl(p.stop_loss ?? ""); setTp(p.take_profit ?? ""); }}>
+          <LevelChanges p={p} changes={ask} />
+        </ConfirmDialog>
+      )}
     </span>
   );
 }
 
 function PositionsTable({ rows, hasLimits }: { rows: Position[]; hasLimits: boolean }) {
-  const refresh = useStore((s) => s.refresh);
   if (!rows.length) return <Empty text={hasLimits ? "открытых позиций нет, ниже лимитные ордера, которые ждут исполнения"
     : "открытых позиций нет, лимитных ордеров в ожидании тоже нет"} />;
   return (
@@ -90,8 +113,7 @@ function PositionsTable({ rows, hasLimits }: { rows: Position[]; hasLimits: bool
             <td><Protect p={p} /></td>
             <td className="text-dim">{p.source}</td>
             <td className="text-dim">{time(p.opened_at)}</td>
-            <td><button className="btn bg-panel2 border border-line !py-0.5"
-              onClick={async () => { await api.closePosition(p.venue, p.symbol); await refresh(); }}>Закрыть</button></td>
+            <td><PositionActions p={p} /></td>
           </tr>
         ))}
       </tbody>
