@@ -57,31 +57,93 @@ async def test_get_waits_for_an_event():
     assert (await asyncio.wait_for(task, 1)).trade_id == "7"
 
 
+class SlowRedis:
+    """Pipelines are recorded; each round trip waits until ``open`` is set."""
+
+    def __init__(self):
+        self.open, self.sent, self.trips = asyncio.Event(), [], 0
+
+    def pipeline(self, transaction=False):
+        outer, cmds = self, []
+
+        class Pipe:
+            def set(self, key, value, ex=None):
+                cmds.append((key, value))
+
+            def xadd(self, stream, fields, maxlen=0, approximate=True):
+                cmds.append((stream, S.loads(fields["data"])))
+
+            async def execute(self):
+                outer.trips += 1
+                await outer.open.wait()
+                outer.sent += cmds
+
+        return Pipe()
+
+
+def service(monkeypatch) -> tuple[MarketDataService, SlowRedis]:
+    m, r = MarketDataService(), SlowRedis()
+    monkeypatch.setattr(m.bus, "r", r)
+    return m, r
+
+
+async def test_quotes_do_not_wait_for_redis(monkeypatch):
+    m, r = service(monkeypatch)
+    m.on_event(book("BTCUSDT", 1))
+    stuck = asyncio.create_task(m.out.flush())
+    await asyncio.sleep(0)
+    assert r.trips == 1 and not r.sent  # Redis hangs
+    for i in range(3):  # the feed goes on
+        m.on_event(trade(i))
+    for sec in (2, 3):
+        m.on_event(book("BTCUSDT", sec))
+    for close in ("4", "5"):
+        m.on_event(candle(0, close))
+    r.open.set()
+    await stuck
+    r.sent.clear()
+    await m.out.flush()
+    assert r.trips == 2 and len(m.out) == 0
+    by = {k: [v for key, v in r.sent if key == k] for k, _ in r.sent}
+    assert S.loads(by[S.book_key("bybit", "BTCUSDT")][0])["ts"].endswith("10:00:03Z")
+    assert [c["close"] for c in by[S.MD_CANDLES]] == ["5"]  # only the newest
+    assert [t["trade_id"] for t in by[S.MD_TRADES]] == ["0", "1", "2"]  # every trade, in order
+
+
+async def test_a_long_backlog_is_sent_in_parts(monkeypatch):
+    m, r = service(monkeypatch)
+    r.open.set()
+    for i in range(4500):
+        m.on_event(trade(i))
+    await m.out.flush()
+    assert r.trips == 3
+    assert [v["trade_id"] for k, v in r.sent if k == S.MD_TRADES] == [str(i) for i in range(4500)]
+
+
 async def test_quotes_do_not_wait_for_the_database(monkeypatch):
-    m = MarketDataService()
-    sent: list = []
+    m, r = service(monkeypatch)
+    r.open.set()
     stored = asyncio.Event()
 
     async def publish(stream, payload, kind="", maxlen=0):
-        sent.append((stream, payload))
-
-    async def set_json(key, value, ex=None):
-        pass
+        r.sent.append((stream, S.loads(S.dumps(payload))))
 
     async def slow_store(candles):
         await stored.wait()
 
     monkeypatch.setattr(m.bus, "publish", publish)
-    monkeypatch.setattr(m.bus, "set_json", set_json)
     monkeypatch.setattr(m, "upsert_candles", slow_store)
     writer = asyncio.create_task(m.writer())
-    await m.on_event(candle(0, "3", closed=True))
-    await m.on_event(candle(1, "4"))  # must not overtake the bar before it
-    await asyncio.wait_for(m.on_event(book("BTCUSDT", 1)), 1)
-    assert [s for s, _ in sent] == [S.MD_BOOK]
+    m.on_event(candle(0, "2"))
+    m.on_event(candle(0, "3", closed=True))  # the waiting forming version is dropped
+    m.on_event(candle(1, "4"))  # must not overtake the bar before it
+    m.on_event(book("BTCUSDT", 1))
+    await m.out.flush()
+    assert [s for s, _ in r.sent if s.startswith("md.")] == [S.MD_BOOK]
     stored.set()
     while m._closing:  # noqa: ASYNC110
         await asyncio.sleep(0)
-    await m.on_event(candle(1, "5"))
+    m.on_event(candle(1, "5"))
+    await m.out.flush()
     writer.cancel()
-    assert [(p.closed, p.close) for s, p in sent if s == S.MD_CANDLES] == [(True, D(3)), (False, D(5))]
+    assert [(p["closed"], p["close"]) for s, p in r.sent if s == S.MD_CANDLES] == [(True, "3"), (False, "5")]

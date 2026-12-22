@@ -58,6 +58,9 @@ class FakeRedis:
     async def ltrim(self, k, a, b):
         self.lists[k] = self.lists.get(k, [])[a:b + 1]
 
+    async def lset(self, k, i, v):
+        self.lists[k][i] = v
+
     async def lrange(self, k, a, b):
         return self.lists.get(k, [])[a:b + 1]
 
@@ -129,7 +132,7 @@ def follower(monkeypatch, dry=False, **cfg):
                             hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
     f.bus, f.client = FakeBus(), FakeProp()
     f.rules = make_rules("two_step", D("10000"))
-    f.challenge, f.config_at, f.days_at = Challenge(initial=D("10000")), 0.0, -1e9
+    f.challenge, f.config_at, f.days_at, f.results_at = Challenge(initial=D("10000")), 0.0, -1e9, -1e9
 
     async def no_config(loop_t):
         return None
@@ -510,3 +513,27 @@ async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch)
     f.main["positions"], f.rows = {}, {}
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def test_late_closed_pnl_record_still_gives_the_result(monkeypatch):
+    f = follower(monkeypatch)
+    now = datetime.now(UTC)
+    opened, closed = now - timedelta(hours=5), now - timedelta(hours=2)
+
+    def finished(sym, pnl=None):
+        return M.S.dumps({"symbol": sym, "side": "sell", "qty": "10", "opened_at": opened.isoformat(),
+                          "closed_at": closed.isoformat(), "pnl": pnl, "exit_price": None})
+
+    def rec(sym, created, exit_value):
+        return {"symbol": sym, "closedSize": "10", "cumEntryValue": "100", "cumExitValue": exit_value, "openFee": "1",
+                "closeFee": "1", "createdTime": str(int(created.timestamp() * 1000))}
+
+    f.bus.r.lists[M.CLOSED] = [finished("SOLUSDT"), finished("BTCUSDT", "5")]
+    await f.sync()  # Bybit has no record yet
+    assert M.S.loads(f.bus.r.lists[M.CLOSED][0])["pnl"] is None
+    f.client.closed = [rec("SOLUSDT", opened, "110"), rec("BTCUSDT", opened, "110"),
+                       rec("SOLUSDT", closed + timedelta(minutes=5), "500")]  # the next trade of the same coin
+    f.results_at = -1e9
+    await f.sync()
+    sol, btc = (M.S.loads(x) for x in f.bus.r.lists[M.CLOSED])
+    assert (sol["pnl"], sol["exit_price"], btc["pnl"]) == ("-12", "11", "5")
