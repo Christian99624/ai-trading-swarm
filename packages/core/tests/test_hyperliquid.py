@@ -219,7 +219,7 @@ async def svc(monkeypatch):
                             symbols=["SOLUSDT", "TAOUSDT"])
     f.bus, f.client = FakeBus(), FakeExchange()
     f.address, f.public, f.switch = ADDR, "pub", {}
-    f.leverage_set, f.backoff, f.last_error, f.assets_at, f.agent_until = set(), {}, None, -1e9, None
+    f.leverage, f.backoff, f.last_error, f.assets_at, f.agent_until = {}, {}, None, -1e9, None
     f.main, f.rows, f.kill = {"positions": {}}, {}, False
 
     async def main_account():
@@ -362,6 +362,88 @@ async def test_exchange_refusal_leaves_no_trade(svc):
 
 
 # ---- key saved in «Настройки профиля» ----------------------------------------------------
+
+
+def test_liquidation_stays_behind_the_stop():
+    assert M.safe_leverage(D("0.03"), 5, 40) == 5
+    assert M.safe_leverage(D("0.06"), 5, 5) == 5  # liquidation 9.1% away
+    assert M.safe_leverage(D("0.10"), 5, 10) == 4
+    assert M.safe_leverage(D("0.10"), 5, 5) == 3
+    assert M.safe_leverage(D("0.9"), 5, 5) == 1
+
+
+async def test_size_is_cut_to_the_free_margin(svc):
+    acc = svc.client.account
+
+    async def busy():
+        return await acc() | {"available": D(10)}
+
+    svc.client.account = busy
+    svc.set_main(row())
+    await svc.sync()
+    assert svc.client.pos["SOL"] == D("0.28")  # 10 x 0.95 x 3
+
+
+async def test_manual_close_on_demo_keeps_the_trade(svc):
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    mark = {"at": (datetime.now(UTC) + timedelta(seconds=1)).isoformat(), "source": "manual:close", "fraction": None}
+    await svc.bus.r.hset(M.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps(mark))
+    svc.set_main(None)
+    await svc.sync()
+    await svc.sync()
+    assert svc.client.pos["SOL"] > 0 and {t["px"] for t in svc.client.trig} == {D(98), D(106)}
+    p = (await svc.bus.get_json(M.STATUS))["positions"][0]
+    assert p["manual"] and p["managed"] and D(p["stop_loss"]) == 98
+    svc.client.trig = [t for t in svc.client.trig if t["kind"] != "sl"]  # its own stop is still looked after
+    await svc.sync()
+    assert {t["kind"] for t in svc.client.trig} == {"sl", "tp"}
+    svc.client.equity = D(79)  # the total limit still closes it
+    await svc.sync()
+    assert svc.client.pos["SOL"] == 0
+
+
+async def test_older_manual_mark_does_not_count(svc):
+    mark = {"at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(), "source": "manual:close", "fraction": None}
+    await svc.bus.r.hset(M.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps(mark))
+    svc.set_main(row())
+    await svc.sync()
+    svc.set_main(None)
+    await svc.sync()
+    assert svc.client.pos["SOL"] == 0
+
+
+async def test_commands_from_the_terminal(svc):
+    cmd = {"symbol": "SOLUSDT"}
+    assert not (await svc.command(cmd | {"op": "close"}))["ok"]
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    size = svc.client.pos["SOL"]
+    assert not (await svc.command(cmd | {"op": "protect", "stop_loss": "101"}))["ok"]
+    assert (await svc.command(cmd | {"op": "protect", "stop_loss": "99"}))["ok"]
+    r.stop_loss = D(97)  # the main stop moves: this trade no longer follows it
+    await svc.sync()
+    assert {t["px"] for t in svc.client.trig} == {D(99), D(106)}
+    assert not (await svc.command(cmd | {"op": "close", "fraction": "0.1"}))["ok"]
+    assert (await svc.command(cmd | {"op": "close", "fraction": "0.5"}))["ok"]
+    assert 0 < svc.client.pos["SOL"] < size
+    await svc.sync()
+    assert svc.client.pos["SOL"] > 0
+    assert (await svc.command(cmd | {"op": "close"}))["ok"] and svc.client.pos["SOL"] == 0
+    svc.client.pos["SOL"] = D(1)
+    await svc.bus.r.hdel(M.TRADES, "SOLUSDT")
+    assert "не рой" in (await svc.command(cmd | {"op": "close"}))["error"]
+
+
+async def test_refused_stop_leaves_the_old_one(svc):
+    svc.set_main(row())
+    await svc.sync()
+    svc.client.trigger_error = "Invalid TP/SL price"
+    assert not (await svc.command({"op": "protect", "symbol": "SOLUSDT", "stop_loss": "99"}))["ok"]
+    assert {t["px"] for t in svc.client.trig} == {D(98), D(106)}
+    assert not S.loads(await svc.bus.r.hget(M.TRADES, "SOLUSDT")).get("manual")
 
 
 @pytest.fixture

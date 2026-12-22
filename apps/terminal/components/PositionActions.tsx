@@ -2,12 +2,12 @@
 
 /**
  * Buttons on an open position: close 25/50/75/100% by market, stop to breakeven now, or automatically once the
- * profit reaches a set amount. Every action opens a confirmation pop-up first; nothing reaches Bybit before
+ * profit reaches a set amount. Every action opens a confirmation pop-up first; nothing reaches the exchange before
  * «Применить» / «Закрыть».
  */
 import { useState } from "react";
 import { api } from "@/lib/api";
-import { isHyro, refreshHyro } from "@/lib/account";
+import { refreshFor } from "@/lib/account";
 import { breakevenStop, money, pnlAt, priceForPnl } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -32,7 +32,7 @@ export function PositionActions({ p, compact = false }: { p: Position; compact?:
   const beReady = mark != null && (long ? mark > be : mark < be);
   const beTighter = sl == null || (long ? be > sl : be < sl);
   const btn = `btn bg-panel2 border border-line ${compact ? "!px-1.5 !py-0 text-[10px]" : "!py-0.5"}`;
-  const done = async () => { setAsk(null); await (isHyro(p) ? refreshHyro() : refresh()); };
+  const done = async () => { setAsk(null); await refreshFor(p, refresh); };
 
   return (
     <span className={`inline-flex items-center ${compact ? "flex-wrap gap-1" : "gap-1.5 whitespace-nowrap"}`}>
@@ -43,12 +43,12 @@ export function PositionActions({ p, compact = false }: { p: Position; compact?:
       <button className={btn} onClick={() => setAsk({ kind: "close", fraction: 1 })}>Закрыть</button>
       <button className={btn} disabled={!beTighter} title={!beTighter ? "стоп уже не хуже безубытка"
         : `Стоп в безубыток с учётом комиссий: ${fmtPrice(be)}`} onClick={() => setAsk({ kind: "be" })}>БУ</button>
-      <button className={`${btn} ${p.auto_breakeven ? "!border-accent text-accent" : ""}`}
+      {!p.id.startsWith("hl:") && <button className={`${btn} ${p.auto_breakeven ? "!border-accent text-accent" : ""}`}
         title={p.auto_breakeven ? `Авто-БУ: стоп на ${fmtPrice(p.auto_breakeven.stop)} при цене ${fmtPrice(p.auto_breakeven.trigger)}`
           : "Перенести стоп в безубыток автоматически при заданной прибыли"}
         onClick={() => setAsk({ kind: "auto" })}>
         {p.auto_breakeven ? `Авто-БУ ${fmtPrice(p.auto_breakeven.trigger)}` : "Авто-БУ"}
-      </button>
+      </button>}
 
       {ask?.kind === "close" && (
         <CloseDialog p={p} fraction={ask.fraction} onDone={done} onCancel={() => setAsk(null)} />
@@ -64,7 +64,7 @@ export function PositionActions({ p, compact = false }: { p: Position; compact?:
           <div className="text-dim">Безубыток считается с комиссией за вход и выход и проскальзыванием, поэтому стоп чуть
             {long ? " выше" : " ниже"} входа.</div>
           {!beReady && <div className="text-down">Цена {fmtPrice(mark)} ещё не ушла за {fmtPrice(be)}: такой стоп
-            сработал бы сразу. Поставьте «Авто-БУ».</div>}
+            сработал бы сразу.{p.id.startsWith("hl:") ? "" : " Поставьте «Авто-БУ»."}</div>}
         </ConfirmDialog>
       )}
       {ask?.kind === "auto" && (

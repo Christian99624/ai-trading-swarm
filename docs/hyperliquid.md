@@ -9,12 +9,16 @@ it sends no orders until the owner turns on
 
 * **Own risk.** Each trade is sized from the distance to its stop so that it loses `HL_RISK_PCT` (1%) of this account,
   costs included, whatever the main account risks. All positions together: at most `HL_MAX_NOTIONAL` (2x) of equity
-  and `HL_MAX_POSITIONS` (3). Isolated margin, leverage `HL_LEVERAGE` (3).
+  and `HL_MAX_POSITIONS` (3). Isolated margin, leverage at most `HL_LEVERAGE` (3):
+  lowered per trade until liquidation is 1.5 times further away than the stop. The size also has to fit the free margin.
 * **Minimum order 10 USDC.** A smaller trade is skipped and the reason shown; it is never rounded up, because that
   would raise the risk. On 100 USDC at 1% risk this happens when the stop is further than about 9% from the price.
   At 0.25% risk the limit is about 2%.
 * Only trades the main account opened less than `HL_ENTRY_WINDOW_S` (120 s) ago are copied. Adds are not copied.
-  Partial closes are, if both parts stay above the minimum. Positions opened by hand are never touched.
+  The strategy's own partial closes are, if both parts stay above the minimum. Positions opened by hand are never touched.
+* **Closed by hand on the main account** (all or part, Redis `positions:manual_exit`): the copy stays open and lives on
+  its own with its current stop and take. The same after its stop, take or size is changed in the terminal. Only the
+  total loss limit still closes it.
 * Entry: immediate-or-cancel, at most 1% through the mid price, with stop and take attached. Every pass checks that
   the stop is on the exchange. If it is missing and can't be placed, the position is closed.
 * `HL_DAILY_LOSS_PCT` (5%): no new trades until 00:00 UTC. `HL_MAX_LOSS_PCT` (20% of the first seen equity): all

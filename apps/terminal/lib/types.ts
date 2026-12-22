@@ -255,7 +255,7 @@ export interface LabTimeframe { tf: string; ready: boolean; generated_at: string
 export interface BybitDemoPosition {
   symbol: string; side: "Buy" | "Sell"; size: string; avg_price?: string; mark?: string;
   unrealized_pnl?: string; stop_loss?: string | null; take_profit?: string | null; managed: boolean;
-  /** prop account only: changed by hand in the terminal (keeps its own stop / take, no more resizing) */
+  /** prop and Hyperliquid: changed by hand (keeps its own stop / take, no longer follows the main account) */
   manual?: boolean; auto_breakeven?: { trigger: string; stop: string } | null;
 }
 export interface BybitDemoAction { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }
@@ -306,15 +306,15 @@ export interface HlStatus {
   halt?: { reason: string; at: string } | null; day?: { start: string; floor: string; hit: boolean };
   base?: string; floor?: string; daily_loss_pct?: string; max_loss_pct?: string; agent?: string | null; agent_until?: number | null;
   missing?: string[];
-  positions?: { symbol: string; side: string; size: string; avg_price?: string | null; value?: string | null;
-    unrealized_pnl?: string | null; managed: boolean }[];
-  actions?: { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }[];
+  max_positions?: number; max_notional?: string;
+  positions?: (BybitDemoPosition & { value?: string | null })[];
+  actions?: BybitDemoAction[];
 }
 
-/** A trade on the prop account (/prop/hyro/trades) and the main position / decision it follows. */
-export interface HyroTrade {
+/** A trade on the prop or on Hyperliquid and the main decision it follows. */
+export interface FollowerTrade {
   symbol: string; side: "buy" | "sell"; qty: string; entry: string | null; opened_at: string;
-  position_id: string | null; decision_id: string | null; strategy: string | null;
+  decision_id: string | null; strategy: string | null;
   closed_at?: string; pnl?: string | null; exit_price?: string | null;
 }
 

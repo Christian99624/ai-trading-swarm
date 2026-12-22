@@ -3,10 +3,10 @@
 import { useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { num, pnlClass, signed } from "@/lib/format";
-import type { HyroStatus, Portfolio, Position } from "@/lib/types";
-import { hyroPosition, useAccount, useHyroPoll } from "@/lib/account";
+import type { BybitDemoPosition, HyroStatus, Portfolio, Position } from "@/lib/types";
+import { followerPosition, useAccount, useAccountPoll, useShown } from "@/lib/account";
 import { useStore } from "@/lib/store";
-import { HyperliquidRow } from "./Hyperliquid";
+import { HlDetails, hlState } from "./Hyperliquid";
 
 const PROGRAM: Record<string, string> = { two_step: "Two-Step", one_step: "One-Step", core: "Core", instant: "Instant" };
 const GUARD: Record<string, string> = { ok: "торгует", block: "новые сделки на паузе", flatten: "всё закрыто" };
@@ -56,17 +56,15 @@ export function ChallengeProgress({ st, compact = false }: { st: HyroStatus; com
   );
 }
 
-/** Prop account positions (Bybit sub-account): the swarm's own ones and, dimmed, the ones opened by hand. */
-/** `actions`: buttons for a row (stop / take, close, breakeven), given the row as a chart position. */
-export function HyroPositionsTable({ st, compact = false, actions }: {
-  st: HyroStatus; compact?: boolean; actions?: (p: Position) => ReactNode;
+/** Positions of the prop or Hyperliquid: the swarm's own ones and, dimmed, the ones opened by hand.
+ *  `actions`: buttons for a row (stop / take, close, breakeven), given the row as a chart position. */
+export function FollowerPositionsTable({ account, rows, actions }: {
+  account: "hyro" | "hl"; rows: BybitDemoPosition[]; actions: (p: Position) => ReactNode;
 }) {
-  const rows = st.positions ?? [];
   return (
-    <table className={compact ? "w-full tabular-nums" : "grid-table"}>
-      <thead className={compact ? "text-dim text-[9px] uppercase" : ""}><tr>
-        <th className="text-left">Монета</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Mark</th><th>SL</th><th>TP</th><th className="text-right">PnL</th>
-        {actions && <th />}
+    <table className="grid-table">
+      <thead><tr>
+        <th className="text-left">Монета</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Mark</th><th>SL</th><th>TP</th><th className="text-right">PnL</th><th />
       </tr></thead>
       <tbody>
         {rows.map((p) => (
@@ -78,11 +76,12 @@ export function HyroPositionsTable({ st, compact = false, actions }: {
             <td className="text-center">{p.stop_loss && p.stop_loss !== "0" ? p.stop_loss : "—"}</td>
             <td className="text-center">{p.take_profit && p.take_profit !== "0" ? p.take_profit : "—"}</td>
             <td className={`text-right ${pnlClass(p.unrealized_pnl)}`}>{p.unrealized_pnl ? signed(p.unrealized_pnl) : "—"}</td>
-            {actions && <td className="pl-3">{(() => { const hp = hyroPosition(st, p.symbol); return hp ? actions(hp) : null; })()}
-              {p.manual && <span className="text-accent text-[10px] ml-1" title="стоп, тейк или объём меняли вручную">вручную</span>}</td>}
+            {/* Hyperliquid: only trades the swarm opened can be changed from here */}
+            <td className="pl-3">{(account === "hyro" || p.managed) && actions(followerPosition(account, { positions: rows }, p.symbol)!)}
+              {p.manual && <span className="text-accent text-[10px] ml-1" title="живёт отдельно от демо: свой стоп и тейк">вручную</span>}</td>
           </tr>
         ))}
-        {!rows.length && <tr><td colSpan={actions ? 9 : 8} className="text-dim py-2">На проп-счёте нет открытых позиций</td></tr>}
+        {!rows.length && <tr><td colSpan={9} className="text-dim py-2">На этом счёте нет открытых позиций</td></tr>}
       </tbody>
     </table>
   );
@@ -156,22 +155,24 @@ function Row({ active, title, sub, value, disabled, onClick }:
   );
 }
 
-/** Header switch between the swarm's main Bybit demo account and the HyroTrader prop account. */
+/** Header switch between the swarm's main Bybit demo account, the HyroTrader prop and Hyperliquid. */
 export function AccountSwitch({ pf, short = false }: { pf: Portfolio | null; short?: boolean }) {
-  useHyroPoll();
-  const { view, hyro, setView } = useAccount();
+  useAccountPoll();
+  const { hyro, hl, setView } = useAccount();
+  const shown = useShown();
   const kill = useStore((s) => s.kill);
   const [open, setOpen] = useState(false);
-  const isHyro = view === "hyro" && !!hyro?.enabled;
+  const isHyro = shown === "hyro", isHl = shown === "hl";
+  const [hlText, hlOk] = hl ? hlState(hl) : ["", false];
   const mainLabel = pf?.mode === "demo" ? "Bybit демо" : (pf?.mode?.toUpperCase() ?? "Paper");
-  const label = isHyro ? (short ? "HYRO" : "HyroTrader") : (short ? (pf?.mode === "demo" ? "DEMO" : "PAPER") : mainLabel.toUpperCase());
+  const label = isHyro ? (short ? "HYRO" : "HyroTrader") : isHl ? (short ? "HL" : "Hyperliquid") : (short ? (pf?.mode === "demo" ? "DEMO" : "PAPER") : mainLabel.toUpperCase());
   const hyroOk = isHyro && !hyro?.paused && !hyro?.halt && hyro?.guard === "ok" && !kill?.on;
-  const tone = isHyro ? (hyroOk ? "bg-accent/10 text-accent" : "bg-warn/10 text-warn") : "bg-up/10 text-up";
+  const tone = isHyro || isHl ? ((isHyro ? hyroOk : hlOk) ? "bg-accent/10 text-accent" : "bg-warn/10 text-warn") : "bg-up/10 text-up";
   return (
     <div className="relative">
       <button onClick={() => setOpen((o) => !o)} title="Переключить счёт"
         className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold text-[11px] whitespace-nowrap ${tone}`}>
-        <span className="w-1.5 h-1.5 rounded-full bg-current" />{label}{isHyro && hyro?.dry_run ? " · ТЕСТ" : ""}
+        <span className="w-1.5 h-1.5 rounded-full bg-current" />{label}{(isHyro && hyro?.dry_run) || (isHl && !hl?.live) ? " · ТЕСТ" : ""}
         <svg width="9" height="9" viewBox="0 0 10 10" className="opacity-70"><path d="M1 3l4 4 4-4" stroke="currentColor" strokeWidth="1.6" fill="none" /></svg>
       </button>
       {open && (
@@ -179,14 +180,17 @@ export function AccountSwitch({ pf, short = false }: { pf: Portfolio | null; sho
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
           <div className="absolute left-0 top-9 z-40 panel p-2 w-[400px] max-md:fixed max-md:left-3 max-md:right-3 max-md:top-[calc(env(safe-area-inset-top)+52px)] max-md:w-auto max-md:max-h-[80dvh] max-md:overflow-auto shadow-xl space-y-1">
             <div className="px-2 pt-1 pb-1.5 text-[10.5px] text-dim font-semibold uppercase tracking-wider">Счёт</div>
-            <Row active={!isHyro} title={mainLabel} sub="основной счёт роя: все сделки агентов и стратегий"
+            <Row active={shown === "main"} title={mainLabel} sub="основной счёт роя: все сделки агентов и стратегий"
               value={pf ? num(pf.equity) : "—"} onClick={() => { setView("main"); setOpen(false); }} />
             <Row active={isHyro} disabled={!hyro?.enabled}
               title={`HyroTrader ${hyro?.program ? PROGRAM[hyro.program] ?? hyro.program : ""} ${hyro?.rules ? num(hyro.rules.initial, 0) : ""}`.trim()}
               sub={hyro?.enabled ? "проп-челлендж: повторяет сделки роя с лимитами просадки" : "не подключён: нужны ключи субсчёта (scripts/hyro-keys.sh)"}
               value={hyro?.enabled && hyro.equity ? num(hyro.equity) : "—"} onClick={() => setView("hyro")} />
-            <HyperliquidRow />
+            <Row active={isHl} disabled={!hl?.enabled} title={`Hyperliquid${hl?.testnet ? " · тестовая сеть" : ""}`}
+              sub={hl?.enabled ? hlText : "не подключён"} value={hl?.enabled && hl.address && hl.equity ? num(hl.equity) : "—"}
+              onClick={() => setView("hl")} />
             {isHyro && hyro && <div className="border-t border-line mt-1 pt-2 px-1"><HyroDetails st={hyro} /></div>}
+            {isHl && hl && <div className="border-t border-line mt-1 pt-2 px-1"><HlDetails st={hl} /></div>}
           </div>
         </>
       )}

@@ -1,8 +1,8 @@
 "use client";
 
 import { CoinLink } from "@/components/CoinLink";
-import { isHyro, refreshHyro, useAccount } from "@/lib/account";
-import { HyroPositionsTable } from "./Hyro";
+import { refreshFor, useAccount, useShown } from "@/lib/account";
+import { FollowerPositionsTable } from "./Hyro";
 import { useEffect, useState } from "react";
 import { ConfirmDialog, LevelChanges, PositionLine, type LevelChange } from "./ConfirmChange";
 import { PositionActions } from "./PositionActions";
@@ -12,21 +12,20 @@ import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
 import { useNotes } from "@/lib/notes";
 import { useStore } from "@/lib/store";
 import { NoteCell } from "./TradeNote";
-import type { Order, Position, RiskOverview } from "@/lib/types";
+import type { FollowerTrade, Order, Position, RiskOverview } from "@/lib/types";
 
 const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск"] as const;
 
 /** `sized`: the person set its height, so on a phone it fills the wrapper instead of growing with its rows. */
 export function BottomTabs({ sized = false }: { sized?: boolean }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Позиции");
-  const view = useAccount((s) => s.view);
-  const hyro = useAccount((s) => s.hyro);
-  const onHyro = view === "hyro" && !!hyro?.enabled;
+  const shown = useShown();
+  const own = useAccount((s) => (shown === "hyro" ? s.hyro : shown === "hl" ? s.hl : null)); // a copying account
   const positions = useStore((s) => s.positions);
   const openOrders = useStore((s) => s.limits);
   const trades = useStore((s) => s.trades);
   const count: Record<string, number> = {
-    "Позиции": onHyro ? (hyro?.positions ?? []).length : positions.length + openOrders.length, "Ордера": openOrders.length };
+    "Позиции": own ? (own.positions ?? []).length : positions.length + openOrders.length, "Ордера": openOrders.length };
 
   return (
     <div className={`panel flex flex-col min-h-0 h-full ${sized ? "" : "max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]"}`}>
@@ -38,14 +37,15 @@ export function BottomTabs({ sized = false }: { sized?: boolean }) {
         ))}
       </div>
       <div className="overflow-auto flex-1 min-h-0">
-        {tab === "Позиции" && onHyro && hyro && <>
-          <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки.
+        {tab === "Позиции" && own && shown !== "main" && <>
+          <div className="px-2 pt-2 pb-1 text-[11px] text-dim">{shown === "hl" ? "Счёт Hyperliquid, реальные деньги · новые сделки роя повторяются сюда со своим риском."
+            : "Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки."}
             Если поменять стоп, тейк или закрыть часть здесь, позиция дальше живёт отдельно от демо: демо её больше не
-            двигает и не закрывает. Защита просадки HyroTrader продолжает работать.</div>
-          <HyroPositionsTable st={hyro} actions={(p) => (
+            двигает и не закрывает. {shown === "hl" ? "Общий лимит убытка" : "Защита просадки HyroTrader"} продолжает работать.</div>
+          <FollowerPositionsTable account={shown} rows={own.positions ?? []} actions={(p) => (
             <span className="inline-flex gap-2 items-center"><Protect p={p} /><PositionActions p={p} /></span>)} />
         </>}
-        {tab === "Позиции" && !onHyro && <>
+        {tab === "Позиции" && !own && <>
           <PositionsTable rows={positions} hasLimits={openOrders.length > 0} />
           <PendingLimits rows={openOrders} />
         </>}
@@ -53,7 +53,7 @@ export function BottomTabs({ sized = false }: { sized?: boolean }) {
           <PendingLimits rows={openOrders} empty className="" />
           <OrdersTable />
         </>}
-        {tab === "История сделок" && <TradesTable rows={trades} />}
+        {tab === "История сделок" && (shown === "main" ? <TradesTable rows={trades} /> : <FollowerTrades key={shown} account={shown} />)}
         {tab === "Решения AI" && <DecisionLog />}
         {tab === "Стратегии" && <StrategiesTable />}
         {tab === "Новости" && <NewsTable />}
@@ -89,7 +89,7 @@ function Protect({ p }: { p: Position }) {
     for (const c of changes) if (c.after != null) body[c.kind === "sl" ? "stop_loss" : "take_profit"] = String(c.after);
     await api.protect(p.id, body);
     setAsk(null);
-    await (isHyro(p) ? refreshHyro() : refresh());
+    await refreshFor(p, refresh);
   }
   return (
     <span className="inline-flex gap-1 items-center">
@@ -227,6 +227,37 @@ function TradesTable({ rows }: { rows: Position[] }) {
             <td className="text-dim">{p.source}</td>
             <td><NoteCell id={p.id} /></td>
             <td><button className="text-accent font-bold" aria-label={`Повтор сделки ${p.symbol}`}>▶ Повтор</button></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Closed trades of the prop or Hyperliquid: only that account's own, result after its fees. */
+function FollowerTrades({ account }: { account: "hyro" | "hl" }) {
+  const [rows, setRows] = useState<FollowerTrade[] | null>(null);
+  useEffect(() => {
+    const load = () => (account === "hl" ? api.hyperliquidTrades(200) : api.hyroTrades(200)).then((t) => setRows(t.closed), () => {});
+    void load();
+    const t = setInterval(load, 15_000);
+    return () => clearInterval(t);
+  }, [account]);
+  if (!rows?.length) return <Empty text={rows ? "на этом счёте закрытых сделок пока нет" : "загрузка…"} />;
+  return (
+    <table className="grid-table">
+      <thead><tr><th>Закрыта</th><th>Инструмент</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Выход</th><th>Net</th><th>Источник</th></tr></thead>
+      <tbody>
+        {rows.map((t, i) => (
+          <tr key={`${t.symbol}:${t.closed_at}:${i}`}>
+            <td className="text-dim">{t.closed_at ? time(t.closed_at) : ""}</td>
+            <td><CoinLink symbol={t.symbol} venue="bybit" /></td>
+            <td><span className={`pill ${t.side === "buy" ? "pill-ok" : "pill-no"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</span></td>
+            <td className="tabular-nums">{t.qty}</td>
+            <td className="tabular-nums">{fmtPrice(t.entry)}</td>
+            <td className="tabular-nums">{fmtPrice(t.exit_price)}</td>
+            <td className={`tabular-nums ${pnlClass(t.pnl)}`}>{t.pnl != null ? signed(t.pnl) : "—"}</td>
+            <td className="text-dim">{t.strategy ?? "—"}</td>
           </tr>
         ))}
       </tbody>

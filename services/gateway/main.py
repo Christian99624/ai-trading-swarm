@@ -559,27 +559,30 @@ async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
 
 # ---- manual control of the prop account (services/prop_hyro executes, so only it holds the prop key) ----
 
-HYRO_CMDS = "hyro:commands"
 HYRO_AUTO_BE = "hyro:auto_be"
 HYRO_CMD_TIMEOUT_S = 20
 
 
 async def _hyro_command(op: str, symbol: str, **kw: Any) -> dict[str, Any]:
-    """Queue a command for the prop service and wait for its answer (it runs the order on Bybit)."""
-    st = await bus.get_json("hyro:status") or {}
+    return await _follower_command("hyro", "проп-счёт", op, symbol, **kw)
+
+
+async def _follower_command(prefix: str, name: str, op: str, symbol: str, **kw: Any) -> dict[str, Any]:
+    """Queue a command for the service that holds the account's key and wait for its answer."""
+    st = await bus.get_json(f"{prefix}:status") or {}
     if not st.get("enabled") or not st.get("ok"):
-        raise HTTPException(503, st.get("error") or "проп-счёт не подключён")
+        raise HTTPException(503, st.get("error") or f"{name} не подключён")
     cid = uuid4().hex
-    await bus.r.rpush(HYRO_CMDS, json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
+    await bus.r.rpush(f"{prefix}:commands", json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
     # short waits: the Redis client may drop a blocking read after ~5 s (socket timeout on the server)
     got, deadline = None, time.monotonic() + HYRO_CMD_TIMEOUT_S
     while got is None and time.monotonic() < deadline:
-        got = await bus.r.blpop([f"hyro:cmd:{cid}"], timeout=4)
+        got = await bus.r.blpop([f"{prefix}:cmd:{cid}"], timeout=4)
     if got is None:
-        raise HTTPException(504, "проп-сервис не ответил, проверьте позицию через минуту")
+        raise HTTPException(504, f"{name} не ответил, проверьте позицию через минуту")
     res = json.loads(got[1])
     async with Session() as s:
-        s.add(AuditLogRow(actor="user", action=f"hyro_{op}", target=symbol, before={}, after=kw | {"result": res}))
+        s.add(AuditLogRow(actor="user", action=f"{prefix}_{op}", target=symbol, before={}, after=kw | {"result": res}))
         await s.commit()
     if not res.get("ok"):
         raise HTTPException(400, res.get("error") or "отклонено")
@@ -600,6 +603,21 @@ async def hyro_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
         raise HTTPException(400, "нечего менять")
     kw = {k: str(v) for k, v in (("stop_loss", body.stop_loss), ("take_profit", body.take_profit)) if v is not None}
     return await _hyro_command("protect", symbol, **kw)
+
+
+@app.post(f"{api}/hyperliquid/positions/{{symbol}}/protect")
+async def hyperliquid_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
+    """Stop / take of a Hyperliquid trade, set by hand: from then on it lives apart from the main one."""
+    if body.stop_loss is None and body.take_profit is None:
+        raise HTTPException(400, "нечего менять")
+    kw = {k: str(v) for k, v in (("stop_loss", body.stop_loss), ("take_profit", body.take_profit)) if v is not None}
+    return await _follower_command("hl", "Hyperliquid", "protect", symbol, **kw)
+
+
+@app.post(f"{api}/hyperliquid/positions/{{symbol}}/close")
+async def hyperliquid_close(symbol: str, share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
+    """Close a trade the swarm opened on Hyperliquid (or 25/50/75% of it) by market."""
+    return await _follower_command("hl", "Hyperliquid", "close", symbol, fraction=str(share))
 
 
 class HyroOrderIn(BaseModel):

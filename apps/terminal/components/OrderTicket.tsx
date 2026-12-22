@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { hyroPosition, refreshHyro, useAccount } from "@/lib/account";
+import { followerPosition, refreshFor, useAccount, useShown } from "@/lib/account";
 import { api, type OrderInput } from "@/lib/api";
 import { num, price as fmtPrice } from "@/lib/format";
 import { money } from "@/lib/levels";
@@ -23,9 +23,9 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
   const portfolio = useStore((s) => s.portfolio);
   const kill = useStore((s) => s.kill);
   const hyro = useAccount((s) => s.hyro);
-  const onHyro = useAccount((s) => s.view === "hyro" && !!s.hyro?.enabled);
+  const shown = useShown(), onHyro = shown === "hyro";
   const mainPosition = useStore((s) => s.positions.find((p) => p.symbol === symbol));
-  const position = onHyro ? hyroPosition(hyro, symbol) : mainPosition;
+  const position = onHyro ? followerPosition("hyro", hyro, symbol) : mainPosition;
   const resting = useStore((s) => s.limits.find((o) => o.symbol === symbol));
   const tradeVenue = useStore((s) => s.agentSettings?.venue);
   const refresh = useStore((s) => s.refresh);
@@ -83,6 +83,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
   useEffect(() => { if (cap != null) setRisk((r) => Math.min(r, cap)); }, [cap]);
 
   const blocked = kill?.on ? "Торговля остановлена. Сначала нажмите «Возобновить» вверху."
+    : shown === "hl" ? "На Hyperliquid сделки открывает только рой. Чтобы открыть сделку на демо или пропе, выберите этот счёт вверху."
     : onHyro && venue !== "bybit" ? "Проп-счёт HyroTrader на Bybit: выберите Bybit на графике."
     : onHyro && hyro?.dry_run ? "Проп-счёт в режиме проверки: ордера на него не отправляются."
     : onHyro && hyro?.halt ? `Проп остановлен защитой просадки: ${hyro.halt.reason}.`
@@ -115,7 +116,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
     } else {
       setResult({ tone: "text-warn", text: "Ордер принят. Статус виден внизу во вкладке «Ордера»." });
     }
-    void (onHyro ? refreshHyro() : refresh());
+    void refreshFor({ id: onHyro ? "hyro:" : "" }, refresh);
   }
 
   const seg = (on: boolean) => `flex-1 py-1 text-[11.5px] ${on ? "seg-on" : "text-muted"}`;

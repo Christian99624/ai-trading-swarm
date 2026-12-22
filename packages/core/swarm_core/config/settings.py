@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     hl_risk_pct: Decimal = Decimal("1")  # % of this account lost at the stop, fees included
     hl_max_positions: int = 3
     hl_max_notional: Decimal = Decimal("2")  # all positions together, x equity
-    hl_leverage: int = 3  # isolated margin
+    hl_leverage: int = 3  # isolated margin, at most this; lower when the stop is far (see safe_leverage)
     hl_daily_loss_pct: Decimal = Decimal("5")
     hl_max_loss_pct: Decimal = Decimal("20")
     hl_entry_window_s: int = 120

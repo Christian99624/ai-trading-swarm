@@ -22,6 +22,7 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import structlog
@@ -57,9 +58,15 @@ HALT = "hl:halt"  # JSON {"reason", "at"}: total loss limit hit
 PAUSED = "hl:paused"
 MIN_NOTIONAL = Decimal("10.5")  # exchange minimum 10 USDC, with room for price moves
 ROUND_TRIP_COST = Decimal("0.0015")  # 2 x 0.045% taker fee + slippage
+COMMANDS = "hl:commands"  # list: {"id", "op", "symbol", "ts", ...} pushed by the gateway, answered on hl:cmd:<id>
+# hash "<venue>:<symbol>" -> {"at", ...}: the person closed (part of) the main position by hand
+MANUAL_EXITS = "positions:manual_exit"
+COMMAND_STALE_S = 15
 ERROR_BACKOFF_S = 60
 ASSETS_EVERY_S = 3600
 ACCOUNT_EVERY_S = 5
+LIQ_ROOM = Decimal("1.5")
+MARGIN_USE = Decimal("0.95")  # of the free margin; the rest is for fees and the entry's slippage
 D0 = Decimal(0)
 
 
@@ -77,6 +84,18 @@ def seal_pair(path: Path) -> tuple[str, str]:
         tmp.rename(path)
     private, public = path.read_text().split()
     return private, public
+
+
+def safe_leverage(stop_distance: Decimal, top: int, coin_max: int) -> int:
+    """Highest isolated leverage up to ``top`` whose liquidation is at least LIQ_ROOM times further than the stop.
+
+    ``stop_distance`` is a share of the price. Maintenance margin is half the initial margin at the coin's maximum
+    leverage; a short liquidates sooner than a long, so its distance is the one used."""
+    maintenance = 1 / (2 * Decimal(coin_max))
+    for lev in range(min(top, coin_max), 1, -1):
+        if (1 + 1 / Decimal(lev)) / (1 + maintenance) - 1 >= stop_distance * LIQ_ROOM:
+            return lev
+    return 1
 
 
 def entry_size(equity: Decimal, risk_pct: Decimal, price: Decimal, stop: Decimal | None, take: Decimal | None,
@@ -104,10 +123,12 @@ class HyperliquidFollower:
         self.client: HyperliquidClient | None = None
         self.address: str | None = None
         self.switch: dict[str, Any] = {}
+        self.lock = asyncio.Lock()  # a sync pass and a command from the terminal never overlap
+        self.cmd_task: asyncio.Task[None] | None = None
         self.private = self.public = ""
         self.account_raw: Any = "unread"
         self.account_at = -1e9
-        self.leverage_set: set[str] = set()
+        self.leverage: dict[str, int] = {}  # coin -> leverage set on the exchange
         self.backoff: dict[str, float] = {}
         self.last_error: str | None = None
         self.assets_at = -1e9
@@ -155,7 +176,7 @@ class HyperliquidFollower:
                 await self.bus.r.delete(k)
             await self.bus.r.set(FOR, who)
         self.client, self.address, self.account_raw = client, address, raw
-        self.leverage_set, self.backoff, self.assets_at, self.agent_until = set(), {}, -1e9, None
+        self.leverage, self.backoff, self.assets_at, self.agent_until = {}, {}, -1e9, None
         self.last_error = None
         return True
 
@@ -269,7 +290,7 @@ class HyperliquidFollower:
             if seen and seen.decode() == str(row.id):
                 continue
             try:
-                await self.open(sym, net[sym], row, equity, pos, mids)
+                await self.open(sym, net[sym], row, acc, mids)
             except Exception as e:
                 self._failed(sym, e, loop_t)
 
@@ -279,7 +300,7 @@ class HyperliquidFollower:
             self.last_error = f"{acc['idle_spot']:.2f} USDC лежат на Spot: переведите их на Perps"
         elif equity <= 0:
             self.last_error = "на счёте нет USDC для фьючерсов"
-        await self.publish(acc, lim, kill, paused)
+        await self.publish(acc, lim, kill, paused, mids, triggers)
 
     def _failed(self, sym: str, e: Exception, loop_t: float) -> None:
         self.backoff[sym] = loop_t + ERROR_BACKOFF_S
@@ -291,15 +312,16 @@ class HyperliquidFollower:
         cand = [r for r in rows.values() if r.symbol == sym]
         return max(cand, key=lambda r: r.opened_at) if cand else None
 
-    async def open(self, sym: str, net: Decimal, row: PositionRow, equity: Decimal, pos: dict[str, dict],
+    async def open(self, sym: str, net: Decimal, row: PositionRow, acc: dict[str, Any],
                    mids: dict[str, Decimal]) -> None:
         assert self.client
+        equity, pos = acc["equity"], acc["positions"]
         c, coin = self.cfg, coin_of(sym)
         buy = net > 0
         side = "Buy" if buy else "Sell"
         mid, asset = mids.get(coin), self.client.assets.get(coin)
         stop, take = row.stop_loss, row.take_profit
-        qty, why = D0, ""
+        qty, why, lev = D0, "", 1
         if asset is None or not mid:
             why = "этой монеты нет на Hyperliquid"
         elif coin in pos:
@@ -312,7 +334,9 @@ class HyperliquidFollower:
             why = "цена уже за тейком"
         else:
             gross = sum((_d(p["positionValue"]) for p in pos.values()), D0)
-            room = equity * c.hl_max_notional - gross
+            if stop:
+                lev = safe_leverage(abs(mid - stop) / mid, c.hl_leverage, int(asset["maxLeverage"]))
+            room = min(equity * c.hl_max_notional - gross, acc["available"] * MARGIN_USE * lev)
             qty, why = entry_size(equity, c.hl_risk_pct, mid, stop, take, room, asset["szDecimals"])
         await self.bus.r.hset(SEEN, sym, str(row.id))  # one attempt per main trade
         if qty <= 0:
@@ -323,11 +347,12 @@ class HyperliquidFollower:
             await self.record("open", sym, side, qty, True, f"проверка без ордеров: {qty * mid:.2f} USDC")
             return
         t = {"symbol": sym, "side": "buy" if buy else "sell", "qty": str(qty), "entry": str(mid),
-             "main_id": str(row.id), "ratio": str(qty / abs(net)), "opened_at": datetime.now(UTC).isoformat(),
+             "main_id": str(row.id), "ratio": str(qty / abs(net)), "stop": str(stop), "take": str(take or ""),
+             "venue": row.venue, "opened_at": datetime.now(UTC).isoformat(),
              "decision_id": str(row.decision_id) if row.decision_id else None, "strategy": row.source}
-        if coin not in self.leverage_set:
-            await self.client.set_leverage(coin, c.hl_leverage)
-            self.leverage_set.add(coin)
+        if self.leverage.get(coin) != lev:
+            await self.client.set_leverage(coin, lev)
+            self.leverage[coin] = lev
         await self.bus.r.hset(TRADES, sym, S.dumps(t))  # before the order: a lost reply must not orphan a position
         try:
             filled, px = await self.client.market(coin, buy, qty, mid, stop=stop, take=take)
@@ -340,6 +365,7 @@ class HyperliquidFollower:
         await self.bus.r.hset(TRADES, sym, S.dumps(t))
         await self.record("open", sym, side, filled, True, f"{filled * px:.2f} USDC по {px}")
         pos[coin] = {"coin": coin, "szi": str(filled if buy else -filled), "positionValue": str(filled * px)}
+        acc["available"] -= filled * px / lev
         await self.protect(sym, coin, filled if buy else -filled, row, (await self.client.triggers()).get(coin, []), px)
 
     async def follow(self, sym: str, t: dict[str, Any], net: Decimal, row: PositionRow | None, pos: dict[str, dict],
@@ -362,13 +388,26 @@ class HyperliquidFollower:
         long, mid = size > 0, mids[coin]
         if long != (t["side"] == "buy"):
             raise HyperliquidError("позицию перевернули вручную: сервис её не трогает")
-        same = row is not None and str(row.id) == t["main_id"] and net != 0
-        if lim["halt"] or not same:
-            why = lim["halt"]["reason"] if lim["halt"] else "основная сделка закрыта"
-            await self.close(sym, coin, size, mid, abs(size), why)
+        if lim["halt"]:
+            await self.close(sym, coin, size, mid, abs(size), lim["halt"]["reason"])
             pos.pop(coin)
             return
-        assert row is not None
+        if not t.get("manual") and await self.closed_by_hand(t):
+            own = {o["kind"]: str(o["px"]) for o in trig}  # what stands on the exchange now
+            t |= {"manual": True, "stop": own.get("sl") or t.get("stop"), "take": own.get("tp") or t.get("take")}
+            await self.bus.r.hset(TRADES, sym, S.dumps(t))
+            await self.record("manual", sym, "", abs(size), True, "демо закрыли вручную: дальше сделка живёт отдельно")
+        if t.get("manual"):
+            await self.protect(sym, coin, size, self._own_levels(t), trig, mid)
+            return
+        if row is None or str(row.id) != t["main_id"] or net == 0:
+            await self.close(sym, coin, size, mid, abs(size), "основная сделка закрыта")
+            pos.pop(coin)
+            return
+        now_levels = {"stop": str(row.stop_loss or ""), "take": str(row.take_profit or "")}
+        if any(t.get(k) != v for k, v in now_levels.items()):
+            t |= now_levels
+            await self.bus.r.hset(TRADES, sym, S.dumps(t))
         dec = self.client.assets[coin]["szDecimals"]
         cut = round_size(abs(size) - abs(net) * _d(t["ratio"]), dec)
         left = abs(size) - cut
@@ -376,6 +415,16 @@ class HyperliquidFollower:
             await self.close(sym, coin, size, mid, cut, "основная сделка закрыта частично")
             size = left if long else -left
         await self.protect(sym, coin, size, row, trig, mid)
+
+    async def closed_by_hand(self, t: dict[str, Any]) -> bool:
+        """The person closed the main position, or part of it, after this trade was copied. A strategy's own exit,
+        a stop or a take leaves no mark."""
+        raw = await self.bus.r.hget(MANUAL_EXITS, f"{t.get('venue', 'bybit')}:{t['symbol']}")
+        return bool(raw) and datetime.fromisoformat(S.loads(raw)["at"]) > datetime.fromisoformat(t["opened_at"])
+
+    @staticmethod
+    def _own_levels(t: dict[str, Any]) -> SimpleNamespace:
+        return SimpleNamespace(stop_loss=_d(t.get("stop")) or None, take_profit=_d(t.get("take")) or None)
 
     async def close(self, sym: str, coin: str, size: Decimal, mid: Decimal, qty: Decimal, why: str) -> None:
         assert self.client
@@ -388,16 +437,16 @@ class HyperliquidFollower:
             raise
         await self.record(kind, sym, side, filled, True, f"по {px}: {why}")
 
-    async def protect(self, sym: str, coin: str, size: Decimal, row: PositionRow, trig: list[dict],
-                      mid: Decimal) -> None:
-        """Keep exactly one stop and one take for the whole position at the main account's levels."""
+    async def protect(self, sym: str, coin: str, size: Decimal, row: PositionRow | SimpleNamespace,
+                      trig: list[dict], mid: Decimal) -> None:
+        """Keep exactly one stop and one take for the whole position at the levels of ``row``."""
         assert self.client
         dec, buy = self.client.assets[coin]["szDecimals"], size < 0
         for kind, want in (("sl", row.stop_loss), ("tp", row.take_profit)):
             have = [o for o in trig if o["kind"] == kind]
             if not want:
                 if kind == "sl" and not have:
-                    await self.close(sym, coin, size, mid, abs(size), "у основной сделки нет стопа")
+                    await self.close(sym, coin, size, mid, abs(size), "у сделки нет стопа")
                     return
                 continue
             px = round_price(want, dec)
@@ -430,23 +479,104 @@ class HyperliquidFollower:
             await self.bus.r.ltrim(CLOSED, 0, 499)
         await self.bus.r.hdel(TRADES, sym)
 
-    async def publish(self, acc: dict[str, Any], lim: dict[str, Any], kill: bool, paused: bool) -> None:
+    async def publish(self, acc: dict[str, Any], lim: dict[str, Any], kill: bool, paused: bool,
+                      mids: dict[str, Decimal], triggers: dict[str, list[dict]]) -> None:
         assert self.client
         c = self.cfg
+
+        def level(coin: str, kind: str) -> str | None:
+            return next((str(o["px"]) for o in triggers.get(coin, []) if o["kind"] == kind), None)
+
         mine = {coin_of(k.decode()): S.loads(v) for k, v in (await self.bus.r.hgetall(TRADES)).items()}
         positions = [{"symbol": mine[k]["symbol"] if k in mine else k, "side": "Buy" if _d(p["szi"]) > 0 else "Sell",
                       "size": str(abs(_d(p["szi"]))), "avg_price": p.get("entryPx"), "value": p.get("positionValue"),
-                      "unrealized_pnl": p.get("unrealizedPnl"), "managed": k in mine}
+                      "unrealized_pnl": p.get("unrealizedPnl"), "managed": k in mine,
+                      "manual": bool(mine.get(k, {}).get("manual")), "mark": str(mids[k]) if k in mids else None,
+                      "stop_loss": level(k, "sl"), "take_profit": level(k, "tp")}
                      for k, p in acc["positions"].items()]
         await self.status(
             ok=True, error=self.last_error, equity=str(acc["equity"]), available=str(acc["available"]),
             unrealized_pnl=str(acc["upnl"]), mode=acc["mode"], positions=positions, kill_switch=kill, paused=paused,
             halt=lim["halt"],
             day={"start": str(lim["day_start"]), "floor": str(lim["day_floor"]), "hit": lim["day_hit"]},
+            max_positions=c.hl_max_positions, max_notional=str(c.hl_max_notional),
             base=str(lim["base"]), floor=str(lim["floor"]), daily_loss_pct=str(c.hl_daily_loss_pct),
             max_loss_pct=str(c.hl_max_loss_pct), agent=self.client.agent, agent_until=self.agent_until,
             missing=[s for s in c.symbols if coin_of(s) not in self.client.assets],
             actions=[S.loads(x) for x in await self.bus.r.lrange(ACTIONS, 0, 19)])
+
+    # ---- manual commands from the terminal -------------------------------------------
+
+    async def commands(self) -> None:
+        while True:
+            try:
+                got = await self.bus.r.blpop([COMMANDS], timeout=3)  # under the client's ~5 s socket timeout
+                if got is None:
+                    continue
+                cmd = S.loads(got[1])
+                if datetime.now(UTC).timestamp() - float(cmd.get("ts") or 0) > COMMAND_STALE_S:
+                    log.warning("hl_command_stale", op=cmd.get("op"), symbol=cmd.get("symbol"))
+                    continue
+                async with self.lock:
+                    try:
+                        res = await self.command(cmd)
+                    except Exception as e:
+                        log.error("hl_command_failed", error=str(e))
+                        res = {"ok": False, "error": str(e)[:200] or type(e).__name__}
+                    if res["ok"]:
+                        try:
+                            await self.sync()  # fresh status for the answer
+                        except Exception as e:  # the order is done all the same
+                            log.warning("hl_refresh_failed", error=str(e))
+                key = f"hl:cmd:{cmd['id']}"
+                await self.bus.r.rpush(key, S.dumps(res))
+                await self.bus.r.expire(key, 60)
+            except Exception as e:  # Redis hiccup: keep listening
+                log.error("hl_commands_loop", error=str(e))
+                await asyncio.sleep(2)
+
+    async def command(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        """Stop / take or a (partial) close by the person: from then on the trade lives apart from the main one."""
+        def no(why: str) -> dict[str, Any]:
+            return {"ok": False, "error": why}
+
+        if self.client is None or not self.client.agent:
+            return no("Hyperliquid не подключён")
+        sym, op, coin = str(cmd["symbol"]), cmd["op"], coin_of(str(cmd["symbol"]))
+        raw = await self.bus.r.hget(TRADES, sym)
+        p = (await self.client.account())["positions"].get(coin)
+        if p is None:
+            return no("на Hyperliquid нет такой позиции")
+        if raw is None:
+            return no("эту позицию открыл не рой: управляйте ею на сайте Hyperliquid")
+        t, size, mid = S.loads(raw), _d(p["szi"]), (await self.client.mids())[coin]
+        long, dec = size > 0, self.client.assets[coin]["szDecimals"]
+        if op == "protect":
+            for k, kind, name in (("stop_loss", "sl", "стоп"), ("take_profit", "tp", "тейк")):
+                if not cmd.get(k):
+                    continue
+                px = round_price(Decimal(str(cmd[k])), dec)
+                if (px >= mid) if (kind == "sl") == long else (px <= mid):
+                    return no(f"{name} должен быть по другую сторону от текущей цены {mid}")
+                t["stop" if kind == "sl" else "take"] = str(px)
+            trig = (await self.client.triggers()).get(coin, [])
+            await self.protect(sym, coin, size, self._own_levels(t), trig, mid)
+            have = {(o["kind"], o["px"]) for o in (await self.client.triggers()).get(coin, [])}
+            for k, kind in (("stop", "sl"), ("take", "tp")):
+                if t.get(k) and (kind, round_price(Decimal(t[k]), dec)) not in have:
+                    return no("биржа не приняла уровень, прежний стоп и тейк остались")
+            detail = f"вручную: стоп {t.get('stop') or '—'}, тейк {t.get('take') or '—'}"
+            await self.record("manual", sym, "", abs(size), True, detail)
+        elif op == "close":
+            fraction = Decimal(str(cmd.get("fraction") or "1"))
+            part = abs(size) if fraction >= 1 else round_size(abs(size) * fraction, dec)
+            if fraction < 1 and min(part, abs(size) - part) * mid < MIN_NOTIONAL:
+                return no("слишком маленькая часть: и она, и остаток должны быть не меньше 10 USDC")
+            await self.close(sym, coin, size, mid, part, "вручную")
+        else:
+            return no(f"неизвестная команда {op}")
+        await self.bus.r.hset(TRADES, sym, S.dumps(t | {"manual": True}))
+        return {"ok": True, "status": "filled"}
 
     # ---- loop ------------------------------------------------------------------------
 
@@ -462,13 +592,15 @@ class HyperliquidFollower:
             await self.idle("выключено (HL_ENABLED=false)")
         self.private, self.public = seal_pair(Path(c.hl_seal_file))
         log.info("hl_started", live=c.hl_live_orders, testnet=c.hl_testnet, risk_pct=str(c.hl_risk_pct))
+        self.cmd_task = asyncio.create_task(self.commands())
         while True:
             try:
                 if not await self.load_account():
                     await self.status(ok=False, error=self.last_error)
                     await asyncio.sleep(c.hl_poll_s)
                     continue
-                await self.sync()
+                async with self.lock:
+                    await self.sync()
             except Exception as e:
                 self.last_error = str(e) or type(e).__name__
                 log.error("hl_loop_failed", error=self.last_error)
