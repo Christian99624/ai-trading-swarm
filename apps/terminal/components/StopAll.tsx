@@ -38,7 +38,7 @@ export function StopAll() {
     try { await api.resume(); } finally { setBusy(""); await refreshStatus(); }
   }
 
-  const left = result ? result.positions_left + result.orders_left + result.hyperliquid_left : 0;
+  const left = result ? result.positions_left + result.orders_left + result.prop_left + result.hyperliquid_left : 0;
 
   return (
     <>
@@ -60,11 +60,13 @@ export function StopAll() {
               <>
                 <div>
                   <div className="text-[18px] font-extrabold tracking-[-0.02em]">Остановить всё?</div>
-                  <div className="text-[13px] text-dim mt-1">Сработает сразу: на Bybit, вслед за ним на пропе, и на Hyperliquid.</div>
+                  <div className="text-[13px] text-dim mt-1">Сработает сразу на всех счетах роя.</div>
                 </div>
                 <ul className="text-[13px] space-y-1.5">
                   <li className="flex gap-2"><span className="text-down font-bold">1</span>
-                    Закрыть по рынку позиции на Bybit: <b className="tabular-nums">{preview ? preview.positions : "…"}</b></li>
+                    Закрыть по рынку позиции на демо: <b className="tabular-nums">{preview ? preview.positions : "…"}</b></li>
+                  {!!preview?.prop && <li className="flex gap-2"><span className="text-down font-bold">+</span>
+                    <span>Закрыть все сделки на пропе, и ручные тоже: <b className="tabular-nums">{preview.prop}</b></span></li>}
                   {!!preview?.hyperliquid && <li className="flex gap-2"><span className="text-down font-bold">+</span>
                     <span>Закрыть все сделки роя на Hyperliquid, реальные деньги: <b className="tabular-nums">{preview.hyperliquid}</b></span></li>}
                   <li className="flex gap-2"><span className="text-down font-bold">2</span>
@@ -72,8 +74,6 @@ export function StopAll() {
                   <li className="flex gap-2"><span className="text-down font-bold">3</span>
                     {kill?.on ? "Новые входы уже запрещены и останутся запрещены" : "Запретить новые входы, пока не нажмёте «Возобновить»"}</li>
                 </ul>
-                {!!preview?.prop_manual && <div className="text-[12px] text-warn">На пропе останутся сделки, которые вы меняли вручную или чью пару
-                  на демо закрыли сами: {preview.prop_manual}. Их закрывайте на счёте HyroTrader.</div>}
                 {error && <div className="text-[12px] text-down">{error}</div>}
                 <div className="space-y-2">
                   <button className="btn bg-down text-white w-full py-2.5" disabled={!!busy} onClick={stopAll}>
@@ -89,13 +89,14 @@ export function StopAll() {
               <>
                 <div className="text-[18px] font-extrabold tracking-[-0.02em]">{left ? "Остановлено, но не всё закрылось" : "Всё остановлено"}</div>
                 <ul className="text-[13px] space-y-1.5 tabular-nums">
-                  <li>Позиции: закрыто {result.positions_before - result.positions_left} из {result.positions_before}</li>
+                  <li>Демо: закрыто {result.positions_before - result.positions_left} из {result.positions_before}</li>
+                  {result.prop_before > 0 && <li>Проп: закрыто {result.prop_before - result.prop_left} из {result.prop_before}</li>}
                   {result.hyperliquid_before > 0 && <li>Hyperliquid: закрыто {result.hyperliquid_before - result.hyperliquid_left} из {result.hyperliquid_before}</li>}
                   <li>Лимитки: снято {result.orders_before - result.orders_left} из {result.orders_before}</li>
                   <li>Новые входы запрещены</li>
                 </ul>
                 {left > 0 && <div className="text-[12px] text-warn">
-                  Остальное ещё закрывается или биржа не ответила. Проверьте вкладку «Позиции» через минуту; при необходимости нажмите «Стоп всё» ещё раз.
+                  Остальное ещё закрывается или биржа не ответила. Проверьте позиции этого счёта через минуту; при необходимости нажмите «Стоп всё» ещё раз.
                 </div>}
                 <button className="btn bg-accent text-white w-full" onClick={() => setOpen(false)}>Готово</button>
               </>
