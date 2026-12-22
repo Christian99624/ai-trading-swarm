@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroConfig, HyroStatus, HyroTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlStatus, HyroConfig, HyroStatus, HyroTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 import type { MarketPulse } from "./types";
 
@@ -57,6 +57,8 @@ export const api = {
   hyroOrder: (o: { symbol: string; side: string; qty: string; stop_loss: string; take_profit?: string }) =>
     req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
       "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
+  hyperliquid: () => req<HlStatus>("/hyperliquid"),
+  hyperliquidPause: (paused: boolean) => req<HlStatus>("/hyperliquid/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),

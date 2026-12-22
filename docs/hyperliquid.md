@@ -1,0 +1,47 @@
+# Hyperliquid (real money)
+
+The `hyperliquid` service repeats the swarm's trades on the owner's Hyperliquid perpetuals account. This is the only
+part of the platform that can touch real money. It is **off** by default (`HL_ENABLED=false`), and even when it is on
+it sends no orders until `HL_LIVE_ORDERS=true`. `LIVE_TRADING_ENABLED` (main account) stays `false`.
+
+## How it trades
+
+* **Own risk.** Each trade is sized from the distance to its stop so that it loses `HL_RISK_PCT` (1%) of this account,
+  costs included, whatever the main account risks. All positions together: at most `HL_MAX_NOTIONAL` (2x) of equity
+  and `HL_MAX_POSITIONS` (3). Isolated margin, leverage `HL_LEVERAGE` (3).
+* **Minimum order 10 USDC.** A smaller trade is skipped and the reason shown; it is never rounded up, because that
+  would raise the risk. On 100 USDC at 1% risk this happens when the stop is further than about 9% from the price.
+  At 0.25% risk the limit is about 2%.
+* Only trades the main account opened less than `HL_ENTRY_WINDOW_S` (120 s) ago are copied. Adds are not copied.
+  Partial closes are, if both parts stay above the minimum. Positions opened by hand are never touched.
+* Entry: immediate-or-cancel, at most 1% through the mid price, with stop and take attached. Every pass checks that
+  the stop is on the exchange. If it is missing and can't be placed, the position is closed.
+* `HL_DAILY_LOSS_PCT` (5%): no new trades until 00:00 UTC. `HL_MAX_LOSS_PCT` (20% of the first seen equity): all
+  closed, trading stops until `hl:halt` is deleted in Redis. **A withdrawal looks like a loss**: after moving money,
+  delete `hl:base` and `hl:day`.
+* «Стоп всё» and the pause button in the account menu stop new trades.
+
+Fees at the base tier: 0.045% per market order, 0.015% per limit order. Withdrawal: 1 USDC (checked 22.12.2026).
+
+## Keys
+
+Orders are signed by an **API wallet**, a separate key the main wallet approves. It has no funds of its own. The code
+contains no transfer or withdrawal call and refuses the main wallet's own key. The approval lasts at most 180 days;
+the account menu shows the date. Never enter the main wallet's key or seed phrase, and never send any key in chat.
+The key lives in `.env.hyperliquid` on the server, which only this service reads.
+
+## Setup
+
+1. Put USDC on Hyperliquid (app.hyperliquid.xyz).
+2. app.hyperliquid.xyz/API: create and authorize an API wallet, and copy its private key.
+3. On the Mac: `bash scripts/hl-keys.sh`. Real orders stay off.
+4. Watch the Hyperliquid entry in the account menu: it lists what would be traded and what is skipped.
+5. Real orders: `HL_LIVE_ORDERS=true` in `.env.hyperliquid`, then
+   `docker compose -p ai-trading-swarm up -d --no-deps hyperliquid`.
+
+Before any wallet exists, `HL_ENABLED=true` alone runs the check on an assumed `HL_TEST_DEPOSIT` (100 USDC).
+
+Not verified without a real account: how equity reads in Hyperliquid's "unified account" mode while positions are
+open. Compare the figure in the menu with the site before switching orders on.
+
+Status: `GET /api/v1/hyperliquid` (Redis `hl:status`), trades: `/api/v1/hyperliquid/trades`.

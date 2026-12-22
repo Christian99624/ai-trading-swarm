@@ -1,0 +1,342 @@
+"""Hyperliquid client (against recorded formats) and services/hyperliquid with a fake exchange."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from swarm_core.adapters.hyperliquid.client import HyperliquidClient, HyperliquidError, coin_of, round_price, round_size
+from swarm_core.adapters.hyperliquid.signing import address_of, sign_action
+from swarm_core.bus import streams as S
+
+from services.hyperliquid import main as M
+
+KEY = "0x0123456789012345678901234567890123456789012345678901234567890123"
+ADDR = "0x" + "ab" * 20
+
+
+def test_signature_matches_official_sdk():
+    # expected values: hyperliquid-python-sdk 0.24.1 sign_l1_action on the same action
+    action = {"type": "order", "orders": [
+        {"a": 4, "b": True, "p": "1670.1", "s": "0.0147", "r": False, "t": {"limit": {"tif": "Ioc"}}},
+        {"a": 4, "b": False, "p": "1440", "s": "0.0147", "r": True,
+         "t": {"trigger": {"isMarket": True, "triggerPx": "1600.5", "tpsl": "sl"}}}], "grouping": "normalTpsl"}
+    assert sign_action(KEY, action, 1700000000000, 1700000010000, True) == {
+        "r": "0xf1509b0e309b7ad2c15245f981342b569a6cd95a705658134db7b4c034a11225",
+        "s": "0x59d0b365f1502653273867fd8e1803297c08a653ac293a4fd594ba2ccc15a8d7", "v": 27}
+    assert sign_action(KEY, action | {"grouping": "na"}, 1700000000000, None, False) == {
+        "r": "0x7765fa02323ad47c97fb2c174610616565383d19348c4b719591fba085b694b9",
+        "s": "0x3fb90c92045d96c4cf83b4fb7f9d0ad8ce0b69d7a67b309e9720a0d8e94330d0", "v": 27}
+
+
+def test_names_and_rounding():
+    assert [coin_of(s) for s in ("BTCUSDT", "1000PEPEUSDT", "HYPEUSDT")] == ["BTC", "kPEPE", "HYPE"]
+    assert round_price(D("98765.4"), 5) == D("98765")
+    assert round_price(D("123456.7"), 5) == D("123457")
+    assert round_price(D("1234.567"), 4) == D("1234.6") == round_price(D("1234.567"), 4)
+    assert round_price(D("0.01234567"), 0) == D("0.012346")
+    assert round_price(D("12.34567"), 2) == D("12.346")
+    assert round_size(D("0.012399"), 4) == D("0.0123")
+
+
+def test_refuses_main_wallet_key():
+    with pytest.raises(ValueError, match="основного кошелька"):
+        HyperliquidClient(address_of(KEY), KEY)
+
+
+async def test_client_order_wire_and_errors():
+    sent, reply = [], {"status": "ok", "response": {"type": "order", "data": {"statuses": [
+        {"filled": {"totalSz": "0.01", "avgPx": "2001", "oid": 1}}, "waitingForTrigger", "waitingForTrigger"]}}}
+
+    def handler(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json=reply)
+
+    http = httpx.AsyncClient(base_url="https://x", transport=httpx.MockTransport(handler))
+    c = HyperliquidClient(ADDR, KEY, http=http)
+    c.assets = {"ETH": {"index": 1, "szDecimals": 4, "maxLeverage": 25}}
+    assert await c.market("ETH", True, D("0.0100"), D("2000"), stop=D("1950"), take=D("2100")) == (D("0.01"), D("2001"))
+    a = sent[0]["action"]
+    assert a["grouping"] == "normalTpsl" and a["orders"][0] == {
+        "a": 1, "b": True, "p": "2020", "s": "0.01", "r": False, "t": {"limit": {"tif": "Ioc"}}}
+    assert a["orders"][1] == {"a": 1, "b": False, "p": "1755", "s": "0.01", "r": True,
+                              "t": {"trigger": {"isMarket": True, "triggerPx": "1950", "tpsl": "sl"}}}
+    reply["response"]["data"]["statuses"] = [{"error": "Order must have minimum value of $10."}]
+    with pytest.raises(HyperliquidError, match="minimum value"):
+        await c.market("ETH", True, D("0.001"), D("2000"))
+
+
+@pytest.mark.parametrize("mode,equity,available", [("disabled", "95", "80"), ("unifiedAccount", "103", "90")])
+async def test_client_equity_by_account_mode(mode, equity, available):
+    replies = {"clearinghouseState": {"marginSummary": {"accountValue": "95"}, "withdrawable": "80", "assetPositions": [
+                   {"position": {"coin": "ETH", "szi": "-0.01", "unrealizedPnl": "3"}}]},
+               "userAbstraction": mode,
+               "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "100", "hold": "10"}]}}
+    http = httpx.AsyncClient(base_url="https://x", transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=replies[json.loads(r.content)["type"]])))
+    acc = await HyperliquidClient(ADDR, http=http).account()
+    assert (acc["equity"], acc["available"]) == (D(equity), D(available)) and list(acc["positions"]) == ["ETH"]
+
+
+def test_entry_size():
+    # 1% of 100 at a 2% stop: about 46 USDC; far stop or tiny risk falls under the 10 USDC minimum
+    q, why = M.entry_size(D(100), D(1), D(100), D(98), D(106), D(200), 2)
+    assert q == D("0.46") and not why
+    assert M.entry_size(D(100), D(1), D(100), D(88), None, D(200), 2)[0] == 0
+    assert "минимума" in M.entry_size(D(100), D("0.25"), D(100), D(97), None, D(200), 2)[1]
+    assert M.entry_size(D(100), D(1), D(100), D("99.5"), None, D(50), 2)[0] == D("0.5")  # capped by notional room
+    assert "объёма" in M.entry_size(D(100), D(1), D(100), D(98), None, D(5), 2)[1]
+    assert M.entry_size(D(100), D(1), D(100), None, None, D(200), 2) == (0, "у сделки нет стопа")
+
+
+# ---- service ---------------------------------------------------------------------------
+
+
+class FakeRedis:
+    def __init__(self):
+        self.kv, self.h, self.lists = {}, {}, {}
+
+    async def get(self, k):
+        return self.kv.get(k)
+
+    async def set(self, k, v):
+        self.kv[k] = v if isinstance(v, bytes) else str(v).encode()
+
+    async def hgetall(self, k):
+        return {a.encode(): b for a, b in self.h.get(k, {}).items()}
+
+    async def hget(self, k, f):
+        return self.h.get(k, {}).get(f)
+
+    async def hset(self, k, f, v):
+        self.h.setdefault(k, {})[f] = v if isinstance(v, bytes) else str(v).encode()
+
+    async def hdel(self, k, f):
+        self.h.get(k, {}).pop(f, None)
+
+    async def lpush(self, k, v):
+        self.lists.setdefault(k, []).insert(0, v)
+
+    async def ltrim(self, k, a, b):
+        pass
+
+    async def lrange(self, k, a, b):
+        return self.lists.get(k, [])[a:b + 1]
+
+
+class FakeBus:
+    def __init__(self):
+        self.r = FakeRedis()
+
+    async def set_json(self, k, v):
+        await self.r.set(k, S.dumps(v))
+
+    async def get_json(self, k):
+        raw = await self.r.get(k)
+        return S.loads(raw) if raw else None
+
+
+class FakeExchange:
+    def __init__(self):
+        self.assets = {"SOL": {"index": 5, "szDecimals": 2, "maxLeverage": 20}}
+        self.equity, self.mid = D(100), D(100)
+        self.pos: dict[str, D] = {}
+        self.trig: list[dict] = []
+        self.orders: list[tuple] = []
+        self.attach, self.trigger_error, self.fail = True, None, None
+        self.oid = 0
+
+    async def load_assets(self):
+        pass
+
+    async def agent_until(self):
+        return None
+
+    async def mids(self):
+        return {"SOL": self.mid}
+
+    async def account(self):
+        return {"equity": self.equity, "available": self.equity, "upnl": D(0), "mode": "disabled", "positions": {
+            c: {"coin": c, "szi": str(s), "positionValue": str(abs(s) * self.mid), "entryPx": "100",
+                "unrealizedPnl": "0"} for c, s in self.pos.items() if s}}
+
+    async def triggers(self):
+        return {"SOL": [dict(t) for t in self.trig]} if self.trig else {}
+
+    async def set_leverage(self, coin, lev):
+        pass
+
+    def _add(self, buy, size, px, kind):
+        self.oid += 1
+        self.trig.append({"oid": self.oid, "kind": kind, "px": px, "size": size, "side": "B" if buy else "A"})
+
+    async def market(self, coin, buy, size, mid, reduce_only=False, stop=None, take=None):
+        if self.fail:
+            raise self.fail
+        self.orders.append((buy, size, reduce_only))
+        self.pos[coin] = self.pos.get(coin, D(0)) + (size if buy else -size)
+        if not reduce_only and self.attach:
+            self._add(not buy, size, stop, "sl")
+            self._add(not buy, size, take, "tp")
+        return size, mid
+
+    async def place_trigger(self, coin, buy, size, px, kind):
+        if self.trigger_error:
+            raise HyperliquidError(self.trigger_error)
+        self._add(buy, size, px, kind)
+
+    async def cancel(self, coin, oids):
+        self.trig = [t for t in self.trig if t["oid"] not in oids]
+
+    async def fills(self, start):
+        return [{"coin": "SOL", "closedPnl": "0", "fee": "0.02", "px": "100", "sz": "0.46", "dir": "Open Long"},
+                {"coin": "SOL", "closedPnl": "0.92", "fee": "0.02", "px": "102", "sz": "0.46", "dir": "Close Long"}]
+
+
+def row(age_s=5, sl="98", tp="106", side="buy"):
+    return SimpleNamespace(id=uuid.uuid4(), symbol="SOLUSDT", side=side, venue="bybit", avg_entry=D(100),
+                           stop_loss=D(sl) if sl else None, take_profit=D(tp), decision_id=None, source="test",
+                           opened_at=datetime.now(UTC) - timedelta(seconds=age_s))
+
+
+@pytest.fixture
+async def svc(monkeypatch):
+    f = M.HyperliquidFollower.__new__(M.HyperliquidFollower)
+    f.cfg = SimpleNamespace(hl_enabled=True, hl_live_orders=True, hl_testnet=False, hl_address=ADDR, hl_leverage=3,
+                            hl_test_deposit=D(100), hl_risk_pct=D(1), hl_max_positions=3, hl_max_notional=D(2),
+                            hl_daily_loss_pct=D(5), hl_max_loss_pct=D(20), hl_entry_window_s=120,
+                            symbols=["SOLUSDT", "TAOUSDT"])
+    f.bus, f.client = FakeBus(), FakeExchange()
+    f.leverage_set, f.backoff, f.last_error, f.assets_at, f.agent_until = set(), {}, None, -1e9, None
+    f.main, f.rows, f.kill = {"positions": {}}, {}, False
+
+    async def main_account():
+        return f.main, f.rows
+
+    async def kill(bus):
+        return {"on": f.kill}
+
+    monkeypatch.setattr(f, "main_account", main_account)
+    monkeypatch.setattr(M, "get_kill_switch", kill)
+    await f.bus.r.set(M.SINCE, (datetime.now(UTC) - timedelta(hours=1)).isoformat())
+
+    def main(r, qty="50"):
+        f.rows = {"bybit:SOLUSDT": r} if r else {}
+        f.main["positions"] = {"bybit:SOLUSDT": {"qty": qty}} if r else {}
+
+    f.set_main = main
+    return f
+
+
+async def age(f, s=60):
+    """Pretend the copied trade was opened ``s`` seconds ago."""
+    t = S.loads(await f.bus.r.hget(M.TRADES, "SOLUSDT"))
+    t["opened_at"] = (datetime.now(UTC) - timedelta(seconds=s)).isoformat()
+    await f.bus.r.hset(M.TRADES, "SOLUSDT", S.dumps(t))
+
+
+async def test_open_move_reduce_close_settle(svc):
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    ex = svc.client
+    assert ex.orders == [(True, D("0.46"), False)] and [t["px"] for t in ex.trig] == [D(98), D(106)]
+    await svc.sync()
+    assert len(ex.orders) == 1 and len(ex.trig) == 2  # nothing to do
+    r.stop_loss = D("99")  # the swarm trails its stop
+    await svc.sync()
+    assert sorted((t["kind"], t["px"]) for t in ex.trig) == [("sl", D(99)), ("tp", D(106))]
+    svc.set_main(r, "25")  # half closed
+    await svc.sync()
+    assert ex.orders[-1] == (False, D("0.23"), True) and ex.pos["SOL"] == D("0.23")
+    svc.set_main(None)
+    await svc.sync()
+    assert ex.orders[-1] == (False, D("0.23"), True) and ex.pos["SOL"] == 0
+    await age(svc)
+    await svc.sync()
+    assert ex.trig == [] and not svc.bus.r.h[M.TRADES]  # leftovers can't hit the next position
+    done = S.loads(svc.bus.r.lists[M.CLOSED][0])
+    assert D(done["pnl"]) == D("0.88") and D(done["exit_price"]) == 102
+
+
+async def test_dry_run_sends_nothing(svc):
+    svc.cfg.hl_live_orders = False
+    svc.set_main(row())
+    await svc.sync()
+    await svc.sync()
+    st = await svc.bus.get_json(M.STATUS)
+    assert not svc.client.orders and len(st["actions"]) == 1 and "46.00" in st["actions"][0]["detail"]
+    assert st["missing"] == ["TAOUSDT"]
+
+
+@pytest.mark.parametrize("change", ["old", "kill", "paused", "day", "small", "past_stop", "foreign"])
+async def test_not_opened(svc, change):
+    svc.set_main(row(age_s=300 if change == "old" else 5, sl="85" if change == "small" else "98"))
+    if change == "kill":
+        svc.kill = True
+    elif change == "paused":
+        await svc.bus.r.set(M.PAUSED, "1")
+    elif change == "day":
+        await svc.bus.set_json(M.DAY, {"day": datetime.now(UTC).date().isoformat(), "start": "106"})
+    elif change == "past_stop":
+        svc.client.mid = D("97.9")
+    elif change == "foreign":
+        svc.client.pos["SOL"] = D("1")
+    await svc.sync()
+    assert not svc.client.orders
+
+
+async def test_stopped_out_trade_is_not_reopened(svc):
+    svc.set_main(row())
+    await svc.sync()
+    svc.client.pos, svc.client.trig = {}, []
+    await age(svc)
+    await svc.sync()
+    await svc.sync()
+    assert len(svc.client.orders) == 1
+
+
+async def test_missing_stop_is_placed_or_position_closed(svc):
+    svc.client.attach = False
+    svc.set_main(row())
+    await svc.sync()
+    assert {t["kind"] for t in svc.client.trig} == {"sl", "tp"}
+    svc.client.trig, svc.client.trigger_error = [], "Invalid TP/SL price."
+    await svc.sync()
+    assert svc.client.orders[-1][2] is True and svc.client.pos["SOL"] == 0
+
+
+async def test_total_loss_closes_all_and_stops_for_good(svc):
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    svc.client.equity = D("79")
+    await svc.sync()
+    assert svc.client.pos["SOL"] == 0
+    svc.client.equity = D("100")
+    svc.set_main(row())
+    await svc.sync()
+    assert len(svc.client.orders) == 2 and (await svc.bus.get_json(M.STATUS))["halt"]
+
+
+async def test_lost_reply_keeps_the_trade_known(svc):
+    svc.client.fail = httpx.ReadTimeout("x")
+    svc.set_main(row())
+    await svc.sync()
+    assert "SOLUSDT" in svc.bus.r.h[M.TRADES]  # it may have filled: the next pass finds out
+    svc.client.fail, svc.backoff = None, {}
+    svc.client.pos["SOL"] = D("0.46")
+    await svc.sync()
+    assert {t["kind"] for t in svc.client.trig} == {"sl", "tp"}
+
+
+async def test_exchange_refusal_leaves_no_trade(svc):
+    svc.client.fail = HyperliquidError("Insufficient margin to place order.")
+    svc.set_main(row())
+    await svc.sync()
+    assert not svc.bus.r.h[M.TRADES] and "margin" in (await svc.bus.get_json(M.STATUS))["error"]

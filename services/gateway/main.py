@@ -101,6 +101,28 @@ async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
     return st | {"paused": paused}
 
 
+@app.get(f"{api}/hyperliquid")
+async def hyperliquid_status() -> dict[str, Any]:
+    """Hyperliquid account (services/hyperliquid): equity, limits, positions, recent actions."""
+    st = await bus.get_json("hl:status")
+    return st or {"enabled": False, "ok": False, "error": "hyperliquid service is not running"}
+
+
+@app.get(f"{api}/hyperliquid/trades")
+async def hyperliquid_trades(limit: int = 200) -> dict[str, Any]:
+    opened = [S.loads(v) for v in (await bus.r.hgetall("hl:open_trades")).values()]
+    closed = [S.loads(v) for v in await bus.r.lrange("hl:closed", 0, max(1, min(limit, 500)) - 1)]
+    return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
+
+
+@app.post(f"{api}/hyperliquid/pause")
+async def hyperliquid_pause(body: dict[str, Any]) -> dict[str, Any]:
+    """Switch new trades on Hyperliquid off / on. Open positions still follow the main ones."""
+    paused = bool(body.get("paused"))
+    await bus.r.set("hl:paused", "1" if paused else "0")
+    return (await bus.get_json("hl:status") or {}) | {"paused": paused}
+
+
 def _hyro_default() -> Challenge:
     return Challenge(program=cfg.hyro_program, initial=cfg.hyro_initial_balance, daily_pct=cfg.hyro_daily_dd,
                      max_pct=cfg.hyro_max_dd, daily_mode=cfg.hyro_daily_mode)

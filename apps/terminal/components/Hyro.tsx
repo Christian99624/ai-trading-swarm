@@ -6,6 +6,7 @@ import { num, pnlClass, signed } from "@/lib/format";
 import type { HyroStatus, Portfolio, Position } from "@/lib/types";
 import { hyroPosition, useAccount, useHyroPoll } from "@/lib/account";
 import { useStore } from "@/lib/store";
+import { HyperliquidRow } from "./Hyperliquid";
 
 const PROGRAM: Record<string, string> = { two_step: "Two-Step", one_step: "One-Step", core: "Core", instant: "Instant" };
 const GUARD: Record<string, string> = { ok: "торгует", block: "новые сделки на паузе", flatten: "всё закрыто" };
@@ -184,6 +185,7 @@ export function AccountSwitch({ pf, short = false }: { pf: Portfolio | null; sho
               title={`HyroTrader ${hyro?.program ? PROGRAM[hyro.program] ?? hyro.program : ""} ${hyro?.rules ? num(hyro.rules.initial, 0) : ""}`.trim()}
               sub={hyro?.enabled ? "проп-челлендж: повторяет сделки роя с лимитами просадки" : "не подключён: нужны ключи субсчёта (scripts/hyro-keys.sh)"}
               value={hyro?.enabled && hyro.equity ? num(hyro.equity) : "—"} onClick={() => setView("hyro")} />
+            <HyperliquidRow />
             {isHyro && hyro && <div className="border-t border-line mt-1 pt-2 px-1"><HyroDetails st={hyro} /></div>}
           </div>
         </>
