@@ -71,7 +71,8 @@ async def test_client_order_wire_and_errors():
         await c.market("ETH", True, D("0.001"), D("2000"))
 
 
-@pytest.mark.parametrize("mode,equity,available", [("disabled", "95", "80"), ("unifiedAccount", "100", "90")])
+@pytest.mark.parametrize("mode,equity,available", [
+    ("disabled", "95", "80"), ("default", "95", "80"), ("unifiedAccount", "100", "90")])
 async def test_client_equity_by_account_mode(mode, equity, available):
     replies = {"clearinghouseState": {"marginSummary": {"accountValue": "95"}, "withdrawable": "80", "assetPositions": [
                    {"position": {"coin": "ETH", "szi": "-0.01", "unrealizedPnl": "3"}}]},
@@ -333,6 +334,18 @@ async def test_lost_reply_keeps_the_trade_known(svc):
     svc.client.pos["SOL"] = D("0.46")
     await svc.sync()
     assert {t["kind"] for t in svc.client.trig} == {"sl", "tp"}
+
+
+async def test_usdc_left_on_spot_is_explained(svc):
+    async def account():
+        zero = {"equity": D(0), "available": D(0), "upnl": D(0)}
+        return zero | {"mode": "default", "positions": {}, "idle_spot": D(110)}
+
+    svc.client.account = account
+    svc.set_main(row())
+    await svc.sync()
+    st = await svc.bus.get_json(M.STATUS)
+    assert not svc.client.orders and "110.00 USDC лежат на Spot" in st["error"] and not st["halt"]
 
 
 async def test_exchange_refusal_leaves_no_trade(svc):

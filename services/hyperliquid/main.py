@@ -206,6 +206,10 @@ class HyperliquidFollower:
 
         if all(v <= loop_t for v in self.backoff.values()):
             self.last_error = None
+        if equity <= 0 and acc.get("idle_spot", D0) > 0:
+            self.last_error = f"{acc['idle_spot']:.2f} USDC лежат на Spot: переведите их на Perps"
+        elif equity <= 0:
+            self.last_error = "на счёте нет USDC для фьючерсов"
         await self.publish(acc, lim, kill, paused)
 
     def _failed(self, sym: str, e: Exception, loop_t: float) -> None:

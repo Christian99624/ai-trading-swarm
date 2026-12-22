@@ -22,6 +22,7 @@ EXPIRES_MS = 10_000  # an order that reaches the exchange later than this is ref
 SLIPPAGE = Decimal("0.01")  # worst fill price of a market order, from the mid
 TRIGGER_SLIPPAGE = Decimal("0.10")  # Hyperliquid's own tolerance for market stop / take
 MODE_EVERY_S = 300
+D0 = Decimal(0)
 UNIFIED = {"unifiedAccount", "portfolioMargin"}
 
 
@@ -106,9 +107,10 @@ class HyperliquidClient:
         total = Decimal(usdc.get("total") or 0)
         # Unified accounts keep all USDC in the spot state, open PnL already included (compared with the account
         # value in "portfolio" on live accounts, 22.12.2026); there the perp figures mean nothing.
-        if mode in UNIFIED or (equity == 0 and total > 0 and mode != "disabled"):
+        if mode in UNIFIED:
             equity, available = total, total - Decimal(usdc.get("hold") or 0)
-        return {"equity": equity, "available": available, "upnl": upnl, "positions": pos, "mode": mode}
+        return {"equity": equity, "available": available, "upnl": upnl, "positions": pos, "mode": mode,
+                "idle_spot": D0 if mode in UNIFIED else total}
 
     async def triggers(self) -> dict[str, list[dict[str, Any]]]:
         """Resting reduce-only stop / take orders by coin: oid, kind (sl | tp), px, size, side."""
