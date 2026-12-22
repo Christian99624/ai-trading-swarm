@@ -26,8 +26,12 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export interface CodeSent { id: string; resend_s: number }
-export type Me = { role: "owner"; name: string } | UserMe;
-export interface UserMe { role: "user"; name: string; email: string; created_at: string }
+/** `null` = never chosen: the first letter on blue. */
+export interface AvatarLook { color: AvatarColor; icon: AvatarIcon }
+export type AvatarColor = "blue" | "violet" | "pink" | "red" | "orange" | "green" | "teal" | "slate";
+export type AvatarIcon = "letter" | "swarm" | "trend" | "candles" | "bolt" | "shield" | "target" | "star" | "diamond" | "moon";
+export type Me = { role: "owner"; name: string; avatar?: AvatarLook | null } | UserMe;
+export interface UserMe { role: "user"; name: string; email: string; created_at: string; avatar?: AvatarLook | null }
 export interface DemoAccount {
   name: string; key_hint: string; equity: string; ip_bound: boolean; key_expires_at: string | null; checked_at: string;
   trading: Trading;
@@ -66,6 +70,7 @@ export const site = {
   reset: (email: string) => call<CodeSent>("reset", { email }),
   resetConfirm: (id: string, code: string, password: string) => call<unknown>("reset/confirm", { id, code, password }),
   me: () => call<Me>("me"),
+  setAvatar: (look: AvatarLook) => call<{ avatar: AvatarLook }>("avatar", look),
   demo: () => call<Demo>("demo"),
   connectDemo: (name: string, api_key: string, api_secret: string) => call<Demo>("demo", { name, api_key, api_secret }),
   disconnectDemo: () => call<Demo>("demo/delete", {}),
@@ -84,7 +89,3 @@ export function tradesWord(n: number): string {
   if (d === 1 && h !== 11) return `${n} сделка`;
   return d >= 2 && d <= 4 && (h < 12 || h > 14) ? `${n} сделки` : `${n} сделок`;
 }
-
-let cached: Promise<Me | null> | null = null;
-/** Who is signed in. Null when the accounts service is not in front of the dashboard (local run, SSH tunnel). */
-export const fetchMe = () => (cached ??= site.me().catch(() => { cached = null; return null; }));

@@ -32,6 +32,7 @@ from swarm_core.config.settings import get_settings
 from swarm_core.db.models import SiteCode, SiteDemoAccount, SiteSession, SiteTrade, SiteUser
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.log import setup_logging
+from swarm_core.notify.store import get_state, put_state
 
 log = structlog.get_logger("accounts")
 
@@ -40,6 +41,7 @@ TTL = 30 * 86400
 CODE_TTL = timedelta(minutes=15)
 CODE_TRIES = 5
 RESEND_S = 60
+OWNER_AVATAR = "site:owner_avatar"  # system_state: the owner has no row in site_users
 
 
 def now() -> datetime:
@@ -385,9 +387,28 @@ async def me(request: Request, response: Response, db: DB) -> dict:
     response.headers["Cache-Control"] = "no-store"
     owner = request.app.state.owner
     if owner.cookie_ok(request.cookies.get(OWNER_COOKIE)):
-        return {"role": "owner", "name": owner.cfg["user"]}
+        return {"role": "owner", "name": owner.cfg["user"], "avatar": await get_state(db, OWNER_AVATAR)}
     user = await need_user(request, db)
-    return {"role": "user", "name": user.email, "email": user.email, "created_at": user.created_at.isoformat()}
+    return {"role": "user", "name": user.email, "email": user.email, "created_at": user.created_at.isoformat(),
+            "avatar": user.avatar}
+
+
+class AvatarIn(BaseModel):
+    """What apps/terminal/components/Avatar.tsx can draw."""
+
+    color: Literal["blue", "violet", "pink", "red", "orange", "green", "teal", "slate"]
+    icon: Literal["letter", "swarm", "trend", "candles", "bolt", "shield", "target", "star", "diamond", "moon"]
+
+
+@app.post("/auth/avatar")
+async def set_avatar(body: AvatarIn, request: Request, db: DB) -> dict:
+    avatar = body.model_dump()
+    if request.app.state.owner.cookie_ok(request.cookies.get(OWNER_COOKIE)):
+        await put_state(db, OWNER_AVATAR, avatar)
+    else:
+        (await need_user(request, db)).avatar = avatar
+    await db.commit()
+    return {"avatar": avatar}
 
 
 # ---- the user's Bybit demo account ---------------------------------------------------------

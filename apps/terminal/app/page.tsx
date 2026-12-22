@@ -59,7 +59,7 @@ export default function Terminal() {
       <TopNav {...nav} />
       {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
       {nav.view === "news" && <div className="flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
-      {nav.view === "settings" && <div className="flex-1 min-h-0 overflow-auto"><SettingsPage /></div>}
+      {nav.view === "settings" && <div className="flex-1 min-h-0 overflow-auto"><SettingsPage open={nav.setView} /></div>}
       {nav.view === "terminal" && (
         <TerminalView />
       )}

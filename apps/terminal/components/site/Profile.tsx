@@ -3,14 +3,19 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ThemeToggle } from "@/components/TopNav";
+import { Avatar, AvatarPicker } from "@/components/Avatar";
+import { useMe } from "@/lib/me";
 import { site, SiteError, type UserMe } from "@/lib/siteApi";
 import { initTheme } from "@/lib/theme";
 import { DemoAccount } from "./DemoAccount";
 import { Message, PasswordField, useAction } from "./Form";
 import { Logo } from "./Shell";
+import { UserGuide } from "./UserGuide";
 
 export function Profile() {
-  const [me, setMe] = useState<UserMe | null>(null);
+  const user = useMe((s) => s.me);
+  const me = user?.role === "user" ? user : null;
+  const [guide, setGuide] = useState(false);
   const { error, run } = useAction();
   useEffect(() => {
     initTheme();
@@ -18,7 +23,7 @@ export function Profile() {
       try {
         const m = await site.me();
         if (m.role === "owner") window.location.replace("/"); // the owner's account lives in the dashboard
-        else setMe(m);
+        else useMe.getState().setMe(m);
       } catch (e) {
         if (e instanceof SiteError && e.status === 401) window.location.replace("/login");
         else throw e;
@@ -36,10 +41,19 @@ export function Profile() {
         </nav>
       </header>
       <main className="site-w profile">
-        <h1>Профиль</h1>
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 mb-[22px]">
+          <h1 className="!mb-0">Профиль</h1>
+          <div className="flex bg-soft rounded-[9px] p-[3px] text-[13.5px] font-bold" role="group" aria-label="Раздел профиля">
+            {([[false, "Счёт"], [true, "Как пользоваться"]] as const).map(([v, l]) => (
+              <button key={l} aria-pressed={guide === v} onClick={() => setGuide(v)}
+                className={`px-3.5 py-1.5 rounded-[7px] cursor-pointer ${guide === v ? "seg-on text-accent" : "text-muted hover:text-text"}`}>{l}</button>
+            ))}
+          </div>
+        </div>
         <Message error={error} />
+        {me && guide && <UserGuide toAccount={() => setGuide(false)} />}
         {me && (
-          <div className="profile-grid">
+          <div className={guide ? "hidden" : "profile-grid"}>
             <DemoAccount><Account me={me} /></DemoAccount>
           </div>
         )}
@@ -54,7 +68,8 @@ function Account({ me }: { me: UserMe }) {
   const show = (v: "password" | "delete") => { setDone(null); setOpen(open === v ? null : v); };
   return (
     <section className="site-card">
-      <h3 className="mb-3.5">Аккаунт</h3>
+      <h3 className="mb-5">Аккаунт</h3>
+      <AvatarPicker me={me} />
       <div className="kv"><span>Почта</span><b>{me.email}</b></div>
       <div className="kv"><span>Зарегистрирован</span><span>{new Date(me.created_at).toLocaleDateString("ru-RU")}</span></div>
       <div className="kv"><span>Пароль</span><button className="site-link" aria-expanded={open === "password"} onClick={() => show("password")}>Изменить</button></div>
