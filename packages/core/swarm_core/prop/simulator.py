@@ -62,6 +62,7 @@ class BookLimits:
 
     max_open: int = 8  # Risk Engine max_open_positions
     max_same_side: int = 6  # Portfolio Agent
+    same_side_gap_s: int = 3600  # Portfolio Agent: pause between entries on one side
     max_leverage: float = 3.0  # value of one position / equity
 
 
@@ -118,14 +119,18 @@ def main_book(trades: list[SimTrade], limits: BookLimits) -> list[SimTrade]:
     taken: list[SimTrade] = []
     open_: list[tuple[pd.Timestamp, int, SimTrade]] = []
     free = list(range(limits.max_open))
+    last: dict[int, pd.Timestamp] = {}
+    gap = pd.Timedelta(seconds=limits.same_side_gap_s)
     # on the same candle a Lab strategy goes before the agents' own setups, as in the live pipeline
     for n, t in enumerate(sorted(trades, key=lambda t: (t.entry_time, t.code.startswith("ag_"), t.symbol, t.code))):
         while open_ and open_[0][0] <= t.entry_time:
             heapq.heappush(free, heapq.heappop(open_)[2].slot)
         held = [x[2] for x in open_]
         if (not free or any(x.symbol == t.symbol for x in held)
-                or sum(x.side == t.side for x in held) >= limits.max_same_side):
+                or sum(x.side == t.side for x in held) >= limits.max_same_side
+                or (t.side in last and t.entry_time - last[t.side] < gap)):
             continue
+        last[t.side] = t.entry_time
         t.slot = heapq.heappop(free)
         heapq.heappush(open_, (t.exit_time, n, t))
         taken.append(t)

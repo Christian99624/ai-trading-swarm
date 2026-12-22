@@ -93,6 +93,21 @@ async def test_portfolio_btc_and_book_limit(btc, now, rules):
     assert op.stance is Stance.INFO
 
 
+async def test_portfolio_keeps_entries_on_one_side_an_hour_apart(btc, now, rules):
+    """22.12.2026: four altcoin shorts opened within ten minutes, all stopped out."""
+    def case(**kw):
+        return PortfolioAgent().run(ctx(btc, now, strategy="lab:z", side=Stance.SHORT, **kw))
+
+    op = await case(last_entry_s={"short": 600.0})
+    assert op.stance is Stance.BLOCK and "10 мин назад" in op.rationale and op.data["size_mult"] == 0
+    assert (await case(last_entry_s={"short": 3600.0})).stance is Stance.INFO
+    assert (await case(last_entry_s={"long": 60.0})).stance is Stance.INFO
+    sent = {"key": "bybit:AVAXUSDT", "qty": "-1", "inflight": True}
+    assert (await case(positions=[sent])).stance is Stance.BLOCK  # the fill has not reached the portfolio yet
+    assert (await case(positions=[sent | {"qty": "1"}])).stance is Stance.INFO
+    assert (await case(positions=[{"key": "bybit:AVAXUSDT", "qty": "-1"}])).stance is Stance.INFO  # an old one
+
+
 async def test_portfolio_btc_daily_trend_alone(btc, now, rules):
     """The stricter rule looks at the daily trend only, whatever the 4h says, and covers BTC itself."""
     down = {"day_close": 90.0, "day_sma100": 100.0, "h4_close": 110.0, "h4_ema55": 100.0}
