@@ -14,8 +14,8 @@ from swarm_core.agents.registry import build_agents
 from swarm_core.agents.session import SessionAgent
 
 LV = Levels(entry=D("100"), stop_loss=D("98"), take_profit=D("104"))
-DOC = {"rules": {"positioning.crowd": {"x": "block"}, "portfolio.btc_against": {"ag_breakout": "half"},
-                 "session.weekend": {"ag_breakout": "half"}},
+DOC = {"rules": {"positioning.crowd": {"x": "block"}, "portfolio.btc_against": {"ag_breakout": "half", "w": "block"},
+                 "portfolio.btc_day": {"y": "block", "w": "half"}, "session.weekend": {"ag_breakout": "half"}},
        "session_blocks": {"x": {"blocks": [3], "action": "block"}}, "block_hours": 4,
        "params": {"crowd_z": 2.0, "oi_z": 2.5}}
 
@@ -93,6 +93,35 @@ async def test_portfolio_btc_and_book_limit(btc, now, rules):
     assert op.stance is Stance.INFO
 
 
+async def test_portfolio_btc_daily_trend_alone(btc, now, rules):
+    """The stricter rule looks at the daily trend only, whatever the 4h says, and covers BTC itself."""
+    down = {"day_close": 90.0, "day_sma100": 100.0, "h4_close": 110.0, "h4_ema55": 100.0}
+    for symbol in ("ETHUSDT", "BTCUSDT"):
+        op = await PortfolioAgent().run(ctx(btc, now, strategy="lab:y", symbol=symbol, btc_trend=down))
+        assert op.stance is Stance.BLOCK and "дневного тренда" in op.rationale
+        op = await PortfolioAgent().run(ctx(btc, now, strategy="lab:y", side=Stance.SHORT, symbol=symbol,
+                                            btc_trend=down))
+        assert op.stance is Stance.INFO and op.data["size_mult"] == 1
+    assert (await PortfolioAgent().run(ctx(btc, now, strategy="lab:z", btc_trend=down))).data["size_mult"] == 1
+    assert (await PortfolioAgent().run(ctx(btc, now, strategy="lab:y", btc_trend=None))).data["size_mult"] == 1
+
+
+async def test_portfolio_stricter_btc_rule_wins(btc, now, rules):
+    both = {"day_close": 90.0, "day_sma100": 100.0, "h4_close": 90.0, "h4_ema55": 100.0}
+    op = await PortfolioAgent().run(ctx(btc, now, strategy="lab:w", btc_trend=both))
+    assert op.stance is Stance.BLOCK and op.data["size_mult"] == 0
+    op = await PortfolioAgent().run(ctx(btc, now, strategy="lab:w", btc_trend=both | {"h4_close": 110.0}))
+    assert op.stance is Stance.INFO and op.data["size_mult"] == 0.5
+
+
+def test_btc_day_rule_matches_the_live_agent():
+    from swarm_core.ml.agent_filters import btc_day_rule
+
+    df = pd.DataFrame({"symbol": ["BTCUSDT", "ETHUSDT", "ETHUSDT", "ETHUSDT"], "side": [1, -1, 1, 1],
+                       "btc_day": [-1, -1, 1, np.nan]})
+    assert btc_day_rule(df).tolist() == [True, False, False, False]
+
+
 def test_consensus_applies_filter_multipliers():
     def o(agent, stance, conf=1.0, **kw):
         return AgentOpinion(agent=agent, stance=stance, confidence=conf, rationale="t", **kw)
@@ -103,6 +132,23 @@ def test_consensus_applies_filter_multipliers():
            o("risk_manager", Stance.INFO, data={"qty": "0.040"})]
     d = consensus(ops, D("0.001"))
     assert d.status == "proposed" and d.qty == D("0.010")
+
+
+def test_simulator_filters_lab_strategies_like_the_live_agents():
+    from types import SimpleNamespace
+
+    from services.lab.prop_job import filter_mult
+
+    F.load.cache_clear()
+    n = 24 * 130  # 130 days of a steady fall: BTC's daily close stays under its SMA100
+    idx = pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC")
+    c = np.linspace(200, 100, n)
+    btc = pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1.0}, index=idx)
+    t = idx[-10]
+    recs = [SimpleNamespace(symbol="ETHUSDT", side=s, signal_time=t, entry_time=t) for s in (1, -1)]
+    assert filter_mult("ft_adxsma", recs, "4h", {"BTCUSDT": btc}) == [0.0, 1.0]
+    assert filter_mult("js_dual_thrust", recs, "4h", {"BTCUSDT": btc}) == [1.0, 1.0]  # no rule kept for it
+    assert filter_mult("ft_adxsma", [], "4h", {}) == []
 
 
 def test_shipped_filters_file_is_valid():

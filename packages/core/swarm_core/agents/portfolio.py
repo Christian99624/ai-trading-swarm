@@ -1,7 +1,8 @@
 """Portfolio Agent: the whole book against Bitcoin.
 
 Two jobs. (1) Bitcoin leads the market: an alt trade against both BTC's 4h trend (close vs EMA55) and its daily
-trend (close vs SMA100) is halved or skipped for strategies where the history check kept that rule. (2) Book
+trend (close vs SMA100) is halved or skipped for strategies where the history check kept that rule; a stricter
+rule, `portfolio.btc_day`, asks for the daily trend alone and covers BTC itself. (2) Book
 limit, a plain risk rule: no new position when MAX_SAME_SIDE positions (sent orders included) already point the
 same way, whatever the coins; altcoins move with BTC, so many longs are one bet.
 """
@@ -43,13 +44,16 @@ class PortfolioAgent(BaseAgent):
         if same >= MAX_SAME_SIDE:
             return self.opinion(Stance.BLOCK, 1, f"{seen}; уже {same} позиций в эту сторону, новая не нужна",
                                 data=data | {"size_mult": 0.0})
-        if ctx.symbol != BTC and b and s * h4 < 0 and s * day < 0:
-            act = F.action("portfolio.btc_against", entry.strategy)
-            if act:
-                mult = F.SIZE[act]
-                text = f"{seen}; сделка против биткоина: {'пропуск' if mult == 0 else 'размер вдвое меньше'}"
-                return self.opinion(Stance.BLOCK if mult == 0 else Stance.INFO, 1, text,
-                                    data=data | {"size_mult": mult})
+        against = ctx.symbol != BTC and s * h4 < 0 and s * day < 0
+        acts = {"сделка против дневного тренда биткоина": F.action("portfolio.btc_day", entry.strategy)
+                if s * day < 0 else None,
+                "сделка против биткоина": F.action("portfolio.btc_against", entry.strategy) if against else None}
+        hits = [(F.SIZE[act], why) for why, act in acts.items() if act]
+        if hits:
+            mult, why = min(hits)  # both rules can apply: the stricter one decides
+            text = f"{seen}; {why}: {'пропуск' if mult == 0 else 'размер вдвое меньше'}"
+            return self.opinion(Stance.BLOCK if mult == 0 else Stance.INFO, 1, text, data=data | {"size_mult": mult})
+        if against:
             return self.opinion(Stance.INFO, 1, f"{seen}; сделка против биткоина (для {entry.strategy} не проверено "
                                 "на истории, только отчёт)", data=data)
         return self.opinion(Stance.INFO, 1, seen + "; с биткоином не конфликтует", data=data)
