@@ -84,7 +84,8 @@ async def results(tf: str | None = None) -> dict[str, Any]:
         "strategies": list(live), "symbols": cfg.lab_symbols, "mode": cfg.lab_mode, "auto_add": auto,
         "per_strategy": {c: e["symbols"] for c, e in live.items()}, "entries": live,
         "blocked": {c: why for c in codes
-                    if (why := live_set.add_blocker(REGISTRY[c], tf) if c in REGISTRY else "стратегия удалена из кода")},
+                    if (why := live_set.add_blocker(REGISTRY[c], tf) if c in REGISTRY
+                        else "стратегия удалена из кода")},
         "suggested": {x["code"]: live_set.lab_symbols(x, cfg.lab_symbols) for x in doc["strategies"]}}}
 
 
