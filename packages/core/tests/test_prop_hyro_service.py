@@ -273,3 +273,27 @@ async def test_target_guard_halves_size_near_target(monkeypatch):
     await f.sync()
     assert f.client.orders[0][2] == D("5.00")  # 10 at full size
     assert (await f.bus.get_json(M.STATUS))["progress"]["risk_mult"] == "0.5"
+
+
+async def test_own_risk_sizes_from_stop_and_keeps_share(monkeypatch):
+    f = follower(monkeypatch)
+    f.challenge = Challenge(initial=D("10000"), risk_pct=D("0.5"))
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}  # entry 100, stop 98
+    await f.sync()
+    # 0.5% of 10,000 = 50 USDT at the stop; 2 + 0.11 fee per coin -> 23.69 (main share would give 10)
+    assert f.client.orders[0][2] == D("23.69")
+    f.rows["bybit:SOLUSDT"] = row(sl="100")  # stop moved to breakeven: the share stays fixed
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "25"}}
+    await f.sync()
+    assert f.client.orders[1][3] is True and f.client.pos["SOLUSDT"]["size"] == D("11.84")
+
+
+async def test_main_share_when_risk_not_set(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders[0][2] == D("10.00")

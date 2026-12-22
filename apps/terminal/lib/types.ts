@@ -242,7 +242,8 @@ export interface HyroStatus extends BybitDemoStatus {
 /** Challenge settings from «Настройки профиля» (/prop/hyro/config); shares of the initial balance. */
 export interface HyroConfig {
   program: string; phase: "1" | "2" | "funded"; initial: string; target_pct: string; daily_pct: string; max_pct: string;
-  daily_mode: "trailing" | "swing"; min_days: number; target_guard: boolean; saved?: boolean;
+  daily_mode: "trailing" | "swing"; min_days: number; target_guard: boolean;
+  risk_pct: string | null; saved?: boolean; // % of prop equity lost at the stop; null: the main account's share
 }
 export interface HyroProgress {
   phase: string; target_pct: string; target_amount: string; profit: string; profit_pct: string; counted_profit: string;

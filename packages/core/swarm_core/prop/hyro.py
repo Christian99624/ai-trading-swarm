@@ -171,6 +171,8 @@ TARGETS: dict[str, dict[str, Decimal]] = {
 }
 MIN_DAYS: dict[str, int] = {"two_step": 4, "one_step": 3, "core": 4, "instant": 3}
 CONSISTENCY = D("0.40")  # one day may count for at most this share of the profit target
+RISK_CHOICES = (D("0.25"), D("0.5"), D("1"))  # same choices as a user's own account on the site
+ROUND_TRIP_FEE = D("0.0011")  # two taker fees, as in accounts/sizing.py
 
 
 @dataclass(frozen=True)
@@ -185,6 +187,7 @@ class Challenge:
     daily_mode: str = "trailing"
     min_days: int | None = None
     target_guard: bool = True  # lower the risk as the profit target gets close
+    risk_pct: Decimal | None = None  # % of prop equity lost at the stop; None: same share as the main account
 
     def target(self) -> Decimal:
         if self.target_pct is not None:
@@ -201,7 +204,8 @@ class Challenge:
         return {"program": self.program, "phase": self.phase, "initial": str(self.initial),
                 "target_pct": str(self.target()), "daily_pct": str(self.daily_pct or d),
                 "max_pct": str(self.max_pct or m),
-                "daily_mode": self.daily_mode, "min_days": self.days_needed(), "target_guard": self.target_guard}
+                "daily_mode": self.daily_mode, "min_days": self.days_needed(), "target_guard": self.target_guard,
+                "risk_pct": None if self.risk_pct is None else f"{self.risk_pct.normalize():f}"}
 
 
 def parse_challenge(raw: dict, fallback: Challenge) -> Challenge:
@@ -237,9 +241,26 @@ def parse_challenge(raw: dict, fallback: Challenge) -> Challenge:
         raise ValueError("минимум торговых дней: от 0 до 60")
     guard = raw.get("target_guard", fallback.target_guard)
     guard = guard if isinstance(guard, bool) else str(guard).lower() in ("1", "true", "yes", "on")
+    risk = fallback.risk_pct
+    if "risk_pct" in raw:
+        v = raw["risk_pct"]
+        risk = None if v in (None, "", "main") else D(str(v))
+        if risk is not None and risk not in RISK_CHOICES:
+            raise ValueError("риск на сделку: как основной, 0,25%, 0,5% или 1%")
     return Challenge(program=program, phase=phase, initial=initial, target_pct=pct("target_pct", "0", "0.5"),
                      daily_pct=pct("daily_pct", "0.005", "0.2"), max_pct=pct("max_pct", "0.01", "0.5"),
-                     daily_mode=mode, min_days=md, target_guard=guard)
+                     daily_mode=mode, min_days=md, target_guard=guard, risk_pct=risk)
+
+
+def risk_ratio(equity: Decimal, risk_pct: Decimal, entry: Decimal, stop: Decimal | None,
+               main_qty: Decimal) -> Decimal | None:
+    """Prop qty / main qty so that the prop loses ``risk_pct`` % of its own equity at the stop (fees included).
+
+    None when the trade has no usable stop: the caller then keeps the main account's share."""
+    if stop is None or entry <= 0 or main_qty == 0 or stop == entry:
+        return None
+    loss = abs(entry - stop) + entry * ROUND_TRIP_FEE
+    return equity * risk_pct / 100 / loss / abs(main_qty)
 
 
 def progress(c: Challenge, equity: Decimal, days_traded: int, day_equity: dict[str, Decimal]) -> dict:

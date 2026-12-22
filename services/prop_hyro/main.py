@@ -47,6 +47,7 @@ from swarm_core.prop.hyro import (
     parse_challenge,
     position_risk,
     progress,
+    risk_ratio,
     size_entry,
 )
 from swarm_core.risk.state import get_kill_switch
@@ -62,6 +63,7 @@ ACTIONS = "hyro:actions"  # list, newest first
 DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
 DAYS = "hyro:days"  # set of UTC dates with an order the swarm really sent to the prop account
+RATIO = "hyro:ratio"  # hash symbol -> prop/main qty fixed at the open when the prop has its own risk
 EOD = "hyro:eod"  # hash UTC date -> last equity of that day (best-day / consistency check)
 CONFIG_EVERY_S = 30
 PAUSED = "hyro:paused"  # "1" = the person switched trading on the prop account off in the terminal
@@ -250,7 +252,8 @@ class HyroFollower:
                 continue
             row = self._main_row(sym, net, rows)
             fresh = row is not None and (now - row.opened_at).total_seconds() <= self.cfg.hyro_entry_window_s
-            actions = plan(sym, net, last_main.get(sym), size, sym in managed, ratio, inst["lot"], inst["min"],
+            sym_ratio = await self.symbol_ratio(sym, net, size, row, equity, ratio, guard_mult)
+            actions = plan(sym, net, last_main.get(sym), size, sym in managed, sym_ratio, inst["lot"], inst["min"],
                            allow_open and (fresh or size != 0))
             try:
                 opened = False
@@ -268,8 +271,11 @@ class HyroFollower:
                     await self.bus.r.srem(MANAGED, sym)
                     await self.bus.r.hdel(LAST_MAIN, sym)
                     await self.bus.r.hdel(PROTECT, sym)
+                    await self.bus.r.hdel(RATIO, sym)
                 elif sym in managed or opened:
                     await self.bus.r.hset(LAST_MAIN, sym, str(net))
+                    if opened:
+                        await self.bus.r.hset(RATIO, sym, str(sym_ratio))
                     if size != 0 or opened:
                         await self.protect(sym, row)
             except Exception as e:  # keep following the other coins
@@ -295,6 +301,21 @@ class HyroFollower:
             open_risk=str(open_risk), room=str(acc.room), gross_notional=str(gross),
             positions=positions, actions=actions, challenge=self.challenge.as_dict() if self.challenge else None,
             progress=prog)
+
+    async def symbol_ratio(self, sym: str, net: Decimal, size: Decimal, row: PositionRow | None, equity: Decimal,
+                           ratio: Decimal, guard_mult: Decimal) -> Decimal:
+        """Prop/main size for one coin: the main account's share, or the prop's own risk from the stop distance.
+
+        With its own risk the share is fixed when the prop position opens (a stop later moved to breakeven
+        must not blow the size up), and partial closes on the main account keep that share."""
+        risk = self.challenge.risk_pct if self.challenge else None
+        if risk is None or net == 0:
+            return ratio
+        if size == 0 or (size > 0) != (net > 0):
+            own = risk_ratio(equity, risk, row.avg_entry, row.stop_loss, net) if row else None
+            return own * guard_mult if own is not None else ratio
+        saved = await self.bus.r.hget(RATIO, sym)
+        return Decimal(saved.decode()) if saved else ratio
 
     async def progress(self, equity: Decimal) -> dict[str, Any] | None:
         if self.challenge is None:

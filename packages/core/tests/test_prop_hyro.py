@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal as D
 
@@ -117,3 +118,16 @@ def test_target_guard_steps():
     assert progress(c, D("5360"), 1, {"a": D("5180"), "b": D("5360")})["risk_mult"] == "0.5"
     assert progress(c, D("5460"), 1, {"a": D("5180"), "b": D("5360"), "c": D("5460")})["risk_mult"] == "0.25"
     assert progress(Challenge(initial=D("5000"), target_guard=False), D("5460"), 1, {})["risk_mult"] == "1"
+
+
+def test_risk_choice_validation_and_ratio():
+    from swarm_core.prop.hyro import risk_ratio
+    base = Challenge(initial=D("5000"))
+    assert parse_challenge({"risk_pct": "0.5"}, base).risk_pct == D("0.5")
+    assert parse_challenge({"risk_pct": "0.5"}, base).as_dict()["risk_pct"] == "0.5"
+    assert parse_challenge({"risk_pct": None}, replace(base, risk_pct=D("1"))).risk_pct is None
+    assert parse_challenge({}, replace(base, risk_pct=D("1"))).risk_pct == D("1")
+    with pytest.raises(ValueError):
+        parse_challenge({"risk_pct": "3"}, base)
+    assert risk_ratio(D("5000"), D("1"), D("100"), D("98"), D("-10")) == D("50") / D("2.11") / 10
+    assert risk_ratio(D("5000"), D("1"), D("100"), None, D("10")) is None

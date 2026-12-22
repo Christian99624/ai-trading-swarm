@@ -116,7 +116,7 @@ function HyroDetails({ st }: { st: HyroStatus }) {
             <span>Риск открытых стопов: {num(st.open_risk ?? 0)}</span>
             <span>Объём: {num(st.gross_notional ?? 0, 0)} / {num(st.rules.max_notional, 0)}</span>
           </div>
-          <div className="text-dim">Сброс дня: {new Date(st.day.reset_at).toLocaleString("ru-RU")} · риск сделки ≤ {(Number(st.rules.risk_cap) * 100).toFixed(1)}% · масштаб ×{st.ratio ?? "—"}</div>
+          <div className="text-dim">Сброс дня: {new Date(st.day.reset_at).toLocaleString("ru-RU")} · {st.challenge?.risk_pct ? `свой риск ${st.challenge.risk_pct.replace(".", ",")}% на сделку` : `масштаб как у основного ×${st.ratio ?? "—"}`} · не больше {(Number(st.rules.risk_cap) * 100).toFixed(1)}%</div>
         </div>
       )}
       <div className="text-dim text-[9px] uppercase">Последние действия</div>

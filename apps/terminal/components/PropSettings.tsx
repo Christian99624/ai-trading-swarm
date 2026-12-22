@@ -17,12 +17,14 @@ const PROGRAMS: Record<string, { name: string; daily: number; max: number; days:
 const PHASES: { v: HyroConfig["phase"]; l: string }[] = [{ v: "1", l: "Этап 1" }, { v: "2", l: "Этап 2" }, { v: "funded", l: "Funded" }];
 
 interface Form { program: string; phase: HyroConfig["phase"]; initial: string; target: string; daily: string; max: string;
-  mode: HyroConfig["daily_mode"]; days: string; guard: boolean }
+  mode: HyroConfig["daily_mode"]; days: string; guard: boolean; risk: string }
+/** Same choices as a user's own account on the site; "" = the main account's share. */
+const RISKS: [string, string][] = [["", "как основной"], ["0.25", "0,25%"], ["0.5", "0,5%"], ["1", "1%"]];
 
 const pct = (v: string | number) => String(+(Number(v) * 100).toFixed(2));
 const fromConfig = (c: HyroConfig): Form => ({ program: c.program, phase: c.phase, initial: String(Number(c.initial) || ""),
   target: pct(c.target_pct), daily: pct(c.daily_pct), max: pct(c.max_pct), mode: c.daily_mode, days: String(c.min_days),
-  guard: c.target_guard });
+  guard: c.target_guard, risk: c.risk_pct ?? "" });
 
 /** The form's figures for a program and phase as HyroTrader sells them. */
 function presets(f: Form, program: string, phase: HyroConfig["phase"]): Form {
@@ -51,6 +53,8 @@ export function PropSettings() {
   const dirty = JSON.stringify(f) !== JSON.stringify(saved);
   const p = PROGRAMS[f.program] ?? PROGRAMS.two_step;
   const initial = Number(f.initial) || 0;
+  const base = Number(hyro?.equity) || initial;
+  const riskUsd = f.risk && base ? `${num((base * Number(f.risk)) / 100, 0)} USDT` : "";
   const usd = (share: string) => (initial && Number(share) ? `${num((initial * Number(share)) / 100, 0)} USDT` : "");
 
   async function save() {
@@ -59,7 +63,7 @@ export function PropSettings() {
     try {
       const c = await api.hyroConfigSave({ program: f.program, phase: f.phase, initial: f.initial,
         target_pct: String(Number(f.target) / 100), daily_pct: String(Number(f.daily) / 100), max_pct: String(Number(f.max) / 100),
-        daily_mode: f.mode, min_days: Number(f.days), target_guard: f.guard });
+        daily_mode: f.mode, min_days: Number(f.days), target_guard: f.guard, risk_pct: f.risk || null });
       const x = fromConfig(c);
       setF(x); setSaved(x);
       setMsg({ ok: true, text: "Сохранено. Рой применит настройки в течение 30 секунд." });
@@ -113,6 +117,16 @@ export function PropSettings() {
       </Row>
       <Row label="Минимум торговых дней">
         <input className={field} inputMode="numeric" value={f.days} onChange={(e) => set({ days: e.target.value })} />
+      </Row>
+      <Row label="Риск на сделку" hint={f.risk
+        ? `столько баланса пропа теряется на стопе${riskUsd ? `: ≈ ${riskUsd}` : ""}`
+        : "доля сделки как на основном счёте"}>
+        <div className="flex bg-soft rounded-[9px] p-[3px] text-[11.5px] font-bold" role="group" aria-label="Риск на сделку">
+          {RISKS.map(([v, l]) => (
+            <button key={v || "main"} aria-pressed={f.risk === v} onClick={() => set({ risk: v })}
+              className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${f.risk === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
+          ))}
+        </div>
       </Row>
       <Row label="Защита цели" hint="у 70% цели размер ×0,5, у 90% ×0,25">
         <button role="switch" aria-checked={f.guard} onClick={() => set({ guard: !f.guard })}
