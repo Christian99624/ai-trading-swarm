@@ -30,8 +30,8 @@ class FakeRedis:
     async def smembers(self, k):
         return {x.encode() for x in self.sets.get(k, set())}
 
-    async def sadd(self, k, v):
-        self.sets.setdefault(k, set()).add(v)
+    async def sadd(self, k, *v):
+        self.sets.setdefault(k, set()).update(v)
 
     async def scard(self, k):
         return len(self.sets.get(k, set()))
@@ -110,8 +110,8 @@ class FakeProp:
                              "tp": take_profit}
         return "oid"
 
-    async def closed_pnl(self, sym, limit=10):
-        return [r for r in getattr(self, "closed", []) if r["symbol"] == sym]
+    async def closed_pnl(self, sym, limit=10, start_ms=None):
+        return [r for r in getattr(self, "closed", []) if sym is None or r["symbol"] == sym]
 
     async def trading_stop(self, sym, sl, tp):
         self.pos[sym]["sl"], self.pos[sym]["tp"] = sl, tp
@@ -129,7 +129,7 @@ def follower(monkeypatch, dry=False, **cfg):
                             hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
     f.bus, f.client = FakeBus(), FakeProp()
     f.rules = make_rules("two_step", D("10000"))
-    f.challenge, f.config_at = Challenge(initial=D("10000")), 0.0
+    f.challenge, f.config_at, f.days_at = Challenge(initial=D("10000")), 0.0, -1e9
 
     async def no_config(loop_t):
         return None
@@ -254,15 +254,31 @@ async def test_paused_from_terminal_opens_nothing_but_still_closes(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_progress_in_status_and_trading_day_counted(monkeypatch):
+async def test_trading_day_counts_closed_trades_the_hyrotrader_way(monkeypatch):
     f = follower(monkeypatch)
     await start(f)
     f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
     f.rows = {"bybit:SOLUSDT": row()}
     await f.sync()
-    await f.sync()  # progress is read at the start of a pass
     pr = (await f.bus.get_json(M.STATUS))["progress"]
-    assert pr["days_traded"] == 1 and pr["min_days"] == 4 and D(pr["target_amount"]) == D("1000")
+    assert pr["days_traded"] == 0 and pr["min_days"] == 4 and D(pr["target_amount"]) == D("1000")  # opened only
+    ms = int(datetime.now(UTC).timestamp() * 1000)
+    day = datetime.now(UTC).date().isoformat()
+    f.client.closed = [  # 10,000 initial: a day needs a closed trade worth >= 500 that moved >= 1%
+        {"symbol": "BTCUSDT", "cumEntryValue": "400", "cumExitValue": "420", "updatedTime": str(ms)},  # too small
+        {"symbol": "BTCUSDT", "cumEntryValue": "1000", "cumExitValue": "1005", "updatedTime": str(ms)},  # 0.5%
+    ]
+    f.days_at = -1e9
+    await f.sync()
+    await f.sync()
+    assert (await f.bus.get_json(M.STATUS))["progress"]["days_traded"] == 0
+    f.client.closed.append({"symbol": "LINKUSDT", "cumEntryValue": "1000", "cumExitValue": "988",
+                            "updatedTime": str(ms)})
+    f.days_at = -1e9
+    await f.sync()
+    await f.sync()  # progress is read at the start of a pass
+    assert (await f.bus.get_json(M.STATUS))["progress"]["days_traded"] == 1
+    assert await f.bus.r.smembers(M.DAYS) == {day.encode()}
 
 
 @pytest.mark.asyncio

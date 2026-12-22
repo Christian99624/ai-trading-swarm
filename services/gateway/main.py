@@ -128,6 +128,7 @@ async def prop_hyro_config_save(body: dict[str, Any]) -> dict[str, Any]:
         await s.commit()
     if before is None or before.get("phase") != c.phase or before.get("initial") != str(c.initial):
         await bus.r.delete("hyro:days", "hyro:eod")
+        await bus.r.set("hyro:days_since", datetime.now(UTC).isoformat())
     return c.as_dict() | {"saved": True}
 
 

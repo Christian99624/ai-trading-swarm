@@ -173,6 +173,19 @@ MIN_DAYS: dict[str, int] = {"two_step": 4, "one_step": 3, "core": 4, "instant": 
 CONSISTENCY = D("0.40")  # one day may count for at most this share of the profit target
 RISK_CHOICES = (D("0.25"), D("0.5"), D("1"))  # same choices as a user's own account on the site
 ROUND_TRIP_FEE = D("0.0011")  # two taker fees, as in accounts/sizing.py
+# HyroTrader FAQ «minimum trading days»: a UTC day counts when a trade CLOSED that day was worth at least 5% of the
+# initial balance and its result moved at least 1% of the trade's value, up or down, before fees.
+DAY_MIN_VALUE = D("0.05")
+DAY_MIN_MOVE = D("0.01")
+
+
+def trading_day(rec: dict, initial: Decimal) -> str | None:
+    """UTC date a Bybit closed-pnl record makes a HyroTrader trading day, or None when it is too small."""
+    entry, exit_ = D(str(rec.get("cumEntryValue") or 0)), D(str(rec.get("cumExitValue") or 0))
+    if entry <= 0 or entry < DAY_MIN_VALUE * initial or abs(exit_ - entry) < DAY_MIN_MOVE * entry:
+        return None
+    ms = int(rec.get("updatedTime") or rec.get("createdTime") or 0)
+    return datetime.fromtimestamp(ms / 1000, UTC).date().isoformat() if ms else None
 
 
 @dataclass(frozen=True)

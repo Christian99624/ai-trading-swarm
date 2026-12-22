@@ -53,6 +53,7 @@ from swarm_core.prop.hyro import (
     progress,
     risk_ratio,
     size_entry,
+    trading_day,
 )
 from swarm_core.risk.state import get_kill_switch
 
@@ -66,7 +67,9 @@ PROTECT = "hyro:protect"  # hash symbol -> "sl|tp" last applied
 ACTIONS = "hyro:actions"  # list, newest first
 DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
-DAYS = "hyro:days"  # set of UTC dates with an order the swarm really sent to the prop account
+DAYS = "hyro:days"  # set of UTC dates HyroTrader counts as trading days (closed trade >= 5% of balance, >= 1% move)
+DAYS_SINCE = "hyro:days_since"  # ISO time the current phase's day count starts (set by the gateway on a new phase)
+DAYS_EVERY_S = 300
 OPEN_TRADES = "hyro:open_trades"  # hash symbol -> JSON of the prop trade in progress (for «Главная»)
 CLOSED = "hyro:closed"  # list of finished prop trades, newest first (JSON)
 CLOSED_KEEP = 500
@@ -103,6 +106,7 @@ class HyroFollower:
         self.challenge: Challenge | None = None
         self.config_at = -1e9
         self.lock = asyncio.Lock()  # one pass of sync() or one manual command at a time
+        self.days_at = -1e9
 
     def default_challenge(self) -> Challenge:
         c = self.cfg
@@ -217,6 +221,7 @@ class HyroFollower:
         prop = {p["symbol"]: p for p in await self.client.positions()}
         await self.settle(prop, now)
         await self.auto_breakeven(prop)
+        await self.scan_days(loop_t, now)
 
         open_risk = gross = lowcap_val = Decimal(0)
         for sym, p in prop.items():
@@ -517,7 +522,6 @@ class HyroFollower:
             raise
         await self.record(a.kind, a.symbol, a.side, a.qty, True, f"ордер {oid} {detail}".strip())
         if a.kind == "open":
-            await self.bus.r.sadd(DAYS, datetime.now(UTC).date().isoformat())
             await self.bus.r.sadd(MANAGED, a.symbol)
             await self.bus.r.hset(PROTECT, a.symbol, f"{stop or ''}|{take or ''}")
         await self.journal(a, row)
@@ -537,6 +541,28 @@ class HyroFollower:
                 t = S.loads(raw)
                 t["qty"] = str(Decimal(t["qty"]) + a.qty)
                 await self.bus.r.hset(OPEN_TRADES, a.symbol, S.dumps(t))
+
+    async def scan_days(self, loop_t: float, now: datetime) -> None:
+        """Trading days the HyroTrader way, from Bybit's closed-pnl list of the whole sub-account (manual trades too).
+
+        Bybit keeps that list for 7 days without a start time, so the scan runs every few minutes; counted days
+        stay in the set until a new phase clears it."""
+        if loop_t - self.days_at < DAYS_EVERY_S or self.challenge is None:
+            return
+        assert self.client
+        raw = await self.bus.r.get(DAYS_SINCE)
+        since = datetime.fromisoformat(raw.decode()) if raw else await self.since()
+        start = max(since, now - timedelta(days=7) + timedelta(minutes=5))
+        try:
+            recs = await self.client.closed_pnl(None, 100, int(start.timestamp() * 1000))
+        except Exception as e:  # next pass tries again
+            log.warning("hyro_days_scan_failed", error=str(e))
+            return
+        self.days_at = loop_t
+        days = {d for r in recs if int(r.get("updatedTime") or 0) >= since.timestamp() * 1000
+                and (d := trading_day(r, self.challenge.initial))}
+        if days:
+            await self.bus.r.sadd(DAYS, *sorted(days))
 
     async def settle(self, prop: dict[str, dict], now: datetime) -> None:
         """A journaled trade whose prop position is gone is closed: result after fees from Bybit's records."""
