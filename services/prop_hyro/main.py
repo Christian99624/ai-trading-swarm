@@ -83,6 +83,8 @@ COMMANDS = "hyro:commands"  # list of JSON commands from the gateway (manual con
 MANUAL = "hyro:manual"  # hash symbol -> JSON {"stop_loss": str|null, "take_profit": str|null} set by hand
 AUTO_BE = "hyro:auto_be"  # hash symbol -> JSON {"side", "trigger", "stop"} (gateway computes the stop)
 MANUAL_EXIT_SEEN = "hyro:manual_exit_seen"  # hash symbol -> "at" of the last main-account manual exit acted on
+STOP_SEEN = "hyro:stop_seen"  # the «Стоп всё» press (S.STOP_ALL) already carried out here
+STOP_WINDOW_S = 900  # an older press is not carried out any more: the person has long seen what was left open
 MANUAL_EXIT_WINDOW_S = 900  # an older mark is history, not a reason to detach a newer prop position
 COMMAND_STALE_S = 30  # the gateway stops waiting after 20 s: older commands are dropped, not executed
 TURNOVER_TTL_S = 600
@@ -253,6 +255,9 @@ class HyroFollower:
             if not self.cfg.hyro_dry_run:
                 prop = {p["symbol"]: p for p in await self.client.positions()}
 
+        if await self.stop_all(prop, managed | set(manual), now):
+            prop = {p["symbol"]: p for p in await self.client.positions()}
+
         state, rows = await self.main_account()
         if state is None:
             await self.status(ok=False, error="основной счёт ещё не опубликован")
@@ -327,6 +332,29 @@ class HyroFollower:
             open_risk=str(open_risk), room=str(acc.room), gross_notional=str(gross),
             positions=positions, actions=actions, challenge=self.challenge.as_dict() if self.challenge else None,
             progress=prog)
+
+    async def stop_all(self, prop: dict[str, dict], ours: set[str], now: datetime) -> bool:
+        """«Стоп всё» closes every trade of ours that was open when it was pressed, also those changed by hand or
+        detached from the main account (their coins stay out of all other following). Tried again until they are gone.
+        -> something was sent."""
+        raw = await self.bus.r.get(S.STOP_ALL)
+        if raw is None or raw == await self.bus.r.get(STOP_SEEN):
+            return False
+        at = datetime.fromisoformat(raw.decode())
+        opened = {k.decode(): S.loads(v)["opened_at"] for k, v in (await self.bus.r.hgetall(OPEN_TRADES)).items()}
+        todo = [] if (now - at).total_seconds() > STOP_WINDOW_S else [
+            s for s in sorted(ours & set(prop)) if s not in opened or datetime.fromisoformat(opened[s]) < at]
+        for sym in todo:
+            p = prop[sym]
+            try:
+                await self.execute(Action("close", sym, "Sell" if p["side"] == "Buy" else "Buy", _d(p["size"]), True),
+                                   detail="«Стоп всё»")
+            except Exception as e:  # close the other coins; this one on the next pass
+                self.last_error = f"{sym}: {e}"
+                log.error("hyro_stop_all_failed", symbol=sym, error=str(e))
+        if not todo or self.cfg.hyro_dry_run:
+            await self.bus.r.set(STOP_SEEN, raw)
+        return bool(todo)
 
     async def position_view(self, prop: dict[str, dict]) -> list[dict[str, Any]]:
         managed = {m.decode() for m in await self.bus.r.smembers(MANAGED)}
