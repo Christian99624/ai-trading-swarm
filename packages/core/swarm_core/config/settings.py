@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     risk_per_trade: Decimal = Decimal("0.01")
     daily_loss_limit: Decimal = Decimal("0.03")
     max_drawdown: Decimal = Decimal("0.10")
-    max_open_positions: int = 5
+    max_open_positions: int = 8
     max_exposure: Decimal = Decimal("3")
     max_leverage: Decimal = Decimal("5")
     max_consecutive_losses: int = 4

@@ -46,6 +46,12 @@ def mark_key(venue: str, symbol: str) -> str:
 # position id -> {"venue", "symbol", "side", "trigger", "stop"}: move the stop to `stop` once the mark reaches `trigger`
 AUTO_BE = "positions:auto_breakeven"
 
+# "<venue>:<symbol>" -> {"at": iso, "source": str, "fraction": str | None (whole position)}: the person closed or cut
+# this main-account position by hand (terminal buttons, or on the exchange itself). Strategy exits, stops and takes
+# don't write it. Followers (prop, Hyperliquid) then leave their copy alone instead of closing it too. Overwritten,
+# never deleted by readers: each follower keeps its own "seen" time.
+MANUAL_EXITS = "positions:manual_exit"
+
 
 def managed_key(venue: str, symbol: str) -> str:
     return f"agents:managed:{venue}:{symbol}"

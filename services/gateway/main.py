@@ -403,7 +403,14 @@ async def close_position(venue: Venue, symbol: str,
     order = OrderRequest(account_id=acc, venue=venue, symbol=symbol, side=Side.SELL if qty > 0 else Side.BUY,
                          qty=size, reduce_only=True,
                          source="manual:close" if fraction >= 1 else f"manual:close_{int(fraction * 100)}%")
-    return await _submit(order)
+    # mark it before the order goes: followers must not see the main position shrink without knowing it was by hand
+    field = f"{venue.value}:{symbol}"
+    await bus.r.hset(S.MANUAL_EXITS, field, json.dumps({"at": datetime.now(UTC).isoformat(), "source": order.source,
+                                                         "fraction": None if fraction >= 1 else str(fraction)}))
+    res = await _submit(order)
+    if res.get("status") == "rejected":
+        await bus.r.hdel(S.MANUAL_EXITS, field)
+    return res
 
 
 class AutoBreakevenIn(BaseModel):

@@ -82,6 +82,8 @@ ERROR_BACKOFF_S = 60
 COMMANDS = "hyro:commands"  # list of JSON commands from the gateway (manual control in the terminal)
 MANUAL = "hyro:manual"  # hash symbol -> JSON {"stop_loss": str|null, "take_profit": str|null} set by hand
 AUTO_BE = "hyro:auto_be"  # hash symbol -> JSON {"side", "trigger", "stop"} (gateway computes the stop)
+MANUAL_EXIT_SEEN = "hyro:manual_exit_seen"  # hash symbol -> "at" of the last main-account manual exit acted on
+MANUAL_EXIT_WINDOW_S = 900  # an older mark is history, not a reason to detach a newer prop position
 COMMAND_STALE_S = 30  # the gateway stops waiting after 20 s: older commands are dropped, not executed
 TURNOVER_TTL_S = 600
 
@@ -236,6 +238,7 @@ class HyroFollower:
         for sym in set(manual) - set(prop):  # position gone (closed by hand, its stop or take): back to normal
             await self.bus.r.hdel(MANUAL, sym)
             manual.pop(sym)
+        await self.detach_manual_exits(prop, managed, manual, now)
 
         halt = await self.halt()
         if acc.state == "flatten":
@@ -366,6 +369,35 @@ class HyroFollower:
                 p["stopLoss"] = str(stop)
                 await self.record("auto_be", sym, p["side"], _d(p["size"]), True, f"стоп в безубыток {stop}")
             await self.bus.r.hdel(AUTO_BE, sym)
+
+    async def detach_manual_exits(self, prop: dict[str, dict], managed: set[str], manual: dict[str, Any],
+                                  now: datetime) -> None:
+        """The person closed or cut a main-account position by hand: the prop copy stays open on its own.
+
+        It keeps its stop and take, only the drawdown guard can close it, and normal following resumes once it is
+        gone. Strategy exits, stops and takes of the main account are not marked and are still copied."""
+        for field, raw in (await self.bus.r.hgetall(S.MANUAL_EXITS)).items():
+            venue, _, sym = (field.decode() if isinstance(field, bytes) else field).partition(":")
+            if venue != "bybit" or sym not in managed or sym not in prop or sym in manual:
+                continue
+            mark = S.loads(raw)
+            at = str(mark.get("at") or "")
+            seen = await self.bus.r.hget(MANUAL_EXIT_SEEN, sym)
+            try:
+                age = (now - datetime.fromisoformat(at)).total_seconds()
+            except ValueError:
+                continue
+            if age > MANUAL_EXIT_WINDOW_S or (seen is not None and seen.decode() >= at):
+                continue
+            p = prop[sym]
+            sl, tp = _d(p.get("stopLoss")) or None, _d(p.get("takeProfit")) or None
+            await self.set_manual(sym, stop_loss=sl, take_profit=tp)
+            manual[sym] = {"stop_loss": str(sl) if sl else None, "take_profit": str(tp) if tp else None}
+            await self.bus.r.hset(MANUAL_EXIT_SEEN, sym, at)
+            part = f"{float(mark['fraction']) * 100:.0f}%" if mark.get("fraction") else "полностью"
+            await self.record("detach", sym, p["side"], _d(p["size"]), True,
+                              f"на основном счёте закрыто вручную ({part}): на пропе позиция остаётся со своими "
+                              f"стопом {sl or '—'} и тейком {tp or '—'}")
 
     async def set_manual(self, sym: str, **levels: Decimal | None) -> None:
         raw = await self.bus.r.hget(MANUAL, sym)

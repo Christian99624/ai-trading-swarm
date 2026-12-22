@@ -86,6 +86,7 @@ async def test_portfolio_btc_and_book_limit(btc, now, rules):
     op = await PortfolioAgent().run(ctx(btc, now, symbol="BTCUSDT", btc_trend=down))
     assert op.data["size_mult"] == 1
     longs = [{"key": f"bybit:C{i}USDT", "qty": "1"} for i in range(MAX_SAME_SIDE)]
+    assert MAX_SAME_SIDE == 6
     op = await PortfolioAgent().run(ctx(btc, now, positions=longs))
     assert op.stance is Stance.BLOCK
     op = await PortfolioAgent().run(ctx(btc, now, side=Stance.SHORT, positions=longs))

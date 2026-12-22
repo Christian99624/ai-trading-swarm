@@ -28,7 +28,7 @@ class RiskLimits:
     risk_per_trade: Decimal = Decimal("0.01")  # fraction of equity lost if SL is hit
     daily_loss_limit: Decimal = Decimal("0.03")  # fraction of start-of-day equity
     max_drawdown: Decimal = Decimal("0.10")  # fraction of equity peak
-    max_open_positions: int = 5
+    max_open_positions: int = 8  # room for 6 one way (Portfolio Agent) plus a hedge or two
     max_exposure: Decimal = Decimal("3")  # gross notional / equity
     max_leverage: Decimal = Decimal("5")  # per position notional / equity
     max_consecutive_losses: int = 4

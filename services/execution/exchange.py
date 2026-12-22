@@ -467,6 +467,10 @@ class ExchangeExecutionService(ExecutionService):
                                       prow.take_profit if prow else None) if ledger_qty != 0 else "exchange"
         if provisional:
             reason = f"{reason}?"[:32]
+        if reduced and reason.startswith("exchange"):  # cut by hand on Bybit itself: followers keep their copy
+            frac = None if ex_qty == 0 else str((qty / abs(ledger_qty)).quantize(Decimal("0.01")))
+            await self.bus.r.hset(S.MANUAL_EXITS, f"{VENUE}:{sym}", S.dumps(
+                {"at": datetime.now(UTC).isoformat(), "source": f"system:{reason}", "fraction": frac}))
         coid = f"ats-ex-{uuid.uuid4().hex[:20]}"
         row = OrderRow(id=uuid.uuid4(), client_order_id=coid, account_id=self.account_id, venue=VENUE, symbol=sym,
                        side=side.value, type="market", qty=qty, requested_qty=qty,
