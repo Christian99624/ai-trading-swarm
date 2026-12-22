@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { DemoVsTest } from "@/components/DemoVsTest";
 import { EquityDaily } from "@/components/EquityDaily";
 import { WeeklyReport } from "@/components/WeeklyReport";
+import { TradeJournal } from "@/components/TradeJournal";
 import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
@@ -171,9 +172,9 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
         {tab === "weekly" && <WeeklyReport />}
 
         {tab === "trades" && (
-          <div className="grid grid-cols-[1fr_1.4fr] gap-4 max-xl:grid-cols-1">
+          <div className="grid grid-cols-1 gap-4">
+            <TradeJournal days={days} source={source} exitNames={EXIT_NAMES} />
             <Card title="По монетам"><GroupTable rows={inst} /></Card>
-            <Card title="Закрытые сделки" hint={`${periodTrades.length} за период`}><TradesTable rows={periodTrades} /></Card>
           </div>
         )}
 
@@ -241,30 +242,6 @@ function BestWorst({ rows }: { rows: Position[] }) {
         ))}
       </tbody>
     </table>
-  );
-}
-
-function TradesTable({ rows }: { rows: Position[] }) {
-  if (!rows.length) return <div className="px-4 pb-4 text-dim">сделок за период нет</div>;
-  const pnl = (t: Position) => Number(t.net_pnl ?? t.realized_pnl);
-  return (
-    <div className="max-h-[560px] overflow-auto">
-      <table className="grid-table">
-        <thead><tr><th>Закрыта</th><th>Монета</th><th>Сторона</th><th>Стратегия</th><th>Выход</th><th className="!text-right">PnL</th></tr></thead>
-        <tbody>
-          {[...rows].sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? "")).slice(0, 200).map((t) => (
-            <tr key={t.id}>
-              <td className="text-dim mono">{new Date(t.closed_at ?? t.opened_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
-              <td><CoinLink symbol={t.symbol} venue={t.venue}>{t.symbol.replace(/USDT$/, "")}</CoinLink></td>
-              <td className={`font-bold text-[11px] ${t.side === "buy" ? "text-up" : "text-down"}`}>{t.side === "buy" ? "LONG" : "SHORT"}</td>
-              <td><span className="chip">{t.source.replace(/^(lab|agents):/, "")}</span></td>
-              <td className="text-dim">{EXIT_NAMES[t.close_reason ?? ""] ?? t.close_reason ?? "—"}</td>
-              <td className={`mono text-right font-bold ${pnlClass(pnl(t))}`}>{signed(pnl(t))}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

@@ -42,6 +42,9 @@ export interface Position {
   source: string; mark?: string | null; unrealized_pnl?: string | null; net_pnl?: string;
   /** Set by the person: the stop moves to `stop` (breakeven after fees) once the mark reaches `trigger`. */
   auto_breakeven?: { trigger: string; stop: string } | null;
+  decision_id?: string | null;
+  /** Closed trades only: strategy and R of the agent decision behind the position. */
+  strategy?: string | null; r_multiple?: string | null;
   /** prop position whose stop / take or size was changed by hand */
   manual?: boolean;
 }
@@ -340,3 +343,27 @@ export interface DailyReport {
   tz: string; days: DayRow[]; strategies: { strategy: string; net_pnl: number; trades: number }[];
   max_drawdown_pct: number; worst_day: DayRow | null; best_day: DayRow | null;
 }
+
+/** /trades/{id}/replay: one trade on its candles, with what happened and why. */
+export interface ReplayEvent {
+  ts: string; kind: "signal" | "entry" | "add" | "reduce" | "stop" | "target" | "exit"; title: string; text: string;
+  price: string | null;
+}
+export interface ReplayReason { agent: string; confidence: number; rationale: string }
+export interface Excursion { price: number; usdt: number; r: number | null }
+export interface TradeReplay {
+  trade: {
+    id: string; venue: Venue; symbol: string; side: Side; qty: string; avg_entry: string; exit_price: string | null;
+    opened_at: string; closed_at: string | null; strategy: string | null; decision_id: string | null;
+    net_pnl: string | null; fees: string; r: string | null; first_stop: string | null; first_target: string | null;
+    stop_loss: string | null; take_profit: string | null;
+  };
+  tf: string; tfs: string[]; bar_s: number;
+  /** false: the database lacks some candles of the trade itself. */
+  covered: boolean;
+  candles: Candle[]; events: ReplayEvent[];
+  entry: { summary: string | null; for: ReplayReason[]; against: ReplayReason[] };
+  exit: { name: string; text: string } | null;
+  excursion: { best: Excursion; worst: Excursion } | null;
+}
+export interface TradeNote { note: string; tags: string[]; updated_at: string | null }

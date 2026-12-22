@@ -47,7 +47,7 @@ from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
-from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api
+from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api
 from services.gateway.deps import Session, _d, api, bus, cfg, default_account
 
 log = structlog.get_logger("gateway")
@@ -67,6 +67,7 @@ app.include_router(analytics_api.router)
 app.include_router(lab_api.router)
 app.include_router(builder_api.router)
 app.include_router(notify_api.router)
+app.include_router(trades_api.router)
 
 
 # ---- system --------------------------------------------------------------------------
@@ -356,7 +357,7 @@ def _pos_dict(r: PositionRow) -> dict[str, Any]:
             "fees": _d(r.fees), "opened_at": r.opened_at.isoformat(),
             "closed_at": r.closed_at.isoformat() if r.closed_at else None,
             "exit_price": _d(r.exit_price), "close_reason": r.close_reason,
-            "source": r.source}
+            "source": r.source, "decision_id": str(r.decision_id) if r.decision_id else None}
 
 
 @app.get(f"{api}/positions")
@@ -554,10 +555,12 @@ async def hyro_clear_auto_breakeven(symbol: str) -> dict[str, Any]:
 async def closed_trades(limit: int = Query(200, le=2000)) -> list[dict[str, Any]]:
     acc = await default_account()
     async with Session() as s:
-        rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
-                                                           PositionRow.closed_at.is_not(None))
+        rows = (await s.execute(select(PositionRow, DecisionRow.strategy_code, DecisionRow.r_multiple)
+                                .outerjoin(DecisionRow, DecisionRow.id == PositionRow.decision_id)
+                                .where(PositionRow.account_id == acc, PositionRow.closed_at.is_not(None))
                                 .order_by(desc(PositionRow.closed_at)).limit(limit))).all()
-    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees)} for r in rows]
+    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees), "strategy": strategy, "r_multiple": _d(rm)}
+            for r, strategy, rm in rows]
 
 
 @app.get(f"{api}/fills")
