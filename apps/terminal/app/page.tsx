@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useDeferredValue, useEffect } from "react";
 import { Header } from "@/components/Header";
 import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
@@ -26,6 +26,8 @@ export default function Terminal() {
     useStore.getState();
   const error = useStore((s) => s.error);
   const nav = useViews();
+  // the menu answers a press at once; the page itself, which may be heavy, is prepared behind the old one
+  const page = useDeferredValue(nav.ready ? nav.view : null);
   const focus = useStore((s) => s.chartFocus);
   useEffect(() => { if (focus) nav.setView("terminal"); }, [focus]);
   const weekFocus = useStore((s) => s.weekFocus);
@@ -69,35 +71,35 @@ export default function Terminal() {
       <Header />
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
       <TopNav {...nav} />
-      {nav.view === "home" && <div className="flex-1 min-h-0 overflow-auto"><HomePage /></div>}
-      {nav.view === "news" && <div className="flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
-      {nav.view === "settings" && <div className="flex-1 min-h-0 overflow-auto"><SettingsPage open={nav.setView} /></div>}
-      {nav.view === "terminal" && (
+      {page === "home" && <div className="page-in flex-1 min-h-0 overflow-auto"><HomePage /></div>}
+      {page === "news" && <div className="page-in flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
+      {page === "settings" && <div className="page-in flex-1 min-h-0 overflow-auto"><SettingsPage open={nav.setView} /></div>}
+      {page === "terminal" && (
         <TerminalView />
       )}
-      {nav.view === "analysis" && (
-        <div className="flex-1 min-h-0 overflow-auto">
+      {page === "analysis" && (
+        <div className="page-in flex-1 min-h-0 overflow-auto">
           <AnalysisPage />
         </div>
       )}
-      {nav.view === "lab" && (
-        <div className="flex-1 min-h-0 overflow-auto">
+      {page === "lab" && (
+        <div className="page-in flex-1 min-h-0 overflow-auto">
           <LabPage />
         </div>
       )}
-      {nav.view === "simulator" && <div className="flex-1 min-h-0 overflow-auto"><SimulatorPage /></div>}
-      {nav.view === "builder" && (
-        <div className="flex-1 min-h-0 overflow-auto">
+      {page === "simulator" && <div className="page-in flex-1 min-h-0 overflow-auto"><SimulatorPage /></div>}
+      {page === "builder" && (
+        <div className="page-in flex-1 min-h-0 overflow-auto">
           <PageHero index="III.02" crumb="КОНСТРУКТОР / МОИ СТРАТЕГИИ" title="Конструктор стратегий" tail=" · без кода" />
           <div className="pt-3"><BuilderPage /></div>
         </div>
       )}
-      {nav.view.startsWith("test:") && (
-        <div className="flex-1 min-h-0 overflow-auto">
-          <PageHero index={`IV.${String(TEST_TFS.indexOf(nav.view.slice(5) as never) + 1).padStart(2, "0")}`}
-            crumb={`ТЕСТЫ / ТАЙМФРЕЙМ ${nav.view.slice(5).toUpperCase()}`} title={`Тест ${nav.view.slice(5)}`}
-            tail=", все стратегии на одном таймфрейме"><TfSwitch tf={nav.view.slice(5)} open={nav.open} /></PageHero>
-          <div className="px-6 pb-6 max-md:px-2"><TestPage tf={nav.view.slice(5)} /></div>
+      {page?.startsWith("test:") && (
+        <div className="page-in flex-1 min-h-0 overflow-auto">
+          <PageHero index={`IV.${String(TEST_TFS.indexOf(page.slice(5) as never) + 1).padStart(2, "0")}`}
+            crumb={`ТЕСТЫ / ТАЙМФРЕЙМ ${page.slice(5).toUpperCase()}`} title={`Тест ${page.slice(5)}`}
+            tail=", все стратегии на одном таймфрейме"><TfSwitch tf={page.slice(5)} open={nav.open} /></PageHero>
+          <div className="px-6 pb-6 max-md:px-2"><TestPage tf={page.slice(5)} /></div>
         </div>
       )}
       </div>

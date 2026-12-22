@@ -25,7 +25,7 @@ export function TerminalView() {
   const track = (v: number, min: number, charts: number) => `max(${min}px, min(${v}px, 100% - ${charts + GAP}px))`;
 
   return (
-    <main className="flex-1 min-h-0 grid gap-3 px-6 py-4 max-md:flex max-md:flex-col max-md:flex-none"
+    <main className="page-in flex-1 min-h-0 grid gap-3 px-6 py-4 max-md:flex max-md:flex-col max-md:flex-none"
       style={{
         gridTemplateColumns: `minmax(0,1fr) ${track(side ?? SIDE.def, SIDE.min, CHARTS_MIN.w)}`,
         gridTemplateRows: `minmax(0,1fr) ${track(bottom ?? BOTTOM.def, BOTTOM.min, CHARTS_MIN.h)}`,

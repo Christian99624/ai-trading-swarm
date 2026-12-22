@@ -6,6 +6,7 @@ import { useIsMobile } from "@/lib/useIsMobile";
 import { GAP, GRIDS, PANE_MIN, PHONE_MIN, even, isCustom, moveBorder, useLayout } from "@/lib/layout";
 import { Splitter } from "./Splitter";
 import { ChartPane, DEFAULT_PANES, type PaneConfig } from "./ChartPane";
+import { slide } from "@/lib/motion";
 
 /** Phones: panes stack vertically, at most 4, each tall enough to read (default height by count). */
 const PHONE_HEIGHTS: Record<number, string> = { 1: "58dvh", 2: "50dvh", 4: "45dvh" };
@@ -89,7 +90,7 @@ export function ChartGrid() {
         <div className="flex bg-soft rounded-[9px] p-[3px]">
           {Object.keys(layouts).map((k) => (
             <button key={k} onClick={() => pick(Number(k))}
-              className={`px-2.5 py-0.5 rounded-[7px] max-md:px-3 max-md:py-1 ${Number(k) === n ? "seg-on" : "text-muted hover:text-text"}`}>
+              ref={Number(k) === n ? slide : undefined} className={`px-2.5 py-0.5 rounded-[7px] max-md:px-3 max-md:py-1 ${Number(k) === n ? "seg-on" : "text-muted hover:text-text"}`}>
               {k}
             </button>
           ))}

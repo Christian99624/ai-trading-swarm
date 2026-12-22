@@ -10,6 +10,7 @@ import { hub } from "@/lib/ws";
 import { CoinVerdictCard } from "./CoinVerdictCard";
 import { MarketPulsePanel, TradeTape } from "./MarketTape";
 import { OrderTicket } from "./OrderTicket";
+import { slide } from "@/lib/motion";
 
 /** `onPick`: a click on a price opens the order form with it (a bid suggests LONG, an ask SHORT). */
 export function OrderBookPanel({ onPick }: { onPick: (price: string, side: Side) => void }) {
@@ -27,11 +28,12 @@ export function OrderBookPanel({ onPick }: { onPick: (price: string, side: Side)
   const max = Math.max(1, ...[...asks, ...bids].map((l) => Number(l.qty)));
   const spread = book?.asks[0] && book?.bids[0] ? Number(book.asks[0].price) - Number(book.bids[0].price) : null;
 
-  const Row = ({ p, q, side }: { p: string; q: string; side: "ask" | "bid" }) => (
-    <button type="button" title="Поставить лимит по этой цене" onClick={() => onPick(p, side === "ask" ? "sell" : "buy")}
+  // plain functions, not components made on every render: those would be rebuilt with each book update
+  const row = (p: string, q: string, side: "ask" | "bid") => (
+    <button key={side + p} type="button" title="Поставить лимит по этой цене" onClick={() => onPick(p, side === "ask" ? "sell" : "buy")}
       className="relative flex w-full justify-between px-2 tabular-nums text-[11px] leading-[17px] hover:bg-hover">
-      <div className={`absolute inset-y-0 right-0 ${side === "ask" ? "bg-down/15" : "bg-up/15"}`}
-        style={{ width: `${(Number(q) / max) * 100}%` }} />
+      <div className={`book-bar absolute inset-0 ${side === "ask" ? "bg-down/15" : "bg-up/15"}`}
+        style={{ transform: `scaleX(${Number(q) / max})` }} />
       <span className={`relative ${side === "ask" ? "text-down" : "text-up"}`}>{fmtPrice(p)}</span>
       <span className="relative">{num(q, 3)}</span>
     </button>
@@ -42,11 +44,11 @@ export function OrderBookPanel({ onPick }: { onPick: (price: string, side: Side)
       <div className="panel-title">Стакан · {sel.symbol}</div>
       {!book ? <div className="p-3 text-dim text-[11px]">нет живого стакана</div> : (
         <div className="py-1">
-          {asks.map((l) => <Row key={"a" + l.price} p={l.price} q={l.qty} side="ask" />)}
+          {asks.map((l) => row(l.price, l.qty, "ask"))}
           <div className="text-center text-[10px] text-dim py-0.5 border-y border-line my-0.5">
             спред {spread !== null ? fmtPrice(spread) : "—"}
           </div>
-          {bids.map((l) => <Row key={"b" + l.price} p={l.price} q={l.qty} side="bid" />)}
+          {bids.map((l) => row(l.price, l.qty, "bid"))}
         </div>
       )}
     </div>
@@ -74,13 +76,13 @@ export function EventLog({ under }: { under?: boolean } = {}) {
       <div className="flex mx-2 mt-2 mb-1 p-0.5 rounded-lg bg-soft shrink-0" role="group" aria-label="Фильтр журнала">
         {LOG_FILTERS.map(([k, l]) => (
           <button key={k} aria-pressed={filter === k} onClick={() => choose(k)}
-            className={`flex-1 py-0.5 text-[11px] ${filter === k ? "seg-on" : "text-muted"}`}>{l}</button>
+            ref={filter === k ? slide : undefined} className={`flex-1 py-0.5 text-[11px] ${filter === k ? "seg-on" : "text-muted"}`}>{l}</button>
         ))}
       </div>
       <div className="overflow-auto flex-1 min-h-0 py-1">
         {rows.length === 0 && <div className="px-2 text-dim text-[11px]">{log.length ? "таких событий пока нет" : "событий пока нет"}</div>}
         {rows.map((e) => (
-          <div key={e.id} className="flex gap-2 px-2 text-[11px] leading-[18px]">
+          <div key={e.id} className="fade-in flex gap-2 px-2 text-[11px] leading-[18px]">
             <span className="text-dim tabular-nums">{new Date(e.ts).toLocaleTimeString("en-GB")}</span>
             <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : e.kind === "agent" ? "bg-up/15 text-up" : e.kind === "bot" ? "bg-accent/10 text-dim" : "bg-line text-dim"}`}>{e.kind}</span>
             <span className={tone[e.tone]}>{e.text}</span>
@@ -106,10 +108,10 @@ export function SideRail({ agents, proposals, log }: { agents: React.ReactNode; 
       <div className="panel flex flex-col min-h-0 flex-1 overflow-hidden max-md:flex-none">
         <div className="flex border-b border-line px-2 shrink-0">
           {TABS.map(([k, l]) => (
-            <button key={k} className="tab flex items-center gap-1.5" data-active={tab === k} onClick={() => { setPick(null); setTab(k); }}>{l}</button>
+            <button key={k} ref={tab === k ? slide : undefined} className="tab flex items-center gap-1.5" data-active={tab === k} onClick={() => { setPick(null); setTab(k); }}>{l}</button>
           ))}
         </div>
-        <div className="embed flex-1 min-h-0 overflow-auto flex flex-col">
+        <div key={tab} className="fade-in embed flex-1 min-h-0 overflow-auto flex flex-col">
           {tab === "agents" && <><div className="shrink-0"><CoinVerdictCard />{agents}</div>{log}</>}
           {tab === "book" && <div key={coin}>
             <OrderBookPanel onPick={(price, side) => { setPick({ coin, price, side }); setTab("order"); }} />
