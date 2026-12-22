@@ -1,5 +1,5 @@
 import type {
-  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, MarketPulse, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
   AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
 } from "./types";
 
@@ -33,12 +33,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export interface OrderInput {
   venue: Venue; symbol: string; side: Side; type: "market" | "limit"; qty: string;
   price?: string; stop_loss?: string; take_profit?: string; reduce_only?: boolean;
+  /** Limit orders: minutes until an unfilled order is cancelled. */
+  valid_minutes?: number;
 }
 
 export const api = {
   candles: (venue: Venue, symbol: string, tf: string, limit = 500) =>
     req<Candle[]>(`/market/candles?venue=${venue}&symbol=${symbol}&tf=${tf}&limit=${limit}`),
   book: (venue: Venue, symbol: string) => req<Book>(`/market/orderbook/${venue}/${symbol}`),
+  pulse: (venue: Venue, symbol: string) => req<MarketPulse>(`/market/pulse?venue=${venue}&symbol=${symbol}`),
   instruments: () => req<Instrument[]>("/market/instruments"),
   venues: () => req<VenueStatus[]>("/venues"),
   bybitDemo: () => req<BybitDemoStatus>("/bybit-demo"),

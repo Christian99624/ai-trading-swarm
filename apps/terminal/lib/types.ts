@@ -14,6 +14,16 @@ export interface Candle {
 export interface Level { price: string; qty: string }
 export interface Book { venue: Venue; symbol: string; ts: string; bids: Level[]; asks: Level[] }
 
+/** /market/pulse: futures figures of one coin; liquidations are USDT over the last hour. */
+export interface MarketPulse {
+  funding_rate: string | null; open_interest: string | null; oi_change_1h: number | null;
+  liq_long_1h: number; liq_short_1h: number;
+}
+/** One trade of the public tape; `side` is the taker's, `big` is set by the gateway. */
+export interface TapeTrade {
+  venue: Venue; symbol: string; ts: string; price: string; qty: string; side: Side; trade_id: string; big?: boolean;
+}
+
 export interface PortfolioPosition {
   qty: string; avg_entry: string; mark: string | null; unrealized_pnl: string; realized_pnl: string;
 }

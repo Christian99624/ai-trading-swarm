@@ -42,3 +42,11 @@ export function riskSize(equity: number, riskFraction: number, entry: number, st
   if (!(perUnit > 0) || !(equity > 0)) return "0";
   return floorToLot((equity * riskFraction) / perUnit, lot);
 }
+
+/** Age of a moment in one short unit: «40с», «5м», «3ч». */
+export function ago(ts: string): string {
+  const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
+  if (s < 60) return `${Math.floor(s)}с`;
+  if (s < 3600) return `${Math.floor(s / 60)}м`;
+  return `${Math.floor(s / 3600)}ч`;
+}
