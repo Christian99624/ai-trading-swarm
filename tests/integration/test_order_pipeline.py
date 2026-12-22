@@ -8,6 +8,7 @@ deterministic and does not depend on exchange connectivity.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from decimal import Decimal as D
 
@@ -128,6 +129,9 @@ async def test_partial_close_and_auto_breakeven(stack):
             break
         await asyncio.sleep(0.1)
     assert D(pos["qty"]) == D("0.02")
+    # followers (prop, Hyperliquid) learn it was by hand, not the swarm's exit
+    mark = json.loads(await bus.r.hget(S.MANUAL_EXITS, "binance:BTCUSDT"))
+    assert mark["fraction"] == "0.5" and mark["source"] == "manual:close_50%"
     # a share below min_qty (or leaving less than it) is refused
     assert (await client.post("/api/v1/positions/binance/BTCUSDT/close?fraction=0.01")).status_code == 400
 

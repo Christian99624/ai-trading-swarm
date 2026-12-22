@@ -150,10 +150,10 @@ def test_trades_opened_before_the_start_are_not_copied():
 
 
 def test_main_book_applies_the_swarms_own_limits():
-    same = [trade(0, 101.0, symbol=f"C{k}", hold_h=5) for k in range(6)]
-    assert len(S.main_book(same, S.BookLimits())) == 4  # at most four one way
-    mixed = same + [trade(0, 99.0, symbol="S1", side=-1, stop=102.0), trade(0, 99.0, symbol="S2", side=-1, stop=102.0)]
-    assert len(S.main_book(mixed, S.BookLimits())) == 5
+    same = [trade(0, 101.0, symbol=f"C{k}", hold_h=5) for k in range(8)]
+    assert len(S.main_book(same, S.BookLimits())) == 6  # at most six one way
+    shorts = [trade(0, 99.0, symbol=f"S{k}", side=-1, stop=102.0) for k in range(3)]
+    assert len(S.main_book(same + shorts, S.BookLimits())) == 8  # and eight in all
     twice = [trade(0, 101.0, code="ag_breakout"), trade(0, 101.0, code="js_dual_thrust")]
     assert [t.code for t in S.main_book(twice, S.BookLimits())] == ["js_dual_thrust"]  # one position per coin
 
