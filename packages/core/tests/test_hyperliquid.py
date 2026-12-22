@@ -71,7 +71,7 @@ async def test_client_order_wire_and_errors():
         await c.market("ETH", True, D("0.001"), D("2000"))
 
 
-@pytest.mark.parametrize("mode,equity,available", [("disabled", "95", "80"), ("unifiedAccount", "103", "90")])
+@pytest.mark.parametrize("mode,equity,available", [("disabled", "95", "80"), ("unifiedAccount", "100", "90")])
 async def test_client_equity_by_account_mode(mode, equity, available):
     replies = {"clearinghouseState": {"marginSummary": {"accountValue": "95"}, "withdrawable": "80", "assetPositions": [
                    {"position": {"coin": "ETH", "szi": "-0.01", "unrealizedPnl": "3"}}]},

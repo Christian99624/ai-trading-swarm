@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -10,10 +10,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import Integer, cast, desc, func, literal_column, select
-from swarm_core.analytics import compare
+from swarm_core.analytics import compare, weekly
 from swarm_core.analytics.metrics import Trade, agent_attribution, by_hour, equity_stats, group, summarize
 from swarm_core.db.models import Account, BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow, StrategyRow
 from swarm_core.lab import live_set
+from swarm_core.notify import store as notify_store
 
 from services.gateway.deps import Session, api, cfg, default_account
 
@@ -215,3 +216,15 @@ async def daily(days: int = Query(30, ge=0, le=3650), tz: str = "UTC") -> dict[s
     pts, start = await _equity_points(acc, days, 15)
     trades = await load_trades(acc, days, "all")
     return {"tz": tz, **compare.daily(pts, start, trades, zone)}
+
+
+@router.get("/weekly")
+async def weekly_report(week: date | None = None) -> dict[str, Any]:
+    """Best and worst strategies, coins and entry hours of the calendar week that `week` falls in.
+    Without `week`: the last finished one. Weeks and hours are in the time zone of the morning summary."""
+    tz = (await notify_store.prefs(Session)).get("tz") or "Europe/Amsterdam"
+    zone, now = ZoneInfo(tz), datetime.now(UTC)
+    first = weekly.monday(week) if week else weekly.last_finished(now, zone)
+    if first > now.astimezone(zone).date():
+        raise HTTPException(400, "эта неделя ещё не началась")
+    return {"tz": tz, **await weekly.report(Session, await default_account(), first, zone, now)}

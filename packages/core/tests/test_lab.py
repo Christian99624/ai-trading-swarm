@@ -477,6 +477,11 @@ async def test_lab_service_runs_two_stages_each_with_its_own_limit():
         async def set_json(self, key, value):
             puts.append(dict(value))
 
+        class r:
+            @staticmethod
+            async def delete(key):
+                return 1
+
     svc = lab_main.LabService.__new__(lab_main.LabService)
     svc.bus, svc.status, svc.timeout = Bus(), {}, 5
     # the fake job prints its progress; stage 2 fails, stage 1's result still counts

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -37,6 +39,7 @@ from swarm_core.db.models import (
     RiskLimitsRow,
 )
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
+from swarm_core.lab import run_state as lab_run
 from swarm_core.log import setup_logging
 from swarm_core.notify.store import get_state, put_state
 from swarm_core.prop.hyro import HYRO_CONFIG, Challenge, parse_challenge
@@ -44,7 +47,7 @@ from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
-from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api
+from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api
 from services.gateway.deps import Session, _d, api, bus, cfg, default_account
 
 log = structlog.get_logger("gateway")
@@ -64,6 +67,7 @@ app.include_router(analytics_api.router)
 app.include_router(lab_api.router)
 app.include_router(builder_api.router)
 app.include_router(notify_api.router)
+app.include_router(trades_api.router)
 
 
 # ---- system --------------------------------------------------------------------------
@@ -90,6 +94,27 @@ async def prop_hyro_trades(limit: int = 200) -> dict[str, Any]:
     opened = [S.loads(v) for v in (await bus.r.hgetall("hyro:open_trades")).values()]
     closed = [S.loads(v) for v in await bus.r.lrange("hyro:closed", 0, max(1, min(limit, 500)) - 1)]
     return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
+
+
+@app.get(f"{api}/prop/simulator")
+async def prop_simulator() -> dict[str, Any]:
+    """Would the swarm pass the challenge on history (services/lab/prop_job.py): last report and run status."""
+    path = Path(os.environ.get("LAB_RESULTS_DIR") or "data/lab/results") / "prop-challenge.json"
+    st = await bus.get_json(lab_run.PROP_STATUS) or {"state": "never"}
+    return {"run": st | {"available": bool(await bus.r.exists(lab_run.ALIVE)),
+                         "requested": bool(await bus.r.exists(lab_run.PROP_REQUEST))},
+            "report": json.loads(path.read_text()) if path.exists() else None}
+
+
+@app.post(f"{api}/prop/simulator/run", status_code=202)
+async def prop_simulator_run() -> dict[str, Any]:
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.PROP_STATUS) or {}
+    # the lab does one job at a time: during the nightly run the request waits for its end
+    if st.get("state") == "running" or not await bus.r.set(lab_run.PROP_REQUEST, "user", nx=True, ex=43_200):
+        raise HTTPException(409, "расчёт уже идёт")
+    return {"requested": True}
 
 
 @app.post(f"{api}/prop/hyro/pause")
@@ -354,7 +379,7 @@ def _pos_dict(r: PositionRow) -> dict[str, Any]:
             "fees": _d(r.fees), "opened_at": r.opened_at.isoformat(),
             "closed_at": r.closed_at.isoformat() if r.closed_at else None,
             "exit_price": _d(r.exit_price), "close_reason": r.close_reason,
-            "source": r.source}
+            "source": r.source, "decision_id": str(r.decision_id) if r.decision_id else None}
 
 
 @app.get(f"{api}/positions")
@@ -569,10 +594,12 @@ async def hyro_clear_auto_breakeven(symbol: str) -> dict[str, Any]:
 async def closed_trades(limit: int = Query(200, le=2000)) -> list[dict[str, Any]]:
     acc = await default_account()
     async with Session() as s:
-        rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
-                                                           PositionRow.closed_at.is_not(None))
+        rows = (await s.execute(select(PositionRow, DecisionRow.strategy_code, DecisionRow.r_multiple)
+                                .outerjoin(DecisionRow, DecisionRow.id == PositionRow.decision_id)
+                                .where(PositionRow.account_id == acc, PositionRow.closed_at.is_not(None))
                                 .order_by(desc(PositionRow.closed_at)).limit(limit))).all()
-    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees)} for r in rows]
+    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees), "strategy": strategy, "r_multiple": _d(rm)}
+            for r, strategy, rm in rows]
 
 
 @app.get(f"{api}/fills")

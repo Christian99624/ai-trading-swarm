@@ -9,7 +9,9 @@ import { PositionActions } from "./PositionActions";
 import { DecisionLog, NewsTable, StrategiesTable } from "@/components/Agents";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed, time } from "@/lib/format";
+import { useNotes } from "@/lib/notes";
 import { useStore } from "@/lib/store";
+import { NoteCell } from "./TradeNote";
 import type { Order, Position, RiskOverview } from "@/lib/types";
 
 const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск"] as const;
@@ -203,14 +205,15 @@ function OrdersTable() {
 }
 
 function TradesTable({ rows }: { rows: Position[] }) {
+  const openReplay = useNotes((s) => s.openReplay);
   if (!rows.length) return <Empty text="закрытых сделок пока нет" />;
   return (
     <table className="grid-table">
       <thead><tr><th>Закрыта</th><th>Инструмент</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Выход</th>
-        <th>PnL</th><th>Комиссии</th><th>Net</th><th>Причина</th><th>Источник</th></tr></thead>
+        <th>PnL</th><th>Комиссии</th><th>Net</th><th>Причина</th><th>Источник</th><th>Заметка</th><th /></tr></thead>
       <tbody>
         {rows.map((p) => (
-          <tr key={p.id}>
+          <tr key={p.id} className="cursor-pointer" onClick={() => openReplay(p.id)}>
             <td className="text-dim">{p.closed_at ? time(p.closed_at) : ""}</td>
             <td><CoinLink symbol={p.symbol} venue={p.venue} /> <span className="text-dim">{p.venue}</span></td>
             <td><span className={`pill ${p.side === "buy" ? "pill-ok" : "pill-no"}`}>{p.side === "buy" ? "LONG" : "SHORT"}</span></td>
@@ -222,6 +225,8 @@ function TradesTable({ rows }: { rows: Position[] }) {
             <td className={`tabular-nums ${pnlClass(p.net_pnl)}`}>{signed(p.net_pnl)}</td>
             <td>{p.close_reason}</td>
             <td className="text-dim">{p.source}</td>
+            <td><NoteCell id={p.id} /></td>
+            <td><button className="text-accent font-bold" aria-label={`Повтор сделки ${p.symbol}`}>▶ Повтор</button></td>
           </tr>
         ))}
       </tbody>

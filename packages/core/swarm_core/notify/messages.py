@@ -103,6 +103,24 @@ def agent_errors(counts: dict[str, int], sample: str) -> dict[str, str]:
     return {"title": f"Ошибки агентов: {total} за 15 мин", "body": f"{who}. {sample}"[:240]}
 
 
+# ---- weekly report -----------------------------------------------------------------
+
+
+def weekly(r: dict[str, Any]) -> dict[str, str]:
+    """Push for swarm_core.analytics.weekly.build()."""
+    if not r["trades"]:
+        return {"title": f"Неделя {r['label']}: сделок не было", "body": "Закрытых сделок за неделю нет."}
+
+    def ends(name: str, key: str, show: Any = str) -> str:
+        best, worst = r["top"][key]["best"], r["top"][key]["worst"]
+        got = [f"{show(x['key'])} {money(x['net'])}" for x in (best, worst) if x]
+        return f"{name}: {' / '.join(got)}" if got else ""
+
+    parts = [f"Сделок {r['trades']}, в плюс {r['wins']}", ends("Стратегии", "strategy"), ends("Монеты", "coin"),
+             ends("Часы", "hour", lambda h: f"{h:02d}:00")]
+    return {"title": f"Неделя {r['label']}: {money(r['net'])} USDT", "body": ". ".join(p for p in parts if p)[:240]}
+
+
 # ---- morning summary ---------------------------------------------------------------
 
 

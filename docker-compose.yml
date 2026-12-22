@@ -94,6 +94,8 @@ services:
       SITE_KEYS_PUBLIC: ${SITE_KEYS_PUBLIC:-}
       SITE_SERVER_IP: ${SITE_SERVER_IP:-}
       SITE_TRADING: ${SITE_TRADING:-false}
+      LAB_RESULTS_DIR: /lab/results
+    volumes: ["labdata:/lab:ro"]  # test results for the strategy rating
 
   # Repeats the main account's trades on users' Bybit demo accounts (off until SITE_TRADING=true). docs/accounts.md
   # The only service that gets the private key for users' API keys (mounted in the override); no .env here either.

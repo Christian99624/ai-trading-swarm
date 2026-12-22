@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { type Demo, site, type SwarmStrategy, type Trading, tradesWord } from "@/lib/siteApi";
 import { Message, useAction } from "./Form";
@@ -17,7 +18,7 @@ export function StrategiesCard({ t, onChange }: { t: Trading; onChange: (d: Demo
   return (
     <section className="site-card">
       <h3>Стратегии</h3>
-      <p>Рой открывает на вашем счёте сделки только этих стратегий.</p>
+      <p>Рой открывает на вашем счёте сделки только этих стратегий. <Link href="/strategies" className="site-link">Сравнить в рейтинге</Link></p>
       <div role="group" aria-label="Какие стратегии" className="flex bg-soft rounded-[9px] p-[3px] text-[13.5px] font-bold my-4">
         {([["Все стратегии роя", null], ["Выбрать самому", draft ?? all]] as const).map(([label, v]) => {
           const on = (v === null) === (draft === null);

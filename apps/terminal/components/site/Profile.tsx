@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ThemeToggle } from "@/components/TopNav";
 import { Avatar, AvatarPicker } from "@/components/Avatar";
@@ -34,6 +35,7 @@ export function Profile() {
       <header className="site-w site-top">
         <Logo href="/profile" />
         <nav>
+          <Link href="/strategies">Рейтинг</Link>
           <ThemeToggle />
           <button className="cursor-pointer" onClick={() => run(async () => { await site.logout(); window.location.assign("/welcome"); })}>Выйти</button>
         </nav>

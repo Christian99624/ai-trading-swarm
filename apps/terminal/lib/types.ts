@@ -42,6 +42,9 @@ export interface Position {
   source: string; mark?: string | null; unrealized_pnl?: string | null; net_pnl?: string;
   /** Set by the person: the stop moves to `stop` (breakeven after fees) once the mark reaches `trigger`. */
   auto_breakeven?: { trigger: string; stop: string } | null;
+  decision_id?: string | null;
+  /** Closed trades only: strategy and R of the agent decision behind the position. */
+  strategy?: string | null; r_multiple?: string | null;
   /** prop position whose stop / take or size was changed by hand */
   manual?: boolean;
 }
@@ -166,6 +169,25 @@ export interface AgentStat {
   votes_against: number; right_against: number;
 }
 
+export interface WeekRow {
+  key: string | number; trades: number; wins: number; net: number; avg_r: number | null;
+  prev_net?: number | null; red_weeks?: number; // strategies only
+}
+export interface WeekTrade {
+  symbol: string; venue: Venue; side: "long" | "short"; strategy: string; net: number; r: number | null;
+  opened_at: string; closed_at: string; reason: string | null;
+}
+type WeekEnds = { best: WeekRow | null; worst: WeekRow | null };
+export interface WeeklyReport {
+  tz: string; week: string; last_day: string; label: string; in_progress: boolean; first_week: string | null;
+  net: number; trades: number; wins: number; win_rate: number | null; profit_factor: number | null;
+  avg_r: number | null; fees: number; prev: { net: number; trades: number } | null;
+  equity_start: number | null; equity_end: number | null; equity_change: number | null; equity_change_pct: number | null;
+  strategies: WeekRow[]; coins: WeekRow[]; hours: WeekRow[]; days: { date: string; net: number; trades: number }[];
+  top: { strategy: WeekEnds; coin: WeekEnds; hour: WeekEnds };
+  best_trade: WeekTrade | null; worst_trade: WeekTrade | null; notes: string[];
+}
+
 export interface LabStats {
   trades: number; win_rate: number | null; profit_factor: number | null; net_pnl: number; return_pct: number;
   cagr?: number | null; max_drawdown: number; sharpe: number | null; avg_rr: number | null; avg_r?: number | null;
@@ -243,6 +265,28 @@ export interface BybitDemoStatus {
   positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
 }
 
+/** /prop/simulator: would the swarm pass the challenge on history (services/lab/prop_job.py). */
+export interface PropVariant {
+  size: number; starts: number; horizon: number; passed: number; failed: number; unfinished: number;
+  reasons: { daily: number; max: number; stopped: number; inactive: number }; failed_phase1: number;
+  days: { p25: number | null; median: number | null; p75: number | null }; phase1_median: number | null;
+  by_day: { days: number; passed: number; failed: number }[];
+}
+export interface PropMonth { month: string; passed: number; failed: number; slow: number; open: number }
+export interface PropReport {
+  generated_at: string; start: string; end: string; source: string; trades: number; lots: boolean; size_mult: number;
+  rules: { initial: number; daily_pct: number; max_pct: number; daily_mode: string; targets: number[]; min_days: number;
+    day_cap: number; risk_cap: number; target_guard: boolean; own_risk: number | null };
+  variants: PropVariant[]; months: PropMonth[];
+  strategies: { code: string; timeframe: string; risk: number; coins: number; trades: number }[];
+  excluded: { code: string; reason: string }[];
+}
+export interface PropSimulator {
+  run: { state: "never" | "running" | "ok" | "error"; available: boolean; requested: boolean; progress?: number;
+    step?: string; error?: string; finished_at?: string };
+  report: PropReport | null;
+}
+
 /** /prop/hyro: HyroTrader prop sub-account (services/prop_hyro). */
 export interface HyroStatus extends BybitDemoStatus {
   dry_run?: boolean; paused?: boolean; program?: string; guard?: "ok" | "block" | "flatten"; guard_reason?: string;
@@ -311,3 +355,27 @@ export interface DailyReport {
   tz: string; days: DayRow[]; strategies: { strategy: string; net_pnl: number; trades: number }[];
   max_drawdown_pct: number; worst_day: DayRow | null; best_day: DayRow | null;
 }
+
+/** /trades/{id}/replay: one trade on its candles, with what happened and why. */
+export interface ReplayEvent {
+  ts: string; kind: "signal" | "entry" | "add" | "reduce" | "stop" | "target" | "exit"; title: string; text: string;
+  price: string | null;
+}
+export interface ReplayReason { agent: string; confidence: number; rationale: string }
+export interface Excursion { price: number; usdt: number; r: number | null }
+export interface TradeReplay {
+  trade: {
+    id: string; venue: Venue; symbol: string; side: Side; qty: string; avg_entry: string; exit_price: string | null;
+    opened_at: string; closed_at: string | null; strategy: string | null; decision_id: string | null;
+    net_pnl: string | null; fees: string; r: string | null; first_stop: string | null; first_target: string | null;
+    stop_loss: string | null; take_profit: string | null;
+  };
+  tf: string; tfs: string[]; bar_s: number;
+  /** false: the database lacks some candles of the trade itself. */
+  covered: boolean;
+  candles: Candle[]; events: ReplayEvent[];
+  entry: { summary: string | null; for: ReplayReason[]; against: ReplayReason[] };
+  exit: { name: string; text: string } | null;
+  excursion: { best: Excursion; worst: Excursion } | null;
+}
+export interface TradeNote { note: string; tags: string[]; updated_at: string | null }

@@ -24,7 +24,7 @@
 			not path /auth/check
 		}
 		reverse_proxy @accounts accounts:9000
-		@public path /welcome /join /login /reset /profile /terms /privacy /site/* /_next/static/* /icon-192.png /icon-512.png /apple-touch-icon.png /manifest.webmanifest
+		@public path /welcome /join /login /reset /profile /strategies /terms /privacy /site/* /_next/static/* /icon-192.png /icon-512.png /apple-touch-icon.png /manifest.webmanifest
 		reverse_proxy @public terminal:3000
 
 		# Everything below is the owner's dashboard: /auth/check answers 200 to the owner only.

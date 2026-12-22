@@ -21,6 +21,7 @@ TESTNET = "https://api.hyperliquid-testnet.xyz"
 EXPIRES_MS = 10_000  # an order that reaches the exchange later than this is refused, so a timeout can't fill late
 SLIPPAGE = Decimal("0.01")  # worst fill price of a market order, from the mid
 TRIGGER_SLIPPAGE = Decimal("0.10")  # Hyperliquid's own tolerance for market stop / take
+MODE_EVERY_S = 300
 UNIFIED = {"unifiedAccount", "portfolioMargin"}
 
 
@@ -59,6 +60,7 @@ class HyperliquidClient:
         self.http = http or httpx.AsyncClient(base_url=TESTNET if testnet else MAINNET, timeout=10)
         self.assets: dict[str, dict[str, Any]] = {}
         self._nonce = 0
+        self._mode: tuple[str, float] | None = None
 
     async def info(self, kind: str, **kw: Any) -> Any:
         r = await self.http.post("/info", json={"type": kind} | kw)
@@ -92,7 +94,9 @@ class HyperliquidClient:
     async def account(self) -> dict[str, Any]:
         """Equity, free margin and open positions (coin -> signed size, entry, value, PnL)."""
         st = await self.info("clearinghouseState", user=self.address)
-        mode = await self.info("userAbstraction", user=self.address)
+        if self._mode is None or time.monotonic() - self._mode[1] > MODE_EVERY_S:  # costs 20 of 1200 weight a minute
+            self._mode = (await self.info("userAbstraction", user=self.address), time.monotonic())
+        mode = self._mode[0]
         spot = await self.info("spotClearinghouseState", user=self.address)
         usdc = next((b for b in spot.get("balances", []) if b.get("coin") == "USDC"), {})
         pos = {p["position"]["coin"]: p["position"] for p in st.get("assetPositions", [])
@@ -100,9 +104,10 @@ class HyperliquidClient:
         upnl = sum((Decimal(p["unrealizedPnl"]) for p in pos.values()), Decimal(0))
         equity, available = Decimal(st["marginSummary"]["accountValue"]), Decimal(st["withdrawable"])
         total = Decimal(usdc.get("total") or 0)
-        # Unified accounts keep all USDC in the spot state; there the perp figures mean nothing.
+        # Unified accounts keep all USDC in the spot state, open PnL already included (compared with the account
+        # value in "portfolio" on live accounts, 22.12.2026); there the perp figures mean nothing.
         if mode in UNIFIED or (equity == 0 and total > 0 and mode != "disabled"):
-            equity, available = total + upnl, total - Decimal(usdc.get("hold") or 0)
+            equity, available = total, total - Decimal(usdc.get("hold") or 0)
         return {"equity": equity, "available": available, "upnl": upnl, "positions": pos, "mode": mode}
 
     async def triggers(self) -> dict[str, list[dict[str, Any]]]:

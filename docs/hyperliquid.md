@@ -41,7 +41,7 @@ The key lives in `.env.hyperliquid` on the server, which only this service reads
 
 Before any wallet exists, `HL_ENABLED=true` alone runs the check on an assumed `HL_TEST_DEPOSIT` (100 USDC).
 
-Not verified without a real account: how equity reads in Hyperliquid's "unified account" mode while positions are
-open. Compare the figure in the menu with the site before switching orders on.
+Reading (coins, prices, account state, stop orders) was checked against the live API on 22.12.2026; no order has ever
+been sent. Compare the equity in the menu with the site before switching orders on.
 
 Status: `GET /api/v1/hyperliquid` (Redis `hl:status`), trades: `/api/v1/hyperliquid/trades`.

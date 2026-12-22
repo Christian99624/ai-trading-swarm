@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlStatus, HyroConfig, HyroStatus, HyroTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlStatus, HyroConfig, HyroStatus, HyroTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
 
@@ -60,10 +60,16 @@ export const api = {
   hyperliquid: () => req<HlStatus>("/hyperliquid"),
   hyperliquidPause: (paused: boolean) => req<HlStatus>("/hyperliquid/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
+  propSimulator: () => req<PropSimulator>("/prop/simulator"),
+  propSimulatorRun: () => req<unknown>("/prop/simulator/run", { method: "POST" }),
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
   trades: (limit?: number) => req<Position[]>(`/trades${limit ? `?limit=${limit}` : ""}`),
+  tradeReplay: (id: string, tf?: string) => req<TradeReplay>(`/trades/${id}/replay${tf ? `?tf=${tf}` : ""}`),
+  tradeNotes: () => req<{ notes: Record<string, TradeNote>; presets: string[] }>("/trades/notes"),
+  saveTradeNote: (id: string, body: { note: string; tags: string[] }) =>
+    req<TradeNote>(`/trades/${id}/note`, { method: "PUT", body: JSON.stringify(body) }),
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),
@@ -111,6 +117,7 @@ export const api = {
   liveVsLab: (days: number) => req<LiveVsLab>(`/analytics/live-vs-lab?days=${days}`),
   analyticsDaily: (days: number, tz: string) =>
     req<DailyReport>(`/analytics/daily?days=${days}&tz=${encodeURIComponent(tz)}`),
+  analyticsWeekly: (week: string | null) => req<WeeklyReport>(`/analytics/weekly${week ? `?week=${week}` : ""}`),
   limits: () => req<Record<string, string>>("/risk/limits"),
   putLimits: (l: Record<string, string>) => req<Record<string, string>>("/risk/limits", {
     method: "PUT", body: JSON.stringify(l) }),

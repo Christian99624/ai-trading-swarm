@@ -6,16 +6,18 @@ import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
 import { HomePage } from "@/components/HomePage";
 import { initTheme } from "@/lib/theme";
-import { LabPanel } from "@/components/Lab";
+import { LabPage, SimulatorPage } from "@/components/LabPage";
 import { BuilderPage } from "@/components/BuilderPage";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
 import { SettingsPage } from "@/components/SettingsPage";
 import { SideNav, TEST_TFS, TfSwitch, TopNav, useViews } from "@/components/TopNav";
 import { DecisionTrace } from "@/components/Agents";
+import { TradeReplay } from "@/components/TradeReplay";
 import { TerminalView } from "@/components/TerminalView";
 import { api } from "@/lib/api";
 import { useLayout } from "@/lib/layout";
+import { useNotes } from "@/lib/notes";
 import { useStore } from "@/lib/store";
 import { hub } from "@/lib/ws";
 
@@ -26,6 +28,15 @@ export default function Terminal() {
   const nav = useViews();
   const focus = useStore((s) => s.chartFocus);
   useEffect(() => { if (focus) nav.setView("terminal"); }, [focus]);
+  const weekFocus = useStore((s) => s.weekFocus);
+  useEffect(() => { if (weekFocus) nav.setView("analysis"); }, [weekFocus]);
+  useEffect(() => {
+    // a tapped weekly push opens /?week=YYYY-MM-DD; the address is cleaned so that a reload does not reopen it
+    const week = new URLSearchParams(window.location.search).get("week");
+    if (!week) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(week)) useStore.getState().setWeekFocus(week);
+  }, []);
 
   useEffect(() => {
     initTheme();
@@ -34,6 +45,7 @@ export default function Terminal() {
     void refresh();
     void refreshStatus();
     void refreshAgents();
+    void useNotes.getState().load();
     const status = setInterval(refreshStatus, 3000);
     const agentsTimer = setInterval(refreshAgents, 15000);
     const offStatus = hub.onStatus(setWs);
@@ -70,10 +82,10 @@ export default function Terminal() {
       )}
       {nav.view === "lab" && (
         <div className="flex-1 min-h-0 overflow-auto">
-          <PageHero index="III.01" crumb="ЛАБОРАТОРИЯ / БЭКТЕСТЫ / BYBIT" title="Лаборатория" tail=", проверка стратегий на истории" />
-          <div className="px-6 pb-6 max-md:px-2"><LabPanel /></div>
+          <LabPage />
         </div>
       )}
+      {nav.view === "simulator" && <div className="flex-1 min-h-0 overflow-auto"><SimulatorPage /></div>}
       {nav.view === "builder" && (
         <div className="flex-1 min-h-0 overflow-auto">
           <PageHero index="III.02" crumb="КОНСТРУКТОР / МОИ СТРАТЕГИИ" title="Конструктор стратегий" tail=" · без кода" />
@@ -89,6 +101,7 @@ export default function Terminal() {
         </div>
       )}
       </div>
+      <TradeReplay />
       <DecisionTrace />
     </div>
   );

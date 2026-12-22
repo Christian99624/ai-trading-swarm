@@ -9,6 +9,7 @@ import { PropHome } from "@/components/HomeProp";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
 import { useAccount } from "@/lib/account";
+import { useNotes } from "@/lib/notes";
 import { reconcile } from "@/lib/reconcile";
 import { useStore } from "@/lib/store";
 import type { AnalyticsSummary, DecisionDetail, DecisionSummary, Position, Stance } from "@/lib/types";
@@ -151,7 +152,8 @@ function MainHome() {
         <SwarmLimits />
         </div>
         <aside className="panel px-4 py-4 min-w-0 max-md:px-2">
-          {current ? <DecisionPath id={current} live={trades.find((t) => t.id === current)} /> : <div className="text-dim">Путь решения: выбери сделку</div>}
+          {current ? <DecisionPath id={current} live={trades.find((t) => t.id === current)}
+            position={[...livePositions, ...book.closed].find((p) => p.decision_id === current)?.id} /> : <div className="text-dim">Путь решения: выбери сделку</div>}
         </aside>
       </div>
       <StatusBar />
@@ -292,7 +294,8 @@ function Link({ split }: { split: boolean }) {
   );
 }
 
-export function DecisionPath({ id, live }: { id: string; live?: DecisionSummary }) {
+export function DecisionPath({ id, live, position }: { id: string; live?: DecisionSummary; position?: string }) {
+  const openReplay = useNotes((s) => s.openReplay);
   const [d, setD] = useState<DecisionDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const open = useStore((s) => s.setOpenDecision);
@@ -318,7 +321,8 @@ export function DecisionPath({ id, live }: { id: string; live?: DecisionSummary 
     <div>
       <div className="flex items-center gap-2 mb-3">
         <span className="text-[13px] font-semibold text-muted truncate">Путь решения · <b className="mono text-text">#{d.id.slice(0, 6)}</b> <CoinLink symbol={d.symbol} venue={d.venue} /></span>
-        <button className="ml-auto text-[12px] font-bold text-accent hover:underline whitespace-nowrap" onClick={() => open(d.id)}>Полный трейс →</button>
+        {position && <button className="ml-auto text-[12px] font-bold text-accent hover:underline whitespace-nowrap" onClick={() => openReplay(position)}>▶ Повтор</button>}
+        <button className={`${position ? "ml-2" : "ml-auto"} text-[12px] font-bold text-accent hover:underline whitespace-nowrap`} onClick={() => open(d.id)}>Полный трейс →</button>
       </div>
       <div className="w-[56%] mx-auto max-md:w-full">
         <Node title="Market Data" sub={d.venue === "bybit" ? "Bybit" : d.venue}

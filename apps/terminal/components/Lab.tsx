@@ -375,7 +375,7 @@ function Th({ k, sort, setSort, children }: {
   );
 }
 
-function Seg({ items, value, onChange }: {
+export function Seg({ items, value, onChange }: {
   items: readonly (readonly [string, string])[]; value: string; onChange: (v: string) => void;
 }) {
   return (

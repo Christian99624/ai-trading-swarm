@@ -41,6 +41,13 @@ export type DailyLossPct = "2" | "3" | "5";
 export interface TradingSettings { on: boolean; risk_pct: RiskPct; daily_loss_pct: DailyLossPct }
 /** `r`: 30-day result on the swarm's own account, in risked amounts. */
 export interface SwarmStrategy { code: string; name: string; trades: number; wins: number; r: number }
+/** One line of the rating. Percent of the account at `Rating.risk_pct` risked per trade. */
+export interface RatedStrategy {
+  code: string; name: string; timeframe: string | null; sides: "long" | "short" | "both" | null;
+  demo: { trades: number; wins: number; return_pct: number; drawdown_pct: number };
+  history: { trades: number; since: string | null; year_pct: number; drawdown_pct: number } | null;
+}
+export interface Rating { days: number; min_trades: number; risk_pct: number; strategies: RatedStrategy[] }
 /** The swarm on the user's account. `stale`: the trading service hasn't looked at it for over two minutes. */
 export interface Trading extends TradingSettings {
   available: boolean; stopping: boolean; stale: boolean; active: number; error: string | null; paused: boolean; limit_hit: boolean;
@@ -69,6 +76,8 @@ export const site = {
   disconnectDemo: () => call<Demo>("demo/delete", {}),
   setTrading: (b: TradingSettings) => call<Demo>("demo/trading", b),
   setStrategies: (codes: string[] | null) => call<Demo>("demo/strategies", { codes }),
+  rating: () => call<Rating>("strategies"),
+  connectStrategy: (code: string, on: boolean) => call<Demo>("demo/strategy", { code, on }),
   stopAll: () => call<Demo>("demo/stop", {}),
   password: (current: string, password: string) => call<unknown>("password", { current, password }),
   remove: (current: string) => call<unknown>("delete", { current }),
