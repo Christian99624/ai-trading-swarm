@@ -3,7 +3,7 @@
 Two jobs. (1) Bitcoin leads the market: an alt trade against both BTC's 4h trend (close vs EMA55) and its daily
 trend (close vs SMA100) is halved or skipped for strategies where the history check kept that rule. (2) Book
 limit, a plain risk rule: no new position when MAX_SAME_SIDE positions (sent orders included) already point the
-same way, whatever the coins; altcoins move with BTC, so five longs are one bet.
+same way, whatever the coins; altcoins move with BTC, so many longs are one bet.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from swarm_core.agents import filters as F
 from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Stance
 
 BTC = "BTCUSDT"
-MAX_SAME_SIDE = 4
+MAX_SAME_SIDE = 6  # person 22.12: 6 instead of 4
 
 
 def _sign(x: float) -> int:

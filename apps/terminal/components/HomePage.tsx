@@ -5,10 +5,10 @@ import { StatusPill } from "@/components/Agents";
 import { CoinLink } from "@/components/CoinLink";
 import { PendingLimits } from "@/components/BottomTabs";
 import { PageHero } from "@/components/Brand";
-import { PropHome } from "@/components/HomeProp";
+import { HlHome, PropHome } from "@/components/HomeProp";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
-import { useAccount } from "@/lib/account";
+import { useShown } from "@/lib/account";
 import { useNotes } from "@/lib/notes";
 import { reconcile } from "@/lib/reconcile";
 import { useStore } from "@/lib/store";
@@ -48,10 +48,10 @@ export const sideLabel = (s: string | null) => (s === "long" || s === "buy" ? "L
 
 // ---- page ------------------------------------------------------------------------------
 
-/** "Главная" of the account chosen in the header: the swarm's main account or the HyroTrader prop. */
+/** "Главная" of the account chosen in the header: the swarm's main account, the HyroTrader prop or Hyperliquid. */
 export function HomePage() {
-  const prop = useAccount((s) => s.view === "hyro" && !!s.hyro?.enabled);
-  return prop ? <PropHome /> : <MainHome />;
+  const shown = useShown();
+  return shown === "hyro" ? <PropHome /> : shown === "hl" ? <HlHome /> : <MainHome />;
 }
 
 /** The main account: the swarm's live decisions as a block-explorer feed, with the path of the selected one. */

@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroConfig, HyroStatus, HyroTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
 
@@ -38,8 +38,13 @@ export interface OrderInput {
   valid_minutes?: number;
 }
 
-const hyroSym = (id: string) => (id.startsWith("hyro:") ? encodeURIComponent(id.slice(5)) : null);
-const posPath = (id: string) => (hyroSym(id) ? `/prop/hyro/positions/${hyroSym(id)}` : `/positions/${id}`);
+/** Position ids `hyro:<symbol>` and `hl:<symbol>` belong to the prop and to Hyperliquid: their own services act on them. */
+const followerPath = (id: string) => {
+  const [acc, sym] = id.split(":");
+  const base = sym && ({ hyro: "/prop/hyro", hl: "/hyperliquid" } as Record<string, string>)[acc];
+  return base ? `${base}/positions/${encodeURIComponent(sym)}` : null;
+};
+const posPath = (id: string) => followerPath(id) ?? `/positions/${id}`;
 
 export const api = {
   candles: (venue: Venue, symbol: string, tf: string, limit = 500) =>
@@ -52,11 +57,19 @@ export const api = {
   hyro: () => req<HyroStatus>("/prop/hyro"),
   hyroConfig: () => req<HyroConfig>("/prop/hyro/config"),
   hyroConfigSave: (c: Partial<HyroConfig>) => req<HyroConfig>("/prop/hyro/config", { method: "POST", body: JSON.stringify(c) }),
-  hyroTrades: (limit = 200) => req<{ open: HyroTrade[]; closed: HyroTrade[] }>(`/prop/hyro/trades?limit=${limit}`),
+  hyroTrades: (limit = 200) => req<{ open: FollowerTrade[]; closed: FollowerTrade[] }>(`/prop/hyro/trades?limit=${limit}`),
   /** Market order on the prop account only; the prop service sizes it down to its drawdown limits if needed. */
   hyroOrder: (o: { symbol: string; side: string; qty: string; stop_loss: string; take_profit?: string }) =>
     req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
       "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
+  hyperliquid: () => req<HlStatus>("/hyperliquid"),
+  hyperliquidTrades: (limit = 200) => req<{ open: FollowerTrade[]; closed: FollowerTrade[] }>(`/hyperliquid/trades?limit=${limit}`),
+  hyperliquidConnect: (address: string, key: string) =>
+    req<{ address: string; agent: string }>("/hyperliquid/account", { method: "PUT", body: JSON.stringify({ address, key }) }),
+  hyperliquidDisconnect: () => req<{ ok: boolean }>("/hyperliquid/account", { method: "DELETE" }),
+  hyperliquidLive: (live: boolean) => req<{ live: boolean }>("/hyperliquid/live", { method: "POST", body: JSON.stringify({ live }) }),
+  hyperliquidLimits: (l: HlLimits) => req<HlLimits>("/hyperliquid/limits", { method: "PUT", body: JSON.stringify(l) }),
+  hyperliquidPause: (paused: boolean) => req<HlStatus>("/hyperliquid/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   propSimulator: () => req<PropSimulator>("/prop/simulator"),
   propSimulatorRun: () => req<unknown>("/prop/simulator/run", { method: "POST" }),
@@ -74,17 +87,16 @@ export const api = {
   /** fraction < 1 closes that share of the position by market (lot-rounded on the server). */
   closePosition: (venue: Venue, symbol: string, fraction = 1) =>
     req<OrderEvent>(`/positions/${venue}/${symbol}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" }),
-  /** Position ids `hyro:<symbol>` are prop-account positions: these go to the prop service instead. */
   closeAny: (p: { id: string; venue: Venue; symbol: string }, fraction = 1): Promise<{ status: string; reason?: string | null }> =>
-    hyroSym(p.id)
-      ? req<{ status: string }>(`/prop/hyro/positions/${hyroSym(p.id)}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" })
+    followerPath(p.id)
+      ? req<{ status: string }>(`${followerPath(p.id)}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" })
       : req<OrderEvent>(`/positions/${p.venue}/${p.symbol}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" }),
   setAutoBreakeven: (id: string, trigger: string) =>
     req<{ trigger: string; stop: string }>(`${posPath(id)}/auto-breakeven`, { method: "PUT", body: JSON.stringify({ trigger }) }),
   clearAutoBreakeven: (id: string) => req<{ ok: boolean }>(`${posPath(id)}/auto-breakeven`, { method: "DELETE" }),
   protect: (id: string, body: { stop_loss?: string; take_profit?: string }) =>
-    hyroSym(id)
-      ? req<unknown>(`/prop/hyro/positions/${hyroSym(id)}/protect`, { method: "POST", body: JSON.stringify(body) })
+    followerPath(id)
+      ? req<unknown>(`${followerPath(id)}/protect`, { method: "POST", body: JSON.stringify(body) })
       : req<Position>(`/positions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   riskStatus: () => req<{ kill_switch: KillSwitch; events: { ts: string; kind: string; details: unknown }[] }>(
     "/risk/status"),

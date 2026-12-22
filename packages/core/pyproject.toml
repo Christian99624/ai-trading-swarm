@@ -23,6 +23,8 @@ dependencies = [
   "ta-lib>=0.6",
   "pywebpush>=2.0",
   "cryptography>=43",
+  "eth-account>=0.13",
+  "msgpack>=1.1",
 ]
 
 [project.optional-dependencies]

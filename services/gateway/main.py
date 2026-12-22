@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,10 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
+from swarm_core.accounts import keybox
+from swarm_core.accounts.hl_limits import LIMITS as HL_LIMITS
+from swarm_core.accounts.hl_limits import parse_limits
+from swarm_core.adapters.hyperliquid.signing import address_of
 from swarm_core.bus import streams as S
 from swarm_core.db.models import (
     AuditLogRow,
@@ -124,6 +129,113 @@ async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
     await bus.r.set("hyro:paused", "1" if paused else "0")
     st = await bus.get_json("hyro:status") or {}
     return st | {"paused": paused}
+
+
+@app.get(f"{api}/hyperliquid")
+async def hyperliquid_status() -> dict[str, Any]:
+    """Hyperliquid account (services/hyperliquid): equity, limits, positions, recent actions."""
+    st = await bus.get_json("hl:status")
+    return st or {"enabled": False, "ok": False, "error": "hyperliquid service is not running"}
+
+
+@app.get(f"{api}/hyperliquid/trades")
+async def hyperliquid_trades(limit: int = 200) -> dict[str, Any]:
+    opened = [S.loads(v) for v in (await bus.r.hgetall("hl:open_trades")).values()]
+    closed = [S.loads(v) for v in await bus.r.lrange("hl:closed", 0, max(1, min(limit, 500)) - 1)]
+    return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
+
+
+@app.put(f"{api}/hyperliquid/account")
+async def hyperliquid_account_save(body: dict[str, Any]) -> dict[str, Any]:
+    """Wallet address and API-wallet key from «Настройки профиля». The key is sealed at once: only
+    services/hyperliquid can open it. It is never logged or returned."""
+    address, key = str(body.get("address") or "").strip().lower(), str(body.get("key") or "").strip()
+    if not re.fullmatch(r"0x[0-9a-f]{40}", address):
+        raise HTTPException(422, "адрес кошелька: 0x и 40 символов")
+    if len(key.split()) > 1:
+        raise HTTPException(422, "это похоже на сид-фразу: она здесь не нужна, никому её не показывайте")
+    if not re.fullmatch(r"(0x)?[0-9a-fA-F]{64}", key):
+        raise HTTPException(422, "ключ API-кошелька: 64 символа 0-9 и a-f (можно с 0x)")
+    try:
+        agent = address_of(key)
+    except Exception:
+        raise HTTPException(422, "такого ключа не бывает: скопируйте его ещё раз") from None
+    if agent == address:
+        raise HTTPException(422, "адрес и ключ от одного кошелька. В поле адреса нужен основной кошелёк, где лежат "
+                                 "USDC, а ключ от API-кошелька")
+    st = await bus.get_json("hl:status") or {}
+    if not st.get("seal_key"):
+        raise HTTPException(503, "сервис Hyperliquid не запущен: ключ не сохранён")
+    sealed = keybox.seal(st["seal_key"], "hyperliquid", {"key": key})
+    async with Session() as s:
+        await put_state(s, "hl:account", {"address": address, "agent": agent, "sealed": sealed})
+        s.add(AuditLogRow(actor="user", action="hyperliquid_account_set", target=address, before={},
+                          after={"agent": agent}))
+        await s.commit()
+    return {"address": address, "agent": agent}
+
+
+@app.delete(f"{api}/hyperliquid/account")
+async def hyperliquid_account_delete() -> dict[str, Any]:
+    if await bus.r.hlen("hl:open_trades"):
+        raise HTTPException(409, "на Hyperliquid есть открытые сделки роя: сначала закройте их")
+    async with Session() as s:
+        await put_state(s, "hl:account", {})
+        s.add(AuditLogRow(actor="user", action="hyperliquid_account_removed", target="hyperliquid", before={},
+                          after={}))
+        await s.commit()
+    return {"ok": True}
+
+
+@app.post(f"{api}/hyperliquid/live")
+async def hyperliquid_live(body: dict[str, Any]) -> dict[str, Any]:
+    """Real orders on Hyperliquid on / off, by the person in «Настройки профиля». Bound to the connected wallet.
+    Switching off stops new trades; open ones still follow the main account."""
+    on = body.get("live")
+    if not isinstance(on, bool):
+        raise HTTPException(422, "live: true или false")
+    st = await bus.get_json("hl:status") or {}
+    if on and not (st.get("ok") and st.get("address") and st.get("agent")):
+        raise HTTPException(409, st.get("error") or "сначала подключите кошелёк и ключ")
+    async with Session() as s:
+        await put_state(s, "hl:live", {"on": on, "address": st.get("address")})
+        s.add(AuditLogRow(actor="user", action="hyperliquid_live", target=st.get("address") or "hyperliquid",
+                          before={"live": bool(st.get("live"))}, after={"live": on}))
+        await s.commit()
+    return {"live": on}
+
+
+@app.put(f"{api}/hyperliquid/limits")
+async def hyperliquid_limits(body: dict[str, Any]) -> dict[str, Any]:
+    """Risk per trade, loss limits, positions and total size of the Hyperliquid account, set by the owner in the
+    profile. For new trades only; a total loss limit that is already reached is refused, as it would close them all."""
+    try:
+        new = {k: str(v) for k, v in parse_limits(body).items()}
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    st = await bus.get_json("hl:status") or {}
+    before = {k: str(st.get(k)) for k in new}
+    base, equity = Decimal(st.get("base") or 0), Decimal(st.get("equity") or 0)
+    if not st.get("ok") or base <= 0:
+        raise HTTPException(409, st.get("error") or "нет связи со счётом Hyperliquid, попробуйте позже")
+    floor = base * (1 - Decimal(new["max_loss_pct"]) / 100)
+    if equity <= floor and not st.get("halt"):
+        raise HTTPException(409, f"на счёте {equity:.2f} USDC, это уже ниже нового общего лимита ({floor:.2f}): "
+                                 "рой сразу закрыл бы все сделки")
+    async with Session() as s:
+        await put_state(s, HL_LIMITS, new)
+        s.add(AuditLogRow(actor="user", action="hyperliquid_limits", target=st.get("address") or "hyperliquid",
+                          before=before, after=new))
+        await s.commit()
+    return new
+
+
+@app.post(f"{api}/hyperliquid/pause")
+async def hyperliquid_pause(body: dict[str, Any]) -> dict[str, Any]:
+    """Switch new trades on Hyperliquid off / on. Open positions still follow the main ones."""
+    paused = bool(body.get("paused"))
+    await bus.r.set("hl:paused", "1" if paused else "0")
+    return (await bus.get_json("hl:status") or {}) | {"paused": paused}
 
 
 def _hyro_default() -> Challenge:
@@ -403,7 +515,14 @@ async def close_position(venue: Venue, symbol: str,
     order = OrderRequest(account_id=acc, venue=venue, symbol=symbol, side=Side.SELL if qty > 0 else Side.BUY,
                          qty=size, reduce_only=True,
                          source="manual:close" if fraction >= 1 else f"manual:close_{int(fraction * 100)}%")
-    return await _submit(order)
+    # mark it before the order goes: followers must not see the main position shrink without knowing it was by hand
+    field = f"{venue.value}:{symbol}"
+    await bus.r.hset(S.MANUAL_EXITS, field, json.dumps({"at": datetime.now(UTC).isoformat(), "source": order.source,
+                                                         "fraction": None if fraction >= 1 else str(fraction)}))
+    res = await _submit(order)
+    if res.get("status") == "rejected":
+        await bus.r.hdel(S.MANUAL_EXITS, field)
+    return res
 
 
 class AutoBreakevenIn(BaseModel):
@@ -474,27 +593,30 @@ async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
 
 # ---- manual control of the prop account (services/prop_hyro executes, so only it holds the prop key) ----
 
-HYRO_CMDS = "hyro:commands"
 HYRO_AUTO_BE = "hyro:auto_be"
 HYRO_CMD_TIMEOUT_S = 20
 
 
 async def _hyro_command(op: str, symbol: str, **kw: Any) -> dict[str, Any]:
-    """Queue a command for the prop service and wait for its answer (it runs the order on Bybit)."""
-    st = await bus.get_json("hyro:status") or {}
+    return await _follower_command("hyro", "проп-счёт", op, symbol, **kw)
+
+
+async def _follower_command(prefix: str, name: str, op: str, symbol: str, **kw: Any) -> dict[str, Any]:
+    """Queue a command for the service that holds the account's key and wait for its answer."""
+    st = await bus.get_json(f"{prefix}:status") or {}
     if not st.get("enabled") or not st.get("ok"):
-        raise HTTPException(503, st.get("error") or "проп-счёт не подключён")
+        raise HTTPException(503, st.get("error") or f"{name} не подключён")
     cid = uuid4().hex
-    await bus.r.rpush(HYRO_CMDS, json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
+    await bus.r.rpush(f"{prefix}:commands", json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
     # short waits: the Redis client may drop a blocking read after ~5 s (socket timeout on the server)
     got, deadline = None, time.monotonic() + HYRO_CMD_TIMEOUT_S
     while got is None and time.monotonic() < deadline:
-        got = await bus.r.blpop([f"hyro:cmd:{cid}"], timeout=4)
+        got = await bus.r.blpop([f"{prefix}:cmd:{cid}"], timeout=4)
     if got is None:
-        raise HTTPException(504, "проп-сервис не ответил, проверьте позицию через минуту")
+        raise HTTPException(504, f"{name} не ответил, проверьте позицию через минуту")
     res = json.loads(got[1])
     async with Session() as s:
-        s.add(AuditLogRow(actor="user", action=f"hyro_{op}", target=symbol, before={}, after=kw | {"result": res}))
+        s.add(AuditLogRow(actor="user", action=f"{prefix}_{op}", target=symbol, before={}, after=kw | {"result": res}))
         await s.commit()
     if not res.get("ok"):
         raise HTTPException(400, res.get("error") or "отклонено")
@@ -515,6 +637,21 @@ async def hyro_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
         raise HTTPException(400, "нечего менять")
     kw = {k: str(v) for k, v in (("stop_loss", body.stop_loss), ("take_profit", body.take_profit)) if v is not None}
     return await _hyro_command("protect", symbol, **kw)
+
+
+@app.post(f"{api}/hyperliquid/positions/{{symbol}}/protect")
+async def hyperliquid_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
+    """Stop / take of a Hyperliquid trade, set by hand: from then on it lives apart from the main one."""
+    if body.stop_loss is None and body.take_profit is None:
+        raise HTTPException(400, "нечего менять")
+    kw = {k: str(v) for k, v in (("stop_loss", body.stop_loss), ("take_profit", body.take_profit)) if v is not None}
+    return await _follower_command("hl", "Hyperliquid", "protect", symbol, **kw)
+
+
+@app.post(f"{api}/hyperliquid/positions/{{symbol}}/close")
+async def hyperliquid_close(symbol: str, share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
+    """Close a trade the swarm opened on Hyperliquid (or 25/50/75% of it) by market."""
+    return await _follower_command("hl", "Hyperliquid", "close", symbol, fraction=str(share))
 
 
 class HyroOrderIn(BaseModel):
@@ -713,6 +850,7 @@ async def kill(body: KillIn) -> dict[str, Any]:
     state = await set_kill_switch(bus, Session, True, body.reason, actor="user")
     await bus.publish("orders.control", {"reason": "kill switch"}, kind="cancel_all")
     if body.flatten:
+        await bus.r.set(S.STOP_ALL, datetime.now(UTC).isoformat())
         await bus.publish("orders.control", {"reason": "kill switch flatten"}, kind="flatten")
     return state
 

@@ -60,8 +60,8 @@ TWO_STEP = Challenge()
 class BookLimits:
     """The main account's own limits: a trade it would refuse never reaches the prop account."""
 
-    max_open: int = 5
-    max_same_side: int = 4  # Portfolio Agent
+    max_open: int = 8  # Risk Engine max_open_positions
+    max_same_side: int = 6  # Portfolio Agent
     max_leverage: float = 3.0  # value of one position / equity
 
 

@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { AvatarPicker } from "@/components/Avatar";
 import { PageHero } from "@/components/Brand";
 import { DayCard } from "@/components/DayCard";
+import { DemoRisk } from "@/components/DemoRisk";
+import { HyperliquidSettings } from "@/components/HyperliquidSettings";
 import { NotifySettings } from "@/components/NotifyBell";
 import { OwnerGuide } from "@/components/OwnerGuide";
 import { PropSettings } from "@/components/PropSettings";
 import { ThemeToggle, type View } from "@/components/TopNav";
-import { useAccount, useHyroPoll } from "@/lib/account";
+import { useAccount, useAccountPoll } from "@/lib/account";
 import { num } from "@/lib/format";
 import { useLayout } from "@/lib/layout";
 import { useMe } from "@/lib/me";
@@ -22,8 +24,8 @@ export function SettingsPage({ open }: { open: (v: View) => void }) {
   const me = useMe((s) => s.me);
   useEffect(() => { void useMe.getState().load(); }, []);
   const pf = useStore((s) => s.portfolio);
-  const hyro = useAccount((s) => s.hyro);
-  useHyroPoll();
+  const hyro = useAccount((s) => s.hyro), hl = useAccount((s) => s.hl);
+  useAccountPoll();
   const mini = useLayout((s) => s.navMini);
   const setMini = (navMini: boolean) => { const l = useLayout.getState(); l.set({ navMini }); l.save(); };
   return (
@@ -49,8 +51,11 @@ export function SettingsPage({ open }: { open: (v: View) => void }) {
           <Card title="Торговые счета">
             <Line label={pf?.mode?.includes("demo") ? "Bybit Demo" : "Paper"}><b className="tabular-nums">{pf ? `${num(pf.equity)} USDT` : "—"}</b></Line>
             <Line label="HyroTrader">{hyro?.enabled ? <b className="tabular-nums">{hyro.equity ? `${num(hyro.equity)} USDT` : "—"}</b> : <span className="text-dim">не подключён</span>}</Line>
+            <Line label="Hyperliquid">{hl?.enabled && hl.address ? <b className="tabular-nums">{hl.ok && hl.equity ? `${num(hl.equity)} USDC` : "—"}</b> : <span className="text-dim">не подключён</span>}</Line>
           </Card>
+          <DemoRisk />
           <PropSettings />
+          <HyperliquidSettings />
           <Card title="Оформление">
             <Line label="Тема"><div className="w-[190px]"><ThemeToggle wide /></div></Line>
             <div className="max-md:hidden"><Line label="Левое меню">

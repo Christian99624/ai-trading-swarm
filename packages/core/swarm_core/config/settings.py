@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     risk_per_trade: Decimal = Decimal("0.01")
     daily_loss_limit: Decimal = Decimal("0.03")
     max_drawdown: Decimal = Decimal("0.10")
-    max_open_positions: int = 5
+    max_open_positions: int = 8
     max_exposure: Decimal = Decimal("3")
     max_leverage: Decimal = Decimal("5")
     max_consecutive_losses: int = 4
@@ -84,6 +84,24 @@ class Settings(BaseSettings):
     hyro_leverage: int = 5
     hyro_entry_window_s: int = 120  # copy only trades the main account opened less than this ago
     hyro_poll_s: float = 3.0
+
+    # Hyperliquid (docs/hyperliquid.md): REAL money on a small deposit. Off by default; orders are sent only with
+    # hl_live_orders. The key belongs to an API wallet, which can trade but is refused if it is the main wallet's.
+    hl_enabled: bool = False
+    hl_live_orders: bool = False
+    hl_testnet: bool = False
+    hl_address: str | None = None  # the main wallet's public address
+    hl_agent_key: str | None = None
+    hl_seal_file: str = "/hl/seal.key"  # opens the key saved in the profile; a volume only this service mounts
+    hl_test_deposit: Decimal = Decimal("100")  # USDC assumed while no address is set
+    hl_risk_pct: Decimal = Decimal("1")  # % of this account lost at the stop, fees included
+    hl_max_positions: int = 3
+    hl_max_notional: Decimal = Decimal("2")  # all positions together, x equity
+    hl_leverage: int = 3  # isolated margin, at most this; lower when the stop is far (see safe_leverage)
+    hl_daily_loss_pct: Decimal = Decimal("5")
+    hl_max_loss_pct: Decimal = Decimal("20")
+    hl_entry_window_s: int = 120
+    hl_poll_s: float = 5.0
 
     # agents (Stage 3)
     agents_enabled: bool = True

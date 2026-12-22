@@ -1,11 +1,12 @@
 "use client";
 
 /**
- * Pop-up that must be confirmed before a position change reaches Bybit: a stop / take moved on the chart or in
+ * Pop-up that must be confirmed before a position change reaches the exchange: a stop / take moved on the chart or in
  * «Позиции», and a market close. Used by the chart (LevelOverlay) and the positions table (BottomTabs).
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { followerName } from "@/lib/account";
 import { money, movePct, pnlAt } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import type { Position } from "@/lib/types";
@@ -13,7 +14,7 @@ import type { Position } from "@/lib/types";
 export interface LevelChange { kind: "sl" | "tp"; before: number | null; after: number | null }
 
 export function ConfirmDialog({ title, subtitle, children, okText = "Применить", danger, onOk, onCancel,
-  note = "Изменение уйдёт на Bybit сразу после нажатия." }: {
+  note = "Изменение уйдёт на биржу сразу после нажатия." }: {
   title: string; subtitle?: ReactNode; children?: ReactNode; okText?: string; danger?: boolean; note?: string;
   /** May throw: the error is shown in the dialog and it stays open. */
   onOk: () => Promise<void> | void; onCancel: () => void;
@@ -82,7 +83,7 @@ export function LevelChanges({ p, changes }: { p: Position; changes: LevelChange
 export function PositionLine({ p }: { p: Position }) {
   return (
     <span>
-      {p.id.startsWith("hyro:") && <b className="text-accent">Проп HyroTrader · </b>}
+      {followerName(p) && <b className="text-accent">{followerName(p)} · </b>}
       <b>{p.symbol.replace(/USDT$/, "")}</b>{" "}
       <span className={p.side === "buy" ? "text-up" : "text-down"}>{p.side === "buy" ? "LONG" : "SHORT"}</span>{" "}
       {p.qty} · вход {fmtPrice(p.avg_entry)}

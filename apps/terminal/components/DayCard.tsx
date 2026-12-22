@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { hyroFigures, useAccount } from "@/lib/account";
+import { hlFigures, hyroFigures, useAccount } from "@/lib/account";
 import { dayTiles } from "@/lib/dayTiles";
 import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -15,7 +15,7 @@ const dateText = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateStrin
  *  daily loss limit and the header. */
 export function DayCard() {
   const pf = useStore((s) => s.portfolio);
-  const hyro = useAccount((s) => s.hyro);
+  const hyro = useAccount((s) => s.hyro), hl = useAccount((s) => s.hl);
   const [days, setDays] = useState<DayRow[] | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -27,6 +27,7 @@ export function DayCard() {
   const start = Number(pf?.day_start_equity ?? 0);
   const today = pf && start ? Number(pf.equity) - start : null;
   const prop = hyro?.enabled ? hyroFigures(hyro) : null;
+  const real = hl?.enabled && hl.address && hl.ok ? hlFigures(hl) : null;
   const tiles = dayTiles(days ?? [], today, new Date(), DAYS);
   const resets = new Date(new Date().setUTCHours(0, 0, 0, 0)).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   return (
@@ -36,6 +37,7 @@ export function DayCard() {
         <div className={`mt-3 text-[32px] leading-none font-bold tabular-nums tracking-[-0.04em] ${pnlClass(today)}`}>{today === null ? "—" : signed(today)}</div>
         <div className="mt-2 text-dim">USDT{today !== null && <> · <span className="tabular-nums">{signed((today / start) * 100)}%</span></>} · Bybit Demo</div>
         {prop && <div className="mt-3 pt-3 border-t border-line flex justify-between gap-3"><span className="text-muted">HyroTrader</span><b className={`tabular-nums ${pnlClass(prop.dayPnl)}`}>{signed(prop.dayPnl)}</b></div>}
+        {real && <div className="mt-3 pt-3 border-t border-line flex justify-between gap-3"><span className="text-muted">Hyperliquid</span><b className={`tabular-nums ${pnlClass(real.dayPnl)}`}>{signed(real.dayPnl)}</b></div>}
       </div>
       <div className="min-w-0 flex-1">
         <div className="grid grid-cols-14 max-md:grid-cols-7 gap-1.5">

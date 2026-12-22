@@ -72,7 +72,7 @@ def test_daily_loss_blocks_new_entries_but_not_exits(btc):
 
 
 def test_max_open_positions(btc):
-    d = evaluate(order(), btc, ctx(open_positions=5), LIM)
+    d = evaluate(order(), btc, ctx(open_positions=LIM.max_open_positions), LIM)
     assert d.verdict is Verdict.REJECT
 
 

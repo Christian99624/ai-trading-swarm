@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { price as fmtPrice, signed, pnlClass } from "@/lib/format";
-import { hyroOrders, hyroPosition, useAccount } from "@/lib/account";
+import { followerOrders, followerPosition, useAccount, useShown } from "@/lib/account";
 import { useStore } from "@/lib/store";
 import { TIMEFRAMES, type AgentMarker, type BybitDemoAction, type Timeframe, type Venue } from "@/lib/types";
 import { hub } from "@/lib/ws";
@@ -62,9 +62,9 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     [instruments, cfg.venue],
   );
   // the account picked in the header: its position, levels and trades are the ones drawn
-  const hyro = useAccount((s) => s.hyro);
-  const onHyro = useAccount((s) => s.view === "hyro" && !!s.hyro?.enabled);
-  const position = onHyro ? (cfg.venue === "bybit" ? hyroPosition(hyro, cfg.symbol) : undefined)
+  const shown = useShown();
+  const follower = useAccount((s) => (shown === "hyro" ? s.hyro : shown === "hl" ? s.hl : null));
+  const position = shown !== "main" ? (cfg.venue === "bybit" ? followerPosition(shown, follower, cfg.symbol) : undefined)
     : positions.find((p) => p.venue === cfg.venue && p.symbol === cfg.symbol);
 
   // create chart once
@@ -154,8 +154,10 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   // position lines: entry + draggable SL / TP (saved to the position, execution moves them on Bybit)
   const inst = instruments.find((i) => i.venue === cfg.venue && i.symbol === cfg.symbol);
   const markNow = position?.mark ? Number(position.mark) : last?.close ?? null;
+  // on Hyperliquid only the trades the swarm opened can be changed from here
+  const readOnly = shown === "hl" && !follower?.positions?.find((p) => p.symbol === cfg.symbol)?.managed;
   const lv = useLevelDrag({ box, chart: chartRef, series: candleRef, position, mark: markNow,
-    tick: inst?.tick_size, theme });
+    tick: inst?.tick_size, theme, readOnly });
   const feeTaker = Number(inst?.fee_taker ?? 0.00055);
 
   // agent entry/exit markers (from the decision log) and manual trades
@@ -164,9 +166,9 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
   useEffect(() => {
     api.markers(cfg.venue, cfg.symbol).then(setAgentMarks).catch(() => setAgentMarks([]));
   }, [cfg.venue, cfg.symbol, markersVersion]);
-  // a string, so that the 5 s prop poll redraws the marks only when there is something new
-  const propOrders = onHyro && cfg.venue === "bybit" ? JSON.stringify(hyroOrders(hyro, cfg.symbol)) : "[]";
-  useEffect(() => { setCard(null); }, [onHyro]);
+  // a string, so that the 5 s account poll redraws the marks only when there is something new
+  const copied = shown !== "main" && cfg.venue === "bybit" ? JSON.stringify(followerOrders(follower, cfg.symbol)) : "[]";
+  useEffect(() => { setCard(null); }, [shown]);
   useEffect(() => {
     if (!markersRef.current) return;
     const mine = [...trades, ...positions].filter((p) => p.venue === cfg.venue && p.symbol === cfg.symbol
@@ -176,12 +178,12 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     const bar = (iso: string) => (Math.floor(new Date(iso).getTime() / 1000 / step) * step) as UTCTimestamp;
     const m: SeriesMarker<Time>[] = [];
     const map = new Map<string, { info: MarkInfo; time: number }>();
-    if (onHyro) {
-      for (const a of JSON.parse(propOrders) as BybitDemoAction[]) {
+    if (shown !== "main") {
+      for (const a of JSON.parse(copied) as BybitDemoAction[]) {
         const buy = a.side === "Buy", entry = a.kind === "open" || a.kind === "add";
         m.push({ time: bar(a.ts), position: buy ? "belowBar" : "aboveBar",
           color: entry ? (buy ? C.up : C.down) : C.accent, shape: entry ? (buy ? "arrowUp" : "arrowDown") : "circle",
-          text: `проп ${{ open: "вход", add: "добор", reduce: "часть", close: "выход" }[a.kind] ?? a.kind}` });
+          text: `${shown === "hl" ? "HL" : "проп"} ${{ open: "вход", add: "добор", reduce: "часть", close: "выход" }[a.kind] ?? a.kind}` });
       }
       marksRef.current = map;
       markersRef.current.setMarkers(m.sort((x, y) => (x.time as number) - (y.time as number)));
@@ -217,7 +219,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
     m.sort((a, b) => (a.time as number) - (b.time as number));
     marksRef.current = map;
     markersRef.current.setMarkers(m);
-  }, [trades, positions, agentMarks, onHyro, propOrders, cfg.venue, cfg.symbol, cfg.tf, theme]);
+  }, [trades, positions, agentMarks, shown, copied, cfg.venue, cfg.symbol, cfg.tf, theme]);
 
   const change = last ? ((last.close - last.open) / last.open) * 100 : null;
 
@@ -256,7 +258,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
               : "gateway недоступен"}
           </div>
         )}
-        {position && <LevelOverlay position={position} mark={markNow} feeTaker={feeTaker} prop={onHyro} {...lv} />}
+        {position && <LevelOverlay readOnly={readOnly} position={position} mark={markNow} feeTaker={feeTaker} {...lv} />}
       </div>
     </div>
   );

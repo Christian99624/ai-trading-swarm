@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hyroOrders, hyroPosition } from "./account";
-import type { HyroStatus } from "./types";
+import { followerOrders, followerPosition, hlFigures } from "./account";
+import type { HlStatus, HyroStatus } from "./types";
 
 const act = (kind: string, detail: string, ok = true, symbol = "BTCUSDT") =>
   ({ ts: "2026-12-21T20:00:00+00:00", kind, symbol, side: "Buy", qty: "0.01", ok, detail });
@@ -14,13 +14,21 @@ const st = {
 
 describe("prop account on the chart", () => {
   it("turns a prop position into a chart position, a zero level into none", () => {
-    expect(hyroPosition(st, "BTCUSDT")).toMatchObject({ side: "sell", qty: "0.013", avg_entry: "45000", stop_loss: "46000", take_profit: null });
+    expect(followerPosition("hyro", st, "BTCUSDT")).toMatchObject({ side: "sell", qty: "0.013", avg_entry: "45000", stop_loss: "46000", take_profit: null });
   });
   it("shows nothing where the prop account has no position", () => {
-    expect(hyroPosition(st, "XLMUSDT")).toBeUndefined();
-    expect(hyroPosition(null, "BTCUSDT")).toBeUndefined();
+    expect(followerPosition("hyro", st, "XLMUSDT")).toBeUndefined();
+    expect(followerPosition("hyro", null, "BTCUSDT")).toBeUndefined();
+  });
+  it("gives a Hyperliquid position its own id, so its buttons never reach another account", () => {
+    expect(followerPosition("hl", st, "BTCUSDT")?.id).toBe("hl:BTCUSDT");
+  });
+  it("counts Hyperliquid's day and total from their own starts", () => {
+    const f = hlFigures({ enabled: true, ok: true, equity: "90", base: "100", daily_loss_pct: "25", max_loss_pct: "25",
+      day: { start: "120", floor: "90", hit: true } } as HlStatus);
+    expect(f).toMatchObject({ dayPnl: -30, dailyUsed: 0.25, dailyLimit: 0.25, ddUsed: 0.1, total: -10 });
   });
   it("keeps only orders really sent for the coin, oldest first", () => {
-    expect(hyroOrders(st, "BTCUSDT").map((a) => a.detail)).toEqual(["ордер 1", "ордер 2"]);
+    expect(followerOrders(st, "BTCUSDT").map((a) => a.detail)).toEqual(["ордер 1", "ордер 2"]);
   });
 });

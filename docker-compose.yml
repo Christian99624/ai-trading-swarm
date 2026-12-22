@@ -53,6 +53,13 @@ services:
     <<: *backend
     command: ["python", "-m", "services.prop_hyro.main"]
 
+  # Hyperliquid, real money (off until HL_ENABLED=true, no orders until switched on in the profile). docs/hyperliquid.md
+  hyperliquid:
+    <<: *backend
+    env_file: [.env, { path: .env.hyperliquid, required: false }]  # its key stays out of the other services
+    command: ["python", "-m", "services.hyperliquid.main"]
+    volumes: ["hldata:/hl"]
+
   agents:
     <<: *backend
     command: ["python", "-m", "services.agents.main"]
@@ -140,3 +147,4 @@ volumes:
   pgdata:
   redisdata:
   labdata:
+  hldata:  # seal key for the Hyperliquid API wallet, mounted by that service only
