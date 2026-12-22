@@ -118,11 +118,35 @@ html:has(.site.theme-dark), body:has(.site.theme-dark) { background: #0b0f17; }
 .notice.bad { background: color-mix(in srgb, var(--color-down) 11%, var(--color-panel)); color: var(--color-down); }
 .kv > :last-child { overflow-wrap: anywhere; text-align: right; }
 
+/* strategy rating */
+.profile .rating { padding: 20px 24px 24px; }
+.rate-top { display: flex; margin-bottom: 14px; }
+.rate { display: grid; grid-template-columns: 30px minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1.1fr) 132px; gap: 6px 20px; align-items: center; padding: 16px 0; border-top: 1px solid var(--color-line); font-size: 15px; }
+.rate-head { padding: 10px 0; font-size: 13px; font-weight: 600; color: var(--color-dim); }
+.rate-n { font: 700 18px var(--font-mono); color: var(--color-muted); }
+.rate small { display: block; font-size: 13px; color: var(--color-dim); margin-top: 2px; }
+.rate-name b { overflow-wrap: anywhere; }
+.rate-res em { display: none; }
+.rate-res span { display: block; font-size: 13.5px; color: var(--color-muted); }
+.rate-act { display: grid; justify-items: end; gap: 7px; font-size: 14px; }
+.rate-ask { grid-column: 2 / -1; background: var(--color-panel2); border-radius: 11px; padding: 16px 18px; margin-top: 8px; }
+.rate-ask p { font-size: 14.5px; margin-bottom: 14px; }
+
 .legal { max-width: 720px; padding: 40px 0 80px; }
 .legal h1 { font-size: 36px; margin-bottom: 20px; }
 .legal h2 { font-size: 21px; letter-spacing: -.02em; margin: 30px 0 8px; }
 
 @media (max-width: 860px) {
+  .profile .rating { padding: 16px; }
+  .rate-top > div { flex: 1; }
+  .rate-top button { flex: 1; padding-inline: 4px; }
+  .rate-head { display: none; }
+  .rate { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+  .rate-name { grid-column: 2 / -1; }
+  .rate-res em { display: block; font-style: normal; font-size: 13px; font-weight: 600; color: var(--color-muted); }
+  .rate-n + .rate-name + .rate-res { grid-column: 2; }
+  .rate-act { grid-column: 2 / -1; display: flex; align-items: center; justify-content: space-between; }
+  .rate-act > .site-btn { width: 100%; }
   .site-w { width: calc(100% - 36px); }
   .site h1 { font-size: 38px; }
   .site h2 { font-size: 29px; }

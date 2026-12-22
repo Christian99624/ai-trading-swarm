@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,29 +20,21 @@ from swarm_core.lab import validation as V
 from swarm_core.lab.base import Data, LabStrategy
 from swarm_core.lab.engine import Costs, TradeRec, simulate
 from swarm_core.lab.metrics import MAX_DD, MIN_PF, MIN_SHARPE, MIN_TRADES, equity_curve, size_trades, stats, verdict
+from swarm_core.lab.results import RESULTS_PATH, results_path
 from swarm_core.lab.strategies import ALL
+
+__all__ = ["RESULTS_PATH", "results_path"]  # also used from here by the gateway and the lab service
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LTCUSDT", "ZECUSDT", "LINKUSDT", "TAOUSDT", "HYPEUSDT"]
 START = pd.Timestamp("2021-01-01", tz="UTC")
 OOS_START = pd.Timestamp("2024-01-01", tz="UTC")
 END = pd.Timestamp("2026-12-01", tz="UTC")
 EQUITY0 = 10_000.0
-RESULTS_PATH = Path(__file__).with_name("results.json")  # shipped with the package, served by the gateway
 WF_TRAIN = pd.DateOffset(months=12)  # rule strategies fit nothing; the window only sets where tests start
 WF_TEST = pd.DateOffset(months=3)
 SLIP_PER_FEE = Costs().slippage / Costs().taker
 FAMILY_SUFFIXES = ("_trend", "_stop", "_cf")  # variants.py: one family = an original and its variants
 TEST_TFS = ("3m", "5m", "15m", "30m", "1h", "4h")  # "Тест <tf>" tabs: every strategy re-run on one timeframe
-
-
-def results_path(tf: str | None = None) -> Path:
-    """Native timeframes -> results.json; a timeframe test -> results-<tf>.json. The nightly runner writes to
-    LAB_RESULTS_DIR; until it has a file there, the one shipped with the package is served."""
-    name = "results.json" if not tf else f"results-{tf}.json"
-    fresh = os.environ.get("LAB_RESULTS_DIR")
-    if fresh and (Path(fresh) / name).exists():
-        return Path(fresh) / name
-    return RESULTS_PATH.with_name(name)
 
 
 @dataclass
