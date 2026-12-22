@@ -1,43 +1,143 @@
 @import "tailwindcss";
 
+/* Light fintech theme: white cards on a cool grey canvas, one blue accent, colour for status and PnL. */
 @theme {
-  --color-bg: #0a0a0b;
-  --color-panel: #111113;
-  --color-panel2: #17171a;
-  --color-line: #25252a;
-  --color-dim: #7c7c86;
-  --color-text: #d8d8dc;
-  --color-accent: #ff7a1a;
-  --color-up: #22c55e;
-  --color-down: #ef4444;
-  --color-warn: #f5b301;
+  --color-bg: #f4f6fa;
+  --color-panel: #ffffff;
+  --color-panel2: #f5f7fb;
+  --color-line: #e9ecf2;
+  --color-dim: #8a93a6;
+  --color-text: #0f1729;
+  --color-accent: #1f5cff;
+  --color-up: #0f9d58;
+  --color-down: #e5383b;
+  --color-warn: #c77700;
+  /* secondary surfaces and text, so every screen follows the theme */
+  --color-soft: #f2f4f8;     /* segmented-control track, empty bars */
+  --color-chip: #ffffff;     /* chosen item on that track */
+  --color-muted: #6b7488;
+  --color-ink2: #4a5468;
+  --color-faint: #b5bccb;
+  --color-tint: #e8eefc;     /* accent background */
+  --color-tint2: #f2f6ff;    /* selected row */
+  --color-hover: #f8faff;
+  --color-edge: #e3e7ef;     /* input and button borders */
+  --color-dash: #c9d6f5;     /* decision-path connectors */
+  --color-nav: #f7f8fb;      /* sidebar */
+  --color-th: #f8f9fc;
+  --color-row: #f0f2f6;
+  --font-sans: "Manrope", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-html, body { background: var(--color-bg); color: var(--color-text); height: 100%; }
-body { font-family: var(--font-mono); font-size: 12px; -webkit-font-smoothing: antialiased; }
-
-.panel { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 4px; }
-.panel-title {
-  font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--color-dim);
-  padding: 6px 10px; border-bottom: 1px solid var(--color-line); display: flex; align-items: center; gap: 8px;
+/* Dark theme: same layout, deep navy canvas, lighter accent and PnL colours for contrast. */
+html[data-theme="dark"], .theme-dark {
+  --color-bg: #0b0f17;
+  --color-panel: #121826;
+  --color-panel2: #171e2d;
+  --color-line: #232c3d;
+  --color-dim: #7d879b;
+  --color-text: #e6eaf2;
+  --color-accent: #5b85ff;
+  --color-up: #22c07a;
+  --color-down: #f0505a;
+  --color-warn: #e8a33a;
+  --color-soft: #1a2232;
+  --color-chip: #2a3448;
+  --color-muted: #94a0b6;
+  --color-ink2: #b4bdcc;
+  --color-faint: #4b5568;
+  --color-tint: #1a2a52;
+  --color-tint2: #17233f;
+  --color-hover: #182136;
+  --color-edge: #2a3447;
+  --color-dash: #34497d;
+  --color-nav: #0e131d;
+  --color-th: #151c2a;
+  --color-row: #1b2333;
 }
-.panel-title::before { content: ""; width: 5px; height: 5px; background: var(--color-accent); border-radius: 1px; }
+
+html, body { background: var(--color-bg); color: var(--color-text); height: 100%; }
+body { font-family: var(--font-sans); font-size: 12.5px; font-weight: 500; -webkit-font-smoothing: antialiased; }
+/* Numbers, prices, ids and code read best in the mono face. */
+.tabular-nums, .mono, pre, code, input, select { font-family: var(--font-mono); }
+
+.panel { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 14px;
+  box-shadow: 0 1px 2px #1018280a; }
+.panel-title {
+  font-size: 12.5px; font-weight: 700; color: var(--color-text);
+  padding: 12px 16px 10px; border-bottom: 1px solid var(--color-line); display: flex; align-items: center; gap: 8px;
+}
 .input {
-  background: var(--color-panel2); border: 1px solid var(--color-line); border-radius: 3px; padding: 4px 6px;
+  background: var(--color-panel); border: 1px solid var(--color-edge); border-radius: 9px; padding: 6px 10px;
   color: var(--color-text); width: 100%; outline: none;
 }
-.input:focus { border-color: var(--color-accent); }
-.btn { border-radius: 3px; padding: 5px 10px; font-weight: 600; letter-spacing: .04em; transition: filter .15s; }
-.btn:hover { filter: brightness(1.15); }
+.input:focus { border-color: color-mix(in srgb, var(--color-accent) 50%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent); }
+.btn { border-radius: 9px; padding: 6px 12px; font-weight: 700; transition: filter .15s, background .15s; }
+.btn:hover { filter: brightness(0.97); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
-.tab { padding: 6px 10px; color: var(--color-dim); border-bottom: 2px solid transparent; }
-.tab[data-active="true"] { color: var(--color-text); border-color: var(--color-accent); }
+.tab { padding: 8px 12px; color: var(--color-dim); font-weight: 600; border-bottom: 2px solid transparent; }
+.tab:hover { color: var(--color-text); }
+.tab[data-active="true"] { color: var(--color-accent); border-color: var(--color-accent); }
+/* Segmented control: the chosen item is a white chip on the grey track. */
+.seg-on { background: var(--color-chip); color: var(--color-text); font-weight: 700; border-radius: 7px; box-shadow: 0 1px 3px #0f172918; }
 table.grid-table { width: 100%; border-collapse: collapse; }
-table.grid-table th { text-align: left; font-weight: 400; color: var(--color-dim); font-size: 10px;
-  text-transform: uppercase; letter-spacing: .08em; padding: 4px 8px; border-bottom: 1px solid var(--color-line); }
-table.grid-table td { padding: 4px 8px; border-bottom: 1px solid #1b1b1f; white-space: nowrap; }
+table.grid-table th { text-align: left; font-weight: 600; color: var(--color-dim); font-size: 11.5px;
+  padding: 9px 10px; background: var(--color-th); border-bottom: 1px solid var(--color-line); }
+table.grid-table td { padding: 8px 10px; border-bottom: 1px solid var(--color-row); white-space: nowrap; }
+table.grid-table tbody tr:hover td { background: var(--color-hover); }
+
+/* Status chips: blue = in progress, green = done, amber = waiting, red = refused, grey = nothing happened. */
+.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; line-height: 1; font-weight: 700;
+  padding: 5px 9px; border-radius: 7px; white-space: nowrap; }
+.pill-run { background: var(--color-tint); color: var(--color-accent); }
+.pill-ok { background: color-mix(in srgb, var(--color-up) 12%, var(--color-panel)); color: var(--color-up); }
+.pill-wait { background: color-mix(in srgb, var(--color-warn) 14%, var(--color-panel)); color: var(--color-warn); }
+.pill-no { background: color-mix(in srgb, var(--color-down) 11%, var(--color-panel)); color: var(--color-down); }
+.pill-off { background: var(--color-soft); color: var(--color-muted); }
+.chip { display: inline-flex; align-items: center; font-size: 11px; padding: 2px 8px; border-radius: 99px;
+  border: 1px solid var(--color-edge); background: var(--color-panel); color: var(--color-text); font-weight: 600; }
+
+/* Side navigation. */
+.nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 9px; color: var(--color-ink2);
+  font-weight: 600; font-size: 13px; text-align: left; }
+.nav-item:hover { background: var(--color-soft); }
+.nav-item[data-active="true"] { background: var(--color-tint); color: var(--color-accent); font-weight: 700; }
+.nav-item .ic { width: 16px; text-align: center; color: var(--color-dim); }
+.nav-item[data-active="true"] .ic { color: var(--color-accent); }
+.nav-mini .nav-item { justify-content: center; gap: 0; padding: 9px 0; }
+.nav-mini .nav-item .ic { font-size: 16px; }
+.nav-group { font-size: 11px; color: var(--color-dim); font-weight: 600; margin: 20px 10px 6px; }
+
 @keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 .live-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: #2a2a30; border-radius: 3px; }
+::-webkit-scrollbar-thumb { background: var(--color-edge); border-radius: 3px; }
+.topnav-tab { padding: 0 2px; margin: 0 10px; color: var(--color-dim); border-bottom: 2px solid transparent; white-space: nowrap;
+  font-weight: 600; font-size: 12.5px; }
+.topnav-tab:hover { color: var(--color-text); }
+.topnav-tab[data-active="true"] { color: var(--color-accent); border-color: var(--color-accent); }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+/* Dotted connector used by the decision path. */
+.dotted-v { border-left: 2px dashed var(--color-dash); }
+@media (max-width: 767.98px) {
+  /* iOS Safari zooms into inputs under 16px; keep the page steady while typing. */
+  input, select, textarea { font-size: 16px; }
+  .topnav-tab { margin: 0 8px; }
+  /* Wide tables scroll sideways on their own instead of stretching the page. */
+  table.grid-table { display: block; overflow-x: auto; max-width: 100%; }
+  .grid > * { min-width: 0; }
+}
+
+/* Draggable gap between Terminal windows: a small grip, blue while in use. */
+.splitter { touch-action: none; display: flex; align-items: center; justify-content: center; outline: none; }
+.splitter-x { cursor: col-resize; }
+.splitter-y { cursor: row-resize; }
+.splitter::after { content: ""; border-radius: 3px; background: var(--color-faint); opacity: .55; transition: background .15s, opacity .15s; }
+.splitter-x::after { width: 4px; height: 36px; max-height: 60%; }
+.splitter-y::after { width: 36px; height: 4px; max-width: 60%; }
+.splitter:hover::after, .splitter:active::after, .splitter:focus-visible::after { background: var(--color-accent); opacity: 1; }
+
+/* A panel shown inside another card (terminal side rail): no second frame. */
+.embed > .panel, .embed .panel { border: none; box-shadow: none; border-radius: 0; background: transparent; }

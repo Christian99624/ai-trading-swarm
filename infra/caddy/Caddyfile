@@ -1,0 +1,40 @@
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+184-174-37-36.sslip.io {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	header X-Frame-Options DENY
+	header X-Robots-Tag noindex
+
+	route {
+		# Block requests that other websites make with the saved login.
+		@foreign {
+			header Origin *
+			not header Origin https://184-174-37-36.sslip.io
+		}
+		respond @foreign 403
+
+		# Public site: accounts API and pages that hold no data of the owner. docs/accounts.md
+		@accounts {
+			path /auth/* /logout
+			not path /auth/check
+		}
+		reverse_proxy @accounts accounts:9000
+		@public path /welcome /join /login /reset /profile /strategies /terms /privacy /site/* /_next/static/* /icon-192.png /icon-512.png /apple-touch-icon.png /manifest.webmanifest
+		reverse_proxy @public terminal:3000
+
+		# Everything below is the owner's dashboard: /auth/check answers 200 to the owner only.
+		forward_auth accounts:9000 {
+			uri /auth/check
+			header_up -Upgrade
+			header_up -Connection
+		}
+		@api path /api/* /ws
+		reverse_proxy @api gateway:8000
+		reverse_proxy terminal:3000
+	}
+}

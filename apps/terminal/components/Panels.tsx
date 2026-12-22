@@ -3,11 +3,16 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { num, price as fmtPrice } from "@/lib/format";
+import { LOG_FILTERS, inFilter, type LogFilter } from "@/lib/logFilter";
 import { useStore } from "@/lib/store";
-import type { Book } from "@/lib/types";
+import type { Book, Side } from "@/lib/types";
 import { hub } from "@/lib/ws";
+import { CoinVerdictCard } from "./CoinVerdictCard";
+import { MarketPulsePanel, TradeTape } from "./MarketTape";
+import { OrderTicket } from "./OrderTicket";
 
-export function OrderBookPanel() {
+/** `onPick`: a click on a price opens the order form with it (a bid suggests LONG, an ask SHORT). */
+export function OrderBookPanel({ onPick }: { onPick: (price: string, side: Side) => void }) {
   const sel = useStore((s) => s.selection);
   const [book, setBook] = useState<Book | null>(null);
   useEffect(() => {
@@ -23,12 +28,13 @@ export function OrderBookPanel() {
   const spread = book?.asks[0] && book?.bids[0] ? Number(book.asks[0].price) - Number(book.bids[0].price) : null;
 
   const Row = ({ p, q, side }: { p: string; q: string; side: "ask" | "bid" }) => (
-    <div className="relative flex justify-between px-2 tabular-nums text-[11px] leading-[17px]">
+    <button type="button" title="Поставить лимит по этой цене" onClick={() => onPick(p, side === "ask" ? "sell" : "buy")}
+      className="relative flex w-full justify-between px-2 tabular-nums text-[11px] leading-[17px] hover:bg-hover">
       <div className={`absolute inset-y-0 right-0 ${side === "ask" ? "bg-down/15" : "bg-up/15"}`}
         style={{ width: `${(Number(q) / max) * 100}%` }} />
       <span className={`relative ${side === "ask" ? "text-down" : "text-up"}`}>{fmtPrice(p)}</span>
       <span className="relative">{num(q, 3)}</span>
-    </div>
+    </button>
   );
 
   return (
@@ -47,51 +53,72 @@ export function OrderBookPanel() {
   );
 }
 
-const AGENTS = [
-  ["market_analyst", "Market Analyst"], ["entry", "Entry Agent"], ["scalper", "Scalper Agent"],
-  ["hedge", "Hedge Agent"], ["risk", "Risk Manager"], ["exit", "Exit Agent"], ["news", "News Agent"],
-  ["strategy", "Strategy Agent"],
-] as const;
+const FILTER_KEY = "swarm.journal.filter";
 
-export function AgentsPanel() {
-  const kill = useStore((s) => s.kill);
+export function EventLog({ under }: { under?: boolean } = {}) {
+  const log = useStore((s) => s.log);
+  const [filter, setFilter] = useState<LogFilter>("all");
+  useEffect(() => {
+    const saved = localStorage.getItem(FILTER_KEY);
+    if (LOG_FILTERS.some(([k]) => k === saved)) setFilter(saved as LogFilter);
+  }, []);
+  const choose = (f: LogFilter) => { localStorage.setItem(FILTER_KEY, f); setFilter(f); };
+  const rows = log.filter((e) => inFilter(e, filter));
+  const tone = { up: "text-up", down: "text-down", warn: "text-warn", dim: "text-dim" } as const;
   return (
-    <div className="panel">
-      <div className="panel-title">Агенты <span className="ml-auto normal-case tracking-normal">этап 3</span></div>
-      <div className="py-1">
-        {AGENTS.map(([code, name]) => {
-          const isRisk = code === "risk";
-          const online = isRisk && !kill?.on;
-          return (
-            <div key={code} className="flex items-center gap-2 px-2 py-[3px] text-[11px]">
-              <span className={`w-1.5 h-1.5 rounded-full ${online ? "bg-up live-dot" : isRisk ? "bg-down" : "bg-line"}`} />
-              <span className={online ? "" : "text-dim"}>{name}</span>
-              <span className="ml-auto text-[10px] text-dim">
-                {isRisk ? (kill?.on ? "kill switch" : "проверяет ордера") : "не развернут"}
-              </span>
-            </div>
-          );
-        })}
+    <div className={`panel flex flex-col min-h-0 flex-1 max-md:flex-none max-md:h-80${under ? " min-h-[220px] border-t border-line" : ""}`}>
+      <div className="panel-title">
+        Журнал событий
+        {under && <span className="ml-auto normal-case tracking-normal text-[10px] text-dim">{rows.length}</span>}
+      </div>
+      <div className="flex mx-2 mt-2 mb-1 p-0.5 rounded-lg bg-soft shrink-0" role="group" aria-label="Фильтр журнала">
+        {LOG_FILTERS.map(([k, l]) => (
+          <button key={k} aria-pressed={filter === k} onClick={() => choose(k)}
+            className={`flex-1 py-0.5 text-[11px] ${filter === k ? "seg-on" : "text-muted"}`}>{l}</button>
+        ))}
+      </div>
+      <div className="overflow-auto flex-1 min-h-0 py-1">
+        {rows.length === 0 && <div className="px-2 text-dim text-[11px]">{log.length ? "таких событий пока нет" : "событий пока нет"}</div>}
+        {rows.map((e) => (
+          <div key={e.id} className="flex gap-2 px-2 text-[11px] leading-[18px]">
+            <span className="text-dim tabular-nums">{new Date(e.ts).toLocaleTimeString("en-GB")}</span>
+            <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : e.kind === "agent" ? "bg-up/15 text-up" : e.kind === "bot" ? "bg-accent/10 text-dim" : "bg-line text-dim"}`}>{e.kind}</span>
+            <span className={tone[e.tone]}>{e.text}</span>
+          </div>
+        ))}
       </div>
     </div>
   );
 }
 
-export function EventLog() {
-  const log = useStore((s) => s.log);
-  const tone = { up: "text-up", down: "text-down", warn: "text-warn", dim: "text-dim" } as const;
+const TABS = [["agents", "Агенты"], ["book", "Стакан"], ["order", "Ордер"]] as const;
+
+/** Terminal side rail: the selected coin's verdict, agents and the event log; order book with the market's pulse and
+ *  tape; a manual order. Proposals stay on top. */
+export function SideRail({ agents, proposals, log }: { agents: React.ReactNode; proposals: React.ReactNode; log: React.ReactNode }) {
+  const [tab, setTab] = useState<(typeof TABS)[number][0]>("agents");
+  const sel = useStore((s) => s.selection);
+  const coin = `${sel.venue}:${sel.symbol}`;
+  const [pick, setPick] = useState<{ coin: string; price: string; side: Side } | null>(null);
   return (
-    <div className="panel flex flex-col min-h-0 flex-1">
-      <div className="panel-title">Журнал событий</div>
-      <div className="overflow-auto flex-1 min-h-0 py-1">
-        {log.length === 0 && <div className="px-2 text-dim text-[11px]">событий пока нет</div>}
-        {log.map((e) => (
-          <div key={e.id} className="flex gap-2 px-2 text-[11px] leading-[18px]">
-            <span className="text-dim tabular-nums">{new Date(e.ts).toLocaleTimeString("en-GB")}</span>
-            <span className={`px-1 rounded text-[9px] uppercase self-center ${e.kind === "risk" ? "bg-warn/20 text-warn" : e.kind === "order" ? "bg-accent/20 text-accent" : "bg-line text-dim"}`}>{e.kind}</span>
-            <span className={tone[e.tone]}>{e.text}</span>
-          </div>
-        ))}
+    <div className="flex flex-col gap-3 min-h-0 h-full max-md:h-auto">
+      {proposals}
+      <div className="panel flex flex-col min-h-0 flex-1 overflow-hidden max-md:flex-none">
+        <div className="flex border-b border-line px-2 shrink-0">
+          {TABS.map(([k, l]) => (
+            <button key={k} className="tab flex items-center gap-1.5" data-active={tab === k} onClick={() => { setPick(null); setTab(k); }}>{l}</button>
+          ))}
+        </div>
+        <div className="embed flex-1 min-h-0 overflow-auto flex flex-col">
+          {tab === "agents" && <><div className="shrink-0"><CoinVerdictCard />{agents}</div>{log}</>}
+          {tab === "book" && <div key={coin}>
+            <OrderBookPanel onPick={(price, side) => { setPick({ coin, price, side }); setTab("order"); }} />
+            <MarketPulsePanel />
+            <TradeTape />
+          </div>}
+          {/* keyed by coin: levels typed for one coin must never carry over to another */}
+          {tab === "order" && <OrderTicket key={coin} pick={pick?.coin === coin ? pick : null} />}
+        </div>
       </div>
     </div>
   );

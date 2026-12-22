@@ -10,7 +10,7 @@ down:
 	docker compose down
 
 logs:
-	docker compose logs -f --tail=100 market-data risk execution gateway
+	docker compose logs -f --tail=100 market-data risk execution agents gateway
 
 infra:         ## only Postgres + Redis, for local development / tests
 	docker compose up -d postgres redis

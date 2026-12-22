@@ -10,3 +10,8 @@ node_modules/
 apps/terminal/out/
 *.log
 *.tsbuildinfo
+data/lab/
+dump.rdb
+infra/login/secret.json
+docker-compose.override.yml
+data/ml/

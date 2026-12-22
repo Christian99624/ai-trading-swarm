@@ -8,86 +8,15 @@ deterministic and does not depend on exchange connectivity.
 from __future__ import annotations
 
 import asyncio
-import os
-import time
 from datetime import UTC, datetime
 from decimal import Decimal as D
 
-import httpx
 import pytest
+from swarm_core.bus import streams as S
 
-TEST_DB = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://swarm:swarm@localhost:5432/swarm_test")
-TEST_REDIS = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
-os.environ.update(DATABASE_URL=TEST_DB, REDIS_URL=TEST_REDIS, RISK_TOKEN_SECRET="test-secret",
-                  PAPER_LATENCY_MS="0", VENUES='["binance"]')
-
-from swarm_core.bus import streams as S  # noqa: E402
-from swarm_core.bus.streams import Bus  # noqa: E402
-from swarm_core.config.settings import get_settings  # noqa: E402
-
-get_settings.cache_clear()
+from tests.integration.conftest import ASK, BID, set_market
 
 pytestmark = pytest.mark.integration
-
-ASK, BID = D("100010"), D("99990")
-
-
-async def _reachable() -> bool:
-    try:
-        b = Bus(TEST_REDIS)
-        await b.r.ping()
-        await b.close()
-        return True
-    except Exception:
-        return False
-
-
-@pytest.fixture
-async def stack():
-    if not await _reachable():
-        pytest.skip("redis/postgres not running")
-    from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    eng = create_async_engine(TEST_DB)
-    async with eng.begin() as c:
-        await c.execute(text("TRUNCATE fills, orders, positions, risk_checks, risk_events, audit_log, "
-                             "balance_snapshots, system_state, risk_limits, accounts CASCADE"))
-    await eng.dispose()
-    bus = Bus(TEST_REDIS)
-    await bus.r.flushdb()
-    await bus.set_json("md:instrument:binance:BTCUSDT", {
-        "venue": "binance", "symbol": "BTCUSDT", "asset_class": "crypto_perp", "tick_size": "0.1",
-        "lot_size": "0.001", "min_qty": "0.001", "fee_maker": "0.0002", "fee_taker": "0.0005"})
-    await set_market(bus)
-
-    from services.execution.main import ExecutionService
-    from services.risk.main import RiskService
-
-    exe, risk = ExecutionService(), RiskService()
-    tasks = [asyncio.create_task(exe.run()), asyncio.create_task(risk.run())]
-    for _ in range(50):
-        if await bus.r.get(S.DEFAULT_ACCOUNT):
-            break
-        await asyncio.sleep(0.1)
-
-    from services.gateway.main import app
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
-    yield bus, client, exe
-    for t in tasks:
-        t.cancel()
-    await client.aclose()
-    await bus.close()
-
-
-async def set_market(bus: Bus, bid: D = BID, ask: D = ASK) -> None:
-    now = datetime.now(UTC).isoformat()
-    await bus.set_json(S.book_key("binance", "BTCUSDT"), {
-        "venue": "binance", "symbol": "BTCUSDT", "ts": now,
-        "bids": [{"price": str(bid), "qty": "2"}], "asks": [{"price": str(ask), "qty": "2"}]})
-    await bus.set_json(S.mark_key("binance", "BTCUSDT"), {
-        "venue": "binance", "symbol": "BTCUSDT", "ts": now, "mark_price": str((bid + ask) / 2)})
-    await bus.r.set(S.heartbeat_key("binance"), str(time.time()))
 
 
 async def order(client, **kw):
@@ -165,3 +94,57 @@ async def test_forged_token_rejected(stack):
                                "requested_qty": "0.01", "token": "9999999999.deadbeef"})
     pf = (await client.get("/api/v1/portfolio/summary")).json()
     assert pf["open_positions"] == 0
+
+
+async def test_move_stop_and_take(stack):
+    """Dragging SL/TP on the chart = PATCH /positions/{id}; each must stay on its side of the mark."""
+    bus, client, exe = stack
+    filled = await order(client, qty="0.02", stop_loss="98010")
+    assert filled["status"] == "filled"
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    pid = pos["id"]
+
+    ok = await client.patch(f"/api/v1/positions/{pid}", json={"stop_loss": "99000", "take_profit": "104000"})
+    assert ok.status_code == 200, ok.text
+    assert D(ok.json()["stop_loss"]) == D("99000") and D(ok.json()["take_profit"]) == D("104000")
+
+    # mark is 100000: a long stop above it or a long take below it is refused, the levels stay
+    assert (await client.patch(f"/api/v1/positions/{pid}", json={"stop_loss": "100500"})).status_code == 400
+    assert (await client.patch(f"/api/v1/positions/{pid}", json={"take_profit": "99500"})).status_code == 400
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    assert D(pos["stop_loss"]) == D("99000") and D(pos["take_profit"]) == D("104000")
+
+
+async def test_partial_close_and_auto_breakeven(stack):
+    """25/50/75% buttons close a lot-rounded share; auto-breakeven moves the stop once the mark reaches the trigger."""
+    bus, client, exe = stack
+    assert (await order(client, qty="0.04", stop_loss="98010"))["status"] == "filled"
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    half = await client.post("/api/v1/positions/binance/BTCUSDT/close?fraction=0.5")
+    assert half.json()["status"] == "filled", half.text
+    for _ in range(30):
+        pos = (await client.get("/api/v1/positions")).json()[0]
+        if D(pos["qty"]) == D("0.02"):
+            break
+        await asyncio.sleep(0.1)
+    assert D(pos["qty"]) == D("0.02")
+    # a share below min_qty (or leaving less than it) is refused
+    assert (await client.post("/api/v1/positions/binance/BTCUSDT/close?fraction=0.01")).status_code == 400
+
+    # trigger below breakeven is refused; a valid one is stored and shown on the position
+    low = await client.put(f"/api/v1/positions/{pos['id']}/auto-breakeven", json={"trigger": "100000"})
+    assert low.status_code == 400
+    ok = await client.put(f"/api/v1/positions/{pos['id']}/auto-breakeven", json={"trigger": "100500"})
+    assert ok.status_code == 200, ok.text
+    be = D(ok.json()["stop"])
+    assert be > D(pos["avg_entry"])
+    assert (await client.get("/api/v1/positions")).json()[0]["auto_breakeven"]["trigger"] == "100500"
+
+    await set_market(bus, bid=D("100600"), ask=D("100620"))  # mark 100610 >= trigger
+    for _ in range(50):
+        pos = (await client.get("/api/v1/positions")).json()[0]
+        if pos["stop_loss"] and D(pos["stop_loss"]) == be:
+            break
+        await asyncio.sleep(0.1)
+    assert D(pos["stop_loss"]) == be
+    assert pos["auto_breakeven"] is None  # applied once, then removed

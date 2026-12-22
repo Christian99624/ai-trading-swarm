@@ -15,6 +15,7 @@ Run: python -m services.execution.main
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -27,6 +28,7 @@ from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
     Account,
+    AuditLogRow,
     BalanceSnapshotRow,
     FillRow,
     OrderRow,
@@ -64,7 +66,7 @@ class ExecutionService:
     def __init__(self) -> None:
         self.cfg = get_settings()
         if self.cfg.live_trading_enabled:
-            raise SystemExit("Live trading is not available in Stage 2. Set LIVE_TRADING_ENABLED=false.")
+            raise SystemExit("Live trading is not available before Stage 6. Set LIVE_TRADING_ENABLED=false.")
         self.bus = Bus(self.cfg.redis_url)
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.secret = self.cfg.risk_token_secret.encode()
@@ -73,10 +75,13 @@ class ExecutionService:
         self.resting: dict[str, list[tuple[RestingOrder, OrderRow]]] = {}  # key -> orders
         self.instruments: dict[str, Instrument] = {}
         self.marks: dict[str, Decimal] = {}
-        self.day = date.today()
+        self.day = datetime.now(UTC).date()
         self.day_start_equity = Decimal(0)
         self.equity_peak = Decimal(0)
         self.consecutive_losses = 0
+        self.week = ""  # ISO year-week, UTC
+        self.week_start_equity = Decimal(0)
+        self.last_loss_at: datetime | None = None
         self.lock = asyncio.Lock()
 
     # ---- bootstrap ------------------------------------------------------------------
@@ -95,7 +100,7 @@ class ExecutionService:
         if state:
             self._restore(state.value)
         else:
-            self.day_start_equity = self.equity_peak = self.ledger.balance
+            self.day_start_equity = self.equity_peak = self.week_start_equity = self.ledger.balance
         await self._restore_resting()
         await self.publish_portfolio()
         log.info("bootstrap", account=str(self.account_id), balance=str(self.ledger.balance))
@@ -112,6 +117,9 @@ class ExecutionService:
         self.day_start_equity = Decimal(v["day_start_equity"])
         self.equity_peak = Decimal(v["equity_peak"])
         self.consecutive_losses = int(v["consecutive_losses"])
+        self.week = v.get("week", "")
+        self.week_start_equity = Decimal(v.get("week_start_equity", v["day_start_equity"]))
+        self.last_loss_at = datetime.fromisoformat(v["last_loss_at"]) if v.get("last_loss_at") else None
 
     async def _restore_resting(self) -> None:
         async with self.Session() as s:
@@ -133,10 +141,15 @@ class ExecutionService:
                           for k, p in self.ledger.positions.items()},
             "day": self.day.isoformat(), "day_start_equity": str(self.day_start_equity),
             "equity_peak": str(self.equity_peak), "consecutive_losses": self.consecutive_losses,
-        }
+            "week": self.week, "week_start_equity": str(self.week_start_equity),
+            "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
+        } | self._extra_state()
         await s.execute(insert(SystemState).values(key=f"ledger:{self.account_id}", value=value)
                         .on_conflict_do_update(index_elements=["key"], set_={"value": value,
                                                "updated_at": datetime.now(UTC)}))
+
+    def _extra_state(self) -> dict[str, Any]:
+        return {}
 
     async def instrument(self, venue: str, symbol: str) -> Instrument | None:
         key = f"{venue}:{symbol}"
@@ -250,9 +263,12 @@ class ExecutionService:
             open_row.realized_pnl += res.realized_pnl
             if res.closed_qty > 0 and (pos.qty == 0 or (pos.qty > 0) != (before > 0)):
                 open_row.closed_at, open_row.exit_price = f.ts, f.price
-                open_row.close_reason = close_reason or ("manual" if order else "system")
+                open_row.close_reason = close_reason or (
+                    ("agent_exit" if order.source == "agent:exit" else "manual") if order else "system")
                 net = open_row.realized_pnl - open_row.fees
                 self.consecutive_losses = self.consecutive_losses + 1 if net < 0 else 0
+                if net < 0:
+                    self.last_loss_at = f.ts
                 open_row = None
             else:
                 open_row.qty, open_row.avg_entry = abs(pos.qty), pos.avg_entry
@@ -363,6 +379,44 @@ class ExecutionService:
         log.info("protective_close", symbol=symbol, reason=reason)
         await self.execute(order, abs(pos.qty), abs(pos.qty), close_reason=reason)
 
+    # ---- auto breakeven (set by the person per position) ---------------------------------
+
+    async def auto_breakeven(self, marks: dict[str, Decimal]) -> None:
+        """Once the mark reaches a position's trigger, move its stop to the stored breakeven price.
+
+        Rules live in the Redis hash ``S.AUTO_BE`` (set from the terminal). A stop only gets tighter; the rule is
+        removed once applied or when its position is gone. The exchange engine pushes the new stop to Bybit on its
+        next protection sync.
+        """
+        rules = await self.bus.r.hgetall(S.AUTO_BE)
+        for pid_raw, raw in rules.items():
+            pid = pid_raw.decode() if isinstance(pid_raw, bytes) else pid_raw
+            try:
+                rule = json.loads(raw)
+                mark = marks.get(f"{rule['venue']}:{rule['symbol']}")
+                async with self.Session() as s:
+                    row = await s.get(PositionRow, uuid.UUID(pid))
+                    if row is None or row.closed_at is not None:
+                        await self.bus.r.hdel(S.AUTO_BE, pid)
+                        continue
+                    if not mark:
+                        continue
+                    long, trigger, stop = row.side == "buy", Decimal(rule["trigger"]), Decimal(rule["stop"])
+                    if (mark < trigger) if long else (mark > trigger):
+                        continue
+                    tighter = row.stop_loss is None or ((stop > row.stop_loss) if long else (stop < row.stop_loss))
+                    valid = (mark > stop) if long else (mark < stop)
+                    if tighter and valid:
+                        before = str(row.stop_loss)
+                        row.stop_loss = stop
+                        s.add(AuditLogRow(actor="user:auto_breakeven", action="position_protect", target=pid,
+                                          before={"stop_loss": before}, after={"stop_loss": str(stop)}))
+                        await s.commit()
+                        log.info("auto_breakeven", symbol=row.symbol, stop=str(stop), mark=str(mark))
+                    await self.bus.r.hdel(S.AUTO_BE, pid)
+            except Exception as e:  # one bad rule must not stop the loop
+                log.warning("auto_breakeven_failed", position=pid, error=str(e))
+
     # ---- portfolio ------------------------------------------------------------------
 
     async def refresh_marks(self) -> None:
@@ -378,18 +432,25 @@ class ExecutionService:
     async def publish_portfolio(self) -> dict[str, Any]:
         assert self.ledger
         equity = self.ledger.equity(self.marks)
-        today = datetime.now(UTC).date()
+        now = datetime.now(UTC)
+        today = now.date()
         if today != self.day:
             self.day, self.day_start_equity = today, equity
+        iso = now.isocalendar()
+        week = f"{iso.year}-W{iso.week:02d}"
+        if week != self.week:
+            self.week, self.week_start_equity = week, equity
         self.equity_peak = max(self.equity_peak, equity)
         positions = {}
         upnl = Decimal(0)
+        net_exposure = Decimal(0)
         for k, p in self.ledger.positions.items():
             if p.qty == 0:
                 continue
             mark = self.marks.get(k)
             u = p.unrealized(mark) if mark else Decimal(0)
             upnl += u
+            net_exposure += p.qty * (mark or p.avg_entry)
             positions[k] = {"qty": str(p.qty), "avg_entry": str(p.avg_entry),
                             "mark": str(mark) if mark else None, "unrealized_pnl": str(u),
                             "realized_pnl": str(p.realized_pnl)}
@@ -402,6 +463,8 @@ class ExecutionService:
             "open_positions": self.ledger.open_position_count(), "positions": positions,
             "day_start_equity": str(self.day_start_equity), "equity_peak": str(self.equity_peak),
             "consecutive_losses": self.consecutive_losses,
+            "week_start_equity": str(self.week_start_equity), "net_exposure": str(net_exposure),
+            "last_loss_at": self.last_loss_at.isoformat() if self.last_loss_at else None,
         }
         await self.bus.set_json(S.portfolio_key(str(self.account_id)), state)
         await self.bus.r.set(S.DEFAULT_ACCOUNT, str(self.account_id))
@@ -414,6 +477,7 @@ class ExecutionService:
             await asyncio.sleep(1)
             try:
                 await self.refresh_marks()
+                await self.auto_breakeven({k: v for k, v in self.marks.items()})
                 st = await self.publish_portfolio()
                 n += 1
                 if n % 60 == 0:
@@ -464,7 +528,15 @@ class ExecutionService:
 
 def main() -> None:
     setup_logging("execution")
-    asyncio.run(ExecutionService().run())
+    mode = get_settings().execution_mode
+    if mode == "bybit_demo":
+        from services.execution.exchange import ExchangeExecutionService
+
+        asyncio.run(ExchangeExecutionService().run())
+    elif mode == "paper":
+        asyncio.run(ExecutionService().run())
+    else:
+        raise SystemExit(f"unknown EXECUTION_MODE={mode!r} (paper | bybit_demo)")
 
 
 if __name__ == "__main__":

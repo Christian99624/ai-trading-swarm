@@ -6,43 +6,51 @@ Run: uvicorn services.gateway.main:app --port 8000
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
+from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from swarm_core.bus import streams as S
-from swarm_core.bus.streams import Bus
-from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
     AuditLogRow,
     BalanceSnapshotRow,
     CandleRow,
+    DecisionRow,
+    DerivativesMetricRow,
     FillRow,
     FlowBarRow,
     InstrumentRow,
+    LiquidationRow,
     OrderRow,
     PositionRow,
     RiskCheckRow,
     RiskEventRow,
     RiskLimitsRow,
 )
-from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
+from swarm_core.lab import run_state as lab_run
 from swarm_core.log import setup_logging
+from swarm_core.notify.store import get_state, put_state
+from swarm_core.prop.hyro import HYRO_CONFIG, Challenge, parse_challenge
+from swarm_core.risk.engine import limits_from
+from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
+from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api
+from services.gateway.deps import Session, _d, api, bus, cfg, default_account
+
 log = structlog.get_logger("gateway")
-cfg = get_settings()
-bus = Bus(cfg.redis_url)
-Session = make_sessionmaker(make_engine(cfg.database_url))
 
 
 @asynccontextmanager
@@ -54,14 +62,12 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Trading Swarm Gateway", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods=["*"], allow_headers=["*"])
-api = "/api/v1"
-
-
-async def default_account() -> UUID:
-    raw = await bus.r.get(S.DEFAULT_ACCOUNT)
-    if not raw:
-        raise HTTPException(503, "execution service has not published an account yet")
-    return UUID(raw.decode())
+app.include_router(agents_api.router)
+app.include_router(analytics_api.router)
+app.include_router(lab_api.router)
+app.include_router(builder_api.router)
+app.include_router(notify_api.router)
+app.include_router(trades_api.router)
 
 
 # ---- system --------------------------------------------------------------------------
@@ -73,9 +79,96 @@ async def health() -> dict[str, Any]:
     return {"ok": True, "ts": datetime.now(UTC).isoformat()}
 
 
+@app.get(f"{api}/prop/hyro")
+async def prop_hyro_status() -> dict[str, Any]:
+    """HyroTrader prop sub-account (services/prop_hyro): limits, floors, positions, recent actions."""
+    st = await bus.get_json("hyro:status")
+    return st or {"enabled": False, "ok": False, "error": "prop-hyro service is not running"}
+
+
+@app.get(f"{api}/prop/hyro/trades")
+async def prop_hyro_trades(limit: int = 200) -> dict[str, Any]:
+    """Trades on the prop account (services/prop_hyro journal): open ones and the latest closed, newest first.
+
+    Each carries the main position and decision it follows, so «Главная» can show its decision path."""
+    opened = [S.loads(v) for v in (await bus.r.hgetall("hyro:open_trades")).values()]
+    closed = [S.loads(v) for v in await bus.r.lrange("hyro:closed", 0, max(1, min(limit, 500)) - 1)]
+    return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
+
+
+@app.get(f"{api}/prop/simulator")
+async def prop_simulator() -> dict[str, Any]:
+    """Would the swarm pass the challenge on history (services/lab/prop_job.py): last report and run status."""
+    path = Path(os.environ.get("LAB_RESULTS_DIR") or "data/lab/results") / "prop-challenge.json"
+    st = await bus.get_json(lab_run.PROP_STATUS) or {"state": "never"}
+    return {"run": st | {"available": bool(await bus.r.exists(lab_run.ALIVE)),
+                         "requested": bool(await bus.r.exists(lab_run.PROP_REQUEST))},
+            "report": json.loads(path.read_text()) if path.exists() else None}
+
+
+@app.post(f"{api}/prop/simulator/run", status_code=202)
+async def prop_simulator_run() -> dict[str, Any]:
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.PROP_STATUS) or {}
+    # the lab does one job at a time: during the nightly run the request waits for its end
+    if st.get("state") == "running" or not await bus.r.set(lab_run.PROP_REQUEST, "user", nx=True, ex=43_200):
+        raise HTTPException(409, "расчёт уже идёт")
+    return {"requested": True}
+
+
+@app.post(f"{api}/prop/hyro/pause")
+async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
+    """Switch new trades on the HyroTrader account off / on. Open prop positions still follow the main ones."""
+    paused = bool(body.get("paused"))
+    await bus.r.set("hyro:paused", "1" if paused else "0")
+    st = await bus.get_json("hyro:status") or {}
+    return st | {"paused": paused}
+
+
+def _hyro_default() -> Challenge:
+    return Challenge(program=cfg.hyro_program, initial=cfg.hyro_initial_balance, daily_pct=cfg.hyro_daily_dd,
+                     max_pct=cfg.hyro_max_dd, daily_mode=cfg.hyro_daily_mode)
+
+
+@app.get(f"{api}/prop/hyro/config")
+async def prop_hyro_config() -> dict[str, Any]:
+    """Challenge settings picked in «Настройки профиля» (balance, phase, target, loss limits, minimum days)."""
+    async with Session() as s:
+        raw = await get_state(s, HYRO_CONFIG)
+    try:
+        return parse_challenge(raw or {}, _hyro_default()).as_dict() | {"saved": raw is not None}
+    except (ValueError, ArithmeticError):
+        return _hyro_default().as_dict() | {"saved": False}
+
+
+@app.post(f"{api}/prop/hyro/config")
+async def prop_hyro_config_save(body: dict[str, Any]) -> dict[str, Any]:
+    """Save the challenge settings; a new phase or balance starts the progress (days, best day) from zero."""
+    async with Session() as s:
+        before = await get_state(s, HYRO_CONFIG)
+        try:
+            c = parse_challenge(body, parse_challenge(before or {}, _hyro_default()))
+        except (ValueError, ArithmeticError) as e:
+            raise HTTPException(422, str(e)) from e
+        await put_state(s, HYRO_CONFIG, c.as_dict())
+        await s.commit()
+    if before is None or before.get("phase") != c.phase or before.get("initial") != str(c.initial):
+        await bus.r.delete("hyro:days", "hyro:eod")
+        await bus.r.set("hyro:days_since", datetime.now(UTC).isoformat())
+    return c.as_dict() | {"saved": True}
+
+
+@app.get(f"{api}/bybit-demo")
+async def bybit_demo_status() -> dict[str, Any]:
+    """State of the Bybit demo follower (services/bybit_demo): balance, positions, recent actions."""
+    st = await bus.get_json("bybitdemo:status")
+    return st or {"enabled": False, "ok": False, "error": "bybit-demo service is not running"}
+
+
 @app.get(f"{api}/system/mode")
 async def mode() -> dict[str, Any]:
-    return {"mode": "paper", "live_trading_enabled": cfg.live_trading_enabled}
+    return {"mode": cfg.execution_mode, "live_trading_enabled": cfg.live_trading_enabled}
 
 
 @app.get(f"{api}/venues")
@@ -132,6 +225,34 @@ async def flow(venue: Venue, symbol: str, minutes: int = Query(240, le=10080)) -
     return [{"time": int(r.ts.timestamp()), "delta": float(r.delta), "cvd": float(r.cvd)} for r in rows]
 
 
+def is_big_trade(symbol: str, price: Any, qty: Any) -> bool:
+    """A trade worth marking on the tape: 50k USDT on BTC/ETH, 10k on the thinner coins."""
+    return Decimal(str(price)) * Decimal(str(qty)) >= (50_000 if symbol in ("BTCUSDT", "ETHUSDT") else 10_000)
+
+
+@app.get(f"{api}/market/pulse")
+async def pulse(venue: Venue, symbol: str) -> dict[str, Any]:
+    """Funding, open interest against an hour ago and the last hour's liquidations, for the terminal side rail."""
+    now = datetime.now(UTC)
+    hour_ago = now - timedelta(hours=1)
+    snap = await bus.get_json(S.mark_key(venue.value, symbol)) or {}
+    d = DerivativesMetricRow
+    async with Session() as s:
+        oi = select(d.open_interest).where(d.venue == venue.value, d.symbol == symbol, d.open_interest.is_not(None))
+        # the figures are stored once a minute: a gap longer than 10 minutes counts as unknown, not as "no change"
+        last = await s.scalar(oi.where(d.ts >= now - timedelta(minutes=10)).order_by(desc(d.ts)).limit(1))
+        before = await s.scalar(oi.where(d.ts <= hour_ago, d.ts >= hour_ago - timedelta(minutes=10))
+                                .order_by(desc(d.ts)).limit(1))
+        liq = dict((await s.execute(
+            select(LiquidationRow.side, func.sum(LiquidationRow.price * LiquidationRow.qty))
+            .where(LiquidationRow.venue == venue.value, LiquidationRow.symbol == symbol, LiquidationRow.ts >= hour_ago)
+            .group_by(LiquidationRow.side))).all())
+    return {"funding_rate": snap.get("funding_rate"), "open_interest": _d(last),
+            "oi_change_1h": float(last / before - 1) if last is not None and before else None,
+            # a liquidated long is closed by a sell order, a liquidated short by a buy order
+            "liq_long_1h": float(liq.get("sell") or 0), "liq_short_1h": float(liq.get("buy") or 0)}
+
+
 # ---- trading -------------------------------------------------------------------------
 
 
@@ -145,6 +266,11 @@ class OrderIn(BaseModel):
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
     reduce_only: bool = False
+    valid_minutes: int | None = Field(None, ge=1, le=1440)  # limit orders: cancel what is not filled by then
+
+
+def _limit_key(client_order_id: str) -> str:
+    return f"orders:valid_until:{client_order_id}"
 
 
 async def _submit(order: OrderRequest, wait_s: float = 3.0) -> dict[str, Any]:
@@ -168,7 +294,13 @@ async def _submit(order: OrderRequest, wait_s: float = 3.0) -> dict[str, Any]:
 async def place_order(body: OrderIn) -> dict[str, Any]:
     if body.type is OrderType.LIMIT and body.price is None:
         raise HTTPException(400, "limit order requires price")
-    order = OrderRequest(account_id=await default_account(), **body.model_dump(), source="manual")
+    until = None
+    if body.type is OrderType.LIMIT and body.valid_minutes:
+        until = datetime.now(UTC) + timedelta(minutes=body.valid_minutes)
+    order = OrderRequest(account_id=await default_account(), **body.model_dump(exclude={"valid_minutes"}),
+                         source="manual", expires_at=until)
+    if until and cfg.execution_mode == "bybit_demo":  # paper limits rest until cancelled
+        await bus.set_json(_limit_key(order.client_order_id), {"valid_until": until.isoformat()}, ex=2 * 86_400)
     return await _submit(order)
 
 
@@ -176,13 +308,6 @@ async def place_order(body: OrderIn) -> dict[str, Any]:
 async def cancel_order(client_order_id: str) -> dict[str, Any]:
     await bus.publish("orders.control", {"client_order_id": client_order_id, "actor": "user"}, kind="cancel")
     return {"client_order_id": client_order_id, "status": "cancel_requested"}
-
-
-def _d(v: Decimal | None) -> str | None:
-    """Decimal -> plain string without trailing zeros or exponent."""
-    if v is None:
-        return None
-    return format(v.normalize(), "f")
 
 
 def _order_dict(r: OrderRow) -> dict[str, Any]:
@@ -197,13 +322,23 @@ def _order_dict(r: OrderRow) -> dict[str, Any]:
 @app.get(f"{api}/orders")
 async def orders(status: str | None = None, limit: int = Query(200, le=1000)) -> list[dict[str, Any]]:
     async with Session() as s:
-        q = select(OrderRow).order_by(desc(OrderRow.created_at)).limit(limit)
+        q = (select(OrderRow, DecisionRow.strategy_code)
+             .outerjoin(DecisionRow, DecisionRow.id == OrderRow.decision_id)
+             .order_by(desc(OrderRow.created_at)).limit(limit))
         if status == "open":
             q = q.where(OrderRow.status.in_(["new", "partially_filled"]), OrderRow.type == "limit")
         elif status:
             q = q.where(OrderRow.status == status)
-        rows = (await s.scalars(q)).all()
-    return [_order_dict(r) for r in rows]
+        rows = (await s.execute(q)).all()
+    out = []
+    for r, strategy in rows:
+        d = _order_dict(r) | {"strategy": strategy or None, "valid_until": None}
+        if r.type == "limit" and r.status in ("new", "partially_filled"):
+            lim = (await bus.get_json(f"agents:limit:{r.client_order_id}")  # a lab limit rests until its bar ends
+                   or await bus.get_json(_limit_key(r.client_order_id)))
+            d["valid_until"] = (lim or {}).get("valid_until")
+        out.append(d)
+    return out
 
 
 @app.get(f"{api}/orders/{{client_order_id}}/risk")
@@ -222,7 +357,7 @@ def _pos_dict(r: PositionRow) -> dict[str, Any]:
             "fees": _d(r.fees), "opened_at": r.opened_at.isoformat(),
             "closed_at": r.closed_at.isoformat() if r.closed_at else None,
             "exit_price": _d(r.exit_price), "close_reason": r.close_reason,
-            "source": r.source}
+            "source": r.source, "decision_id": str(r.decision_id) if r.decision_id else None}
 
 
 @app.get(f"{api}/positions")
@@ -232,26 +367,78 @@ async def positions() -> list[dict[str, Any]]:
     async with Session() as s:
         rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
                                                            PositionRow.closed_at.is_(None)))).all()
+    auto_be = await bus.r.hgetall(S.AUTO_BE)
+    auto_be = {(k.decode() if isinstance(k, bytes) else k): json.loads(v) for k, v in auto_be.items()}
     out = []
     for r in rows:
         d = _pos_dict(r)
         live = pf["positions"].get(f"{r.venue}:{r.symbol}", {})
         d["mark"], d["unrealized_pnl"] = live.get("mark"), live.get("unrealized_pnl")
+        rule = auto_be.get(str(r.id))
+        d["auto_breakeven"] = {"trigger": rule["trigger"], "stop": rule["stop"]} if rule else None
         out.append(d)
     return out
 
 
 @app.post(f"{api}/positions/{{venue}}/{{symbol}}/close")
-async def close_position(venue: Venue, symbol: str) -> dict[str, Any]:
+async def close_position(venue: Venue, symbol: str,
+                         share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
+    """Close the position by market; ``fraction`` < 1 closes that share of it (25%, 50%, 75% buttons)."""
+    fraction = Decimal(str(share))
     acc = await default_account()
     pf = await bus.get_json(S.portfolio_key(str(acc))) or {"positions": {}}
     pos = pf["positions"].get(f"{venue.value}:{symbol}")
     if not pos or Decimal(pos["qty"]) == 0:
         raise HTTPException(404, "no open position")
     qty = Decimal(pos["qty"])
+    size = abs(qty)
+    if fraction < 1:
+        inst = await bus.get_json(f"md:instrument:{venue.value}:{symbol}")
+        lot = Decimal(inst["lot_size"]) if inst else Decimal(0)
+        min_qty = Decimal(inst["min_qty"]) if inst else Decimal(0)
+        part = (size * fraction / lot).to_integral_value(ROUND_DOWN) * lot if lot > 0 else size * fraction
+        if part <= 0 or part < min_qty or size - part < min_qty:
+            raise HTTPException(400, f"слишком маленькая часть: {part} (минимум {min_qty}, остаток тоже не меньше)")
+        size = part
     order = OrderRequest(account_id=acc, venue=venue, symbol=symbol, side=Side.SELL if qty > 0 else Side.BUY,
-                         qty=abs(qty), reduce_only=True, source="manual:close")
+                         qty=size, reduce_only=True,
+                         source="manual:close" if fraction >= 1 else f"manual:close_{int(fraction * 100)}%")
     return await _submit(order)
+
+
+class AutoBreakevenIn(BaseModel):
+    trigger: Decimal  # mark price at which the stop moves to breakeven
+
+
+@app.put(f"{api}/positions/{{position_id}}/auto-breakeven")
+async def set_auto_breakeven(position_id: UUID, body: AutoBreakevenIn) -> dict[str, Any]:
+    """Move the stop to breakeven (entry + both fees + slippage) once the mark reaches ``trigger``."""
+    from swarm_core.agents.exit import breakeven
+
+    async with Session() as s:
+        row = await s.get(PositionRow, position_id)
+    if row is None or row.closed_at is not None:
+        raise HTTPException(404, "no open position")
+    inst = await bus.get_json(f"md:instrument:{row.venue}:{row.symbol}")
+    if inst is None:
+        raise HTTPException(503, "instrument unknown")
+    long = row.side == "buy"
+    stop = breakeven(row.avg_entry, long, Decimal(inst["fee_taker"]), Decimal(inst["tick_size"]))
+    if (long and body.trigger <= stop) or (not long and body.trigger >= stop):
+        raise HTTPException(400, "trigger must be beyond the breakeven price")
+    rule = {"venue": row.venue, "symbol": row.symbol, "side": row.side, "trigger": str(body.trigger),
+            "stop": str(stop)}
+    await bus.r.hset(S.AUTO_BE, str(row.id), json.dumps(rule))
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action="auto_breakeven_set", target=str(row.id), before={}, after=rule))
+        await s.commit()
+    return {"trigger": rule["trigger"], "stop": rule["stop"]}
+
+
+@app.delete(f"{api}/positions/{{position_id}}/auto-breakeven")
+async def clear_auto_breakeven(position_id: UUID) -> dict[str, Any]:
+    await bus.r.hdel(S.AUTO_BE, str(position_id))
+    return {"ok": True}
 
 
 class ProtectIn(BaseModel):
@@ -271,6 +458,9 @@ async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
         if body.stop_loss is not None and mark is not None:
             if (long and body.stop_loss >= mark) or (not long and body.stop_loss <= mark):
                 raise HTTPException(400, "stop loss must be on the losing side of the current mark")
+        if body.take_profit is not None and mark is not None:
+            if (long and body.take_profit <= mark) or (not long and body.take_profit >= mark):
+                raise HTTPException(400, "take profit must be on the winning side of the current mark")
         before = {"stop_loss": str(row.stop_loss), "take_profit": str(row.take_profit)}
         if body.stop_loss is not None:
             row.stop_loss = body.stop_loss
@@ -282,14 +472,112 @@ async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
         return _pos_dict(row)
 
 
+# ---- manual control of the prop account (services/prop_hyro executes, so only it holds the prop key) ----
+
+HYRO_CMDS = "hyro:commands"
+HYRO_AUTO_BE = "hyro:auto_be"
+HYRO_CMD_TIMEOUT_S = 20
+
+
+async def _hyro_command(op: str, symbol: str, **kw: Any) -> dict[str, Any]:
+    """Queue a command for the prop service and wait for its answer (it runs the order on Bybit)."""
+    st = await bus.get_json("hyro:status") or {}
+    if not st.get("enabled") or not st.get("ok"):
+        raise HTTPException(503, st.get("error") or "проп-счёт не подключён")
+    cid = uuid4().hex
+    await bus.r.rpush(HYRO_CMDS, json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
+    # short waits: the Redis client may drop a blocking read after ~5 s (socket timeout on the server)
+    got, deadline = None, time.monotonic() + HYRO_CMD_TIMEOUT_S
+    while got is None and time.monotonic() < deadline:
+        got = await bus.r.blpop([f"hyro:cmd:{cid}"], timeout=4)
+    if got is None:
+        raise HTTPException(504, "проп-сервис не ответил, проверьте позицию через минуту")
+    res = json.loads(got[1])
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action=f"hyro_{op}", target=symbol, before={}, after=kw | {"result": res}))
+        await s.commit()
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "отклонено")
+    return res
+
+
+def _hyro_position(st: dict[str, Any], symbol: str) -> dict[str, Any]:
+    p = next((x for x in st.get("positions") or [] if x.get("symbol") == symbol), None)
+    if p is None:
+        raise HTTPException(404, "на проп-счёте нет такой позиции")
+    return p
+
+
+@app.post(f"{api}/prop/hyro/positions/{{symbol}}/protect")
+async def hyro_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
+    """Stop / take of a prop position, set by hand: the prop then keeps them instead of the main account's."""
+    if body.stop_loss is None and body.take_profit is None:
+        raise HTTPException(400, "нечего менять")
+    kw = {k: str(v) for k, v in (("stop_loss", body.stop_loss), ("take_profit", body.take_profit)) if v is not None}
+    return await _hyro_command("protect", symbol, **kw)
+
+
+class HyroOrderIn(BaseModel):
+    symbol: str
+    side: Side
+    qty: Decimal = Field(gt=0)
+    stop_loss: Decimal = Field(gt=0)  # the prop account never opens without a stop
+    take_profit: Decimal | None = None
+
+
+@app.post(f"{api}/prop/hyro/orders")
+async def hyro_order(body: HyroOrderIn) -> dict[str, Any]:
+    """Market order on the prop account only (manual), sized in the terminal; the drawdown guard may shrink it."""
+    kw: dict[str, Any] = {"side": body.side.value, "qty": str(body.qty), "stop_loss": str(body.stop_loss)}
+    if body.take_profit is not None:
+        kw["take_profit"] = str(body.take_profit)
+    return await _hyro_command("open", body.symbol, **kw)
+
+
+@app.post(f"{api}/prop/hyro/positions/{{symbol}}/close")
+async def hyro_close(symbol: str, share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
+    """Close a prop position (or 25/50/75% of it) by market."""
+    return await _hyro_command("close", symbol, fraction=str(share))
+
+
+@app.put(f"{api}/prop/hyro/positions/{{symbol}}/auto-breakeven")
+async def hyro_set_auto_breakeven(symbol: str, body: AutoBreakevenIn) -> dict[str, Any]:
+    """Breakeven rule for a prop position; the prop service applies it once the mark reaches ``trigger``."""
+    from swarm_core.agents.exit import breakeven
+
+    st = await bus.get_json("hyro:status") or {}
+    p = _hyro_position(st, symbol)
+    inst = await bus.get_json(f"md:instrument:bybit:{symbol}")
+    if inst is None:
+        raise HTTPException(503, "instrument unknown")
+    long = p["side"] == "Buy"
+    stop = breakeven(Decimal(str(p["avg_price"])), long, Decimal(inst["fee_taker"]), Decimal(inst["tick_size"]))
+    if (long and body.trigger <= stop) or (not long and body.trigger >= stop):
+        raise HTTPException(400, "trigger must be beyond the breakeven price")
+    rule = {"side": p["side"], "trigger": str(body.trigger), "stop": str(stop)}
+    await bus.r.hset(HYRO_AUTO_BE, symbol, json.dumps(rule))
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action="hyro_auto_breakeven_set", target=symbol, before={}, after=rule))
+        await s.commit()
+    return {"trigger": rule["trigger"], "stop": rule["stop"]}
+
+
+@app.delete(f"{api}/prop/hyro/positions/{{symbol}}/auto-breakeven")
+async def hyro_clear_auto_breakeven(symbol: str) -> dict[str, Any]:
+    await bus.r.hdel(HYRO_AUTO_BE, symbol)
+    return {"ok": True}
+
+
 @app.get(f"{api}/trades")
 async def closed_trades(limit: int = Query(200, le=2000)) -> list[dict[str, Any]]:
     acc = await default_account()
     async with Session() as s:
-        rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
-                                                           PositionRow.closed_at.is_not(None))
+        rows = (await s.execute(select(PositionRow, DecisionRow.strategy_code, DecisionRow.r_multiple)
+                                .outerjoin(DecisionRow, DecisionRow.id == PositionRow.decision_id)
+                                .where(PositionRow.account_id == acc, PositionRow.closed_at.is_not(None))
                                 .order_by(desc(PositionRow.closed_at)).limit(limit))).all()
-    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees)} for r in rows]
+    return [_pos_dict(r) | {"net_pnl": _d(r.realized_pnl - r.fees), "strategy": strategy, "r_multiple": _d(rm)}
+            for r, strategy, rm in rows]
 
 
 @app.get(f"{api}/fills")
@@ -336,6 +624,11 @@ class LimitsIn(BaseModel):
     max_exposure: Decimal = Field(gt=0, le=20)
     max_leverage: Decimal = Field(gt=0, le=20)
     max_consecutive_losses: int = Field(ge=1, le=50)
+    weekly_loss_limit: Decimal = Field(gt=0, le=Decimal("0.5"))
+    max_net_exposure: Decimal = Field(gt=0, le=20)
+    loss_cooldown_minutes: int = Field(ge=0, le=10_080)
+    max_orders_per_minute: int = Field(ge=1, le=600)
+    max_spread_bps: Decimal = Field(gt=0, le=1000)
 
 
 def _limits_from_cfg() -> dict[str, Any]:
@@ -369,6 +662,37 @@ async def put_limits(body: LimitsIn) -> dict[str, Any]:
                           after={k: str(v) for k, v in body.model_dump().items()}))
         await s.commit()
     return await get_limits()
+
+
+@app.get(f"{api}/risk/overview")
+async def risk_overview() -> dict[str, Any]:
+    """How close every account limit is to firing, plus feed health and loss-streak cooldown."""
+    acc = await default_account()
+    pf = await bus.get_json(S.portfolio_key(str(acc)))
+    if pf is None:
+        raise HTTPException(503, "no portfolio yet")
+    async with Session() as s:
+        row = await s.get(RiskLimitsRow, acc)
+    lim = limits_from(row if row is not None else cfg)
+    now = time.time()
+    feeds = []
+    for v in cfg.venues:
+        hb = await bus.r.get(S.heartbeat_key(v))
+        feeds.append({"venue": v, "age_s": round(now - float(hb), 1) if hb else None})
+    cooldown_left = None
+    if int(pf.get("consecutive_losses") or 0) >= lim.max_consecutive_losses and pf.get("last_loss_at"):
+        age = now - datetime.fromisoformat(pf["last_loss_at"]).timestamp()
+        cooldown_left = max(0, round(lim.loss_cooldown_minutes - age / 60))
+    rate = await bus.r.zcount(f"risk:orders:{acc}", now - 60, "+inf")
+    return {
+        "kill_switch": await get_kill_switch(bus),
+        "gauges": [{"name": g.name, "value": _d(g.value.quantize(Decimal("0.0001"))), "limit": _d(g.limit),
+                    "utilisation": round(g.utilisation, 4), "kills": g.breach_kills} for g in gauges(pf, lim)]
+                  + [{"name": "order_rate", "value": str(rate), "limit": str(lim.max_orders_per_minute),
+                      "utilisation": round(rate / lim.max_orders_per_minute, 4), "kills": False}],
+        "feeds": feeds, "feed_stale_alert_s": cfg.feed_stale_alert_s, "feed_stale_kill_s": cfg.feed_stale_kill_s,
+        "cooldown_minutes_left": cooldown_left,
+    }
 
 
 @app.get(f"{api}/risk/status")
@@ -434,16 +758,17 @@ async def ws(socket: WebSocket) -> None:
 
     async def writer() -> None:
         last_trade_push: dict[str, float] = {}
-        async for stream, _, data in bus.tail(list(STREAM_CHANNELS)):
+        async for stream, kind, data in bus.tail(list(STREAM_CHANNELS)):
             ch = _channel(stream, data)
             if not any(ch == s or ch.startswith(s + ".") for s in subs):
                 continue
-            if stream == S.MD_TRADES:  # thin the tape for the browser: 10/s per symbol
+            if stream == S.MD_TRADES:  # thin the tape for the browser: 10/s per symbol, big trades always pass
                 now = time.monotonic()
-                if now - last_trade_push.get(ch, 0) < 0.1:
+                data["big"] = is_big_trade(data["symbol"], data["price"], data["qty"])
+                if not data["big"] and now - last_trade_push.get(ch, 0) < 0.1:
                     continue
                 last_trade_push[ch] = now
-            await socket.send_text(S.dumps({"channel": ch, "data": data}).decode())
+            await socket.send_text(S.dumps({"channel": ch, "kind": kind, "data": data}).decode())
 
     tasks = [asyncio.create_task(reader()), asyncio.create_task(writer())]
     try:

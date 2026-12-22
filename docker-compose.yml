@@ -2,7 +2,7 @@
 x-backend: &backend
   build: { context: ., dockerfile: infra/Dockerfile.backend }
   env_file: [.env]
-  environment:
+  environment: &backend-env
     DATABASE_URL: postgresql+asyncpg://swarm:swarm@postgres:5432/swarm
     REDIS_URL: redis://redis:6379/0
     LIVE_TRADING_ENABLED: "false"
@@ -44,10 +44,92 @@ services:
     <<: *backend
     command: ["python", "-m", "services.execution.main"]
 
+  bybit-demo:
+    <<: *backend
+    command: ["python", "-m", "services.bybit_demo.main"]
+
+  # HyroTrader prop challenge sub-account (off until HYRO_ENABLED=true). docs/prop-hyrotrader.md
+  prop-hyro:
+    <<: *backend
+    command: ["python", "-m", "services.prop_hyro.main"]
+
+  agents:
+    <<: *backend
+    command: ["python", "-m", "services.agents.main"]
+
+  # Phone notifications (Web Push) and the morning summary. docs/notifications.md
+  notifier:
+    <<: *backend
+    command: ["python", "-m", "services.notifier.main"]
+
   gateway:
     <<: *backend
     command: ["uvicorn", "services.gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports: ["127.0.0.1:8000:8000"]
+    environment: { <<: *backend-env, LAB_RESULTS_DIR: /lab/results }
+    volumes: ["labdata:/lab:ro"]
+
+  # Public site: sign-up, login, and the check that keeps the dashboard private. docs/accounts.md
+  accounts:
+    <<: *backend
+    # --ws none: the check for /ws arrives with the browser's upgrade headers and must be answered as plain HTTP
+    command: ["uvicorn", "services.accounts.main:app", "--host", "0.0.0.0", "--port", "9000", "--no-access-log", "--ws", "none"]
+    # Faces the internet, so it gets its own settings only: no .env, no exchange or LLM keys.
+    env_file: []
+    environment:
+      DATABASE_URL: postgresql+asyncpg://swarm:swarm@postgres:5432/swarm
+      LIVE_TRADING_ENABLED: "false"
+      SIGNUP_OPEN: ${SIGNUP_OPEN:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SITE_KEYS_PUBLIC: ${SITE_KEYS_PUBLIC:-}
+      SITE_SERVER_IP: ${SITE_SERVER_IP:-}
+      SITE_TRADING: ${SITE_TRADING:-false}
+      LAB_RESULTS_DIR: /lab/results
+    volumes: ["labdata:/lab:ro"]  # test results for the strategy rating
+
+  # Repeats the main account's trades on users' Bybit demo accounts (off until SITE_TRADING=true). docs/accounts.md
+  # The only service that gets the private key for users' API keys (mounted in the override); no .env here either.
+  site-trader:
+    <<: *backend
+    command: ["python", "-m", "services.site_trader.main"]
+    env_file: []
+    environment:
+      <<: *backend-env
+      SITE_TRADING: ${SITE_TRADING:-false}
+      SITE_KEYS_PRIVATE_FILE: /run/site-keys.private
+
+  # Strategy Lab runs (nightly and on request). Background work: trading always gets the CPU first.
+  lab:
+    <<: *backend
+    command: ["python", "-m", "services.lab.main"]
+    environment:
+      <<: *backend-env
+      LAB_SOURCE: bybit
+      LAB_DATA_DIR: /lab
+      LAB_RESULTS_DIR: /lab/results
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes: ["labdata:/lab"]
+    cpus: 2.0
+    cpu_shares: 128
+    mem_limit: 4g
+
+  # ML/RL training (docs/ml-rl-plan.md). Not started by `make up`: `docker compose --profile ml run --rm ml-trainer`.
+  ml-trainer:
+    build: { context: ., dockerfile: infra/Dockerfile.ml }
+    profiles: ["ml"]
+    environment:
+      LAB_SOURCE: bybit
+      LAB_DATA_DIR: /lab
+      OMP_NUM_THREADS: "2"
+    volumes: ["labdata:/lab"]
+    cpus: 2.0
+    cpu_shares: 128
+    mem_limit: 4g
 
   terminal:
     build: { context: ., dockerfile: infra/Dockerfile.terminal }
@@ -57,3 +139,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  labdata:
