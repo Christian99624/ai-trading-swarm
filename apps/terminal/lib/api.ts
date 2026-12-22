@@ -35,6 +35,9 @@ export interface OrderInput {
   price?: string; stop_loss?: string; take_profit?: string; reduce_only?: boolean;
 }
 
+const hyroSym = (id: string) => (id.startsWith("hyro:") ? encodeURIComponent(id.slice(5)) : null);
+const posPath = (id: string) => (hyroSym(id) ? `/prop/hyro/positions/${hyroSym(id)}` : `/positions/${id}`);
+
 export const api = {
   candles: (venue: Venue, symbol: string, tf: string, limit = 500) =>
     req<Candle[]>(`/market/candles?venue=${venue}&symbol=${symbol}&tf=${tf}&limit=${limit}`),
@@ -56,10 +59,21 @@ export const api = {
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),
-  closePosition: (venue: Venue, symbol: string) =>
-    req<OrderEvent>(`/positions/${venue}/${symbol}/close`, { method: "POST" }),
+  /** fraction < 1 closes that share of the position by market (lot-rounded on the server). */
+  closePosition: (venue: Venue, symbol: string, fraction = 1) =>
+    req<OrderEvent>(`/positions/${venue}/${symbol}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" }),
+  /** Position ids `hyro:<symbol>` are prop-account positions: these go to the prop service instead. */
+  closeAny: (p: { id: string; venue: Venue; symbol: string }, fraction = 1): Promise<{ status: string; reason?: string | null }> =>
+    hyroSym(p.id)
+      ? req<{ status: string }>(`/prop/hyro/positions/${hyroSym(p.id)}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" })
+      : req<OrderEvent>(`/positions/${p.venue}/${p.symbol}/close${fraction < 1 ? `?fraction=${fraction}` : ""}`, { method: "POST" }),
+  setAutoBreakeven: (id: string, trigger: string) =>
+    req<{ trigger: string; stop: string }>(`${posPath(id)}/auto-breakeven`, { method: "PUT", body: JSON.stringify({ trigger }) }),
+  clearAutoBreakeven: (id: string) => req<{ ok: boolean }>(`${posPath(id)}/auto-breakeven`, { method: "DELETE" }),
   protect: (id: string, body: { stop_loss?: string; take_profit?: string }) =>
-    req<Position>(`/positions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+    hyroSym(id)
+      ? req<unknown>(`/prop/hyro/positions/${hyroSym(id)}/protect`, { method: "POST", body: JSON.stringify(body) })
+      : req<Position>(`/positions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   riskStatus: () => req<{ kill_switch: KillSwitch; events: { ts: string; kind: string; details: unknown }[] }>(
     "/risk/status"),
   riskOverview: () => req<RiskOverview>("/risk/overview"),

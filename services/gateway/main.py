@@ -11,10 +11,10 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -152,6 +152,7 @@ async def prop_hyro_config_save(body: dict[str, Any]) -> dict[str, Any]:
         await s.commit()
     if before is None or before.get("phase") != c.phase or before.get("initial") != str(c.initial):
         await bus.r.delete("hyro:days", "hyro:eod")
+        await bus.r.set("hyro:days_since", datetime.now(UTC).isoformat())
     return c.as_dict() | {"saved": True}
 
 
@@ -323,26 +324,78 @@ async def positions() -> list[dict[str, Any]]:
     async with Session() as s:
         rows = (await s.scalars(select(PositionRow).where(PositionRow.account_id == acc,
                                                            PositionRow.closed_at.is_(None)))).all()
+    auto_be = await bus.r.hgetall(S.AUTO_BE)
+    auto_be = {(k.decode() if isinstance(k, bytes) else k): json.loads(v) for k, v in auto_be.items()}
     out = []
     for r in rows:
         d = _pos_dict(r)
         live = pf["positions"].get(f"{r.venue}:{r.symbol}", {})
         d["mark"], d["unrealized_pnl"] = live.get("mark"), live.get("unrealized_pnl")
+        rule = auto_be.get(str(r.id))
+        d["auto_breakeven"] = {"trigger": rule["trigger"], "stop": rule["stop"]} if rule else None
         out.append(d)
     return out
 
 
 @app.post(f"{api}/positions/{{venue}}/{{symbol}}/close")
-async def close_position(venue: Venue, symbol: str) -> dict[str, Any]:
+async def close_position(venue: Venue, symbol: str,
+                         share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
+    """Close the position by market; ``fraction`` < 1 closes that share of it (25%, 50%, 75% buttons)."""
+    fraction = Decimal(str(share))
     acc = await default_account()
     pf = await bus.get_json(S.portfolio_key(str(acc))) or {"positions": {}}
     pos = pf["positions"].get(f"{venue.value}:{symbol}")
     if not pos or Decimal(pos["qty"]) == 0:
         raise HTTPException(404, "no open position")
     qty = Decimal(pos["qty"])
+    size = abs(qty)
+    if fraction < 1:
+        inst = await bus.get_json(f"md:instrument:{venue.value}:{symbol}")
+        lot = Decimal(inst["lot_size"]) if inst else Decimal(0)
+        min_qty = Decimal(inst["min_qty"]) if inst else Decimal(0)
+        part = (size * fraction / lot).to_integral_value(ROUND_DOWN) * lot if lot > 0 else size * fraction
+        if part <= 0 or part < min_qty or size - part < min_qty:
+            raise HTTPException(400, f"слишком маленькая часть: {part} (минимум {min_qty}, остаток тоже не меньше)")
+        size = part
     order = OrderRequest(account_id=acc, venue=venue, symbol=symbol, side=Side.SELL if qty > 0 else Side.BUY,
-                         qty=abs(qty), reduce_only=True, source="manual:close")
+                         qty=size, reduce_only=True,
+                         source="manual:close" if fraction >= 1 else f"manual:close_{int(fraction * 100)}%")
     return await _submit(order)
+
+
+class AutoBreakevenIn(BaseModel):
+    trigger: Decimal  # mark price at which the stop moves to breakeven
+
+
+@app.put(f"{api}/positions/{{position_id}}/auto-breakeven")
+async def set_auto_breakeven(position_id: UUID, body: AutoBreakevenIn) -> dict[str, Any]:
+    """Move the stop to breakeven (entry + both fees + slippage) once the mark reaches ``trigger``."""
+    from swarm_core.agents.exit import breakeven
+
+    async with Session() as s:
+        row = await s.get(PositionRow, position_id)
+    if row is None or row.closed_at is not None:
+        raise HTTPException(404, "no open position")
+    inst = await bus.get_json(f"md:instrument:{row.venue}:{row.symbol}")
+    if inst is None:
+        raise HTTPException(503, "instrument unknown")
+    long = row.side == "buy"
+    stop = breakeven(row.avg_entry, long, Decimal(inst["fee_taker"]), Decimal(inst["tick_size"]))
+    if (long and body.trigger <= stop) or (not long and body.trigger >= stop):
+        raise HTTPException(400, "trigger must be beyond the breakeven price")
+    rule = {"venue": row.venue, "symbol": row.symbol, "side": row.side, "trigger": str(body.trigger),
+            "stop": str(stop)}
+    await bus.r.hset(S.AUTO_BE, str(row.id), json.dumps(rule))
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action="auto_breakeven_set", target=str(row.id), before={}, after=rule))
+        await s.commit()
+    return {"trigger": rule["trigger"], "stop": rule["stop"]}
+
+
+@app.delete(f"{api}/positions/{{position_id}}/auto-breakeven")
+async def clear_auto_breakeven(position_id: UUID) -> dict[str, Any]:
+    await bus.r.hdel(S.AUTO_BE, str(position_id))
+    return {"ok": True}
 
 
 class ProtectIn(BaseModel):
@@ -374,6 +427,82 @@ async def protect(position_id: UUID, body: ProtectIn) -> dict[str, Any]:
                           after={"stop_loss": str(row.stop_loss), "take_profit": str(row.take_profit)}))
         await s.commit()
         return _pos_dict(row)
+
+
+# ---- manual control of the prop account (services/prop_hyro executes, so only it holds the prop key) ----
+
+HYRO_CMDS = "hyro:commands"
+HYRO_AUTO_BE = "hyro:auto_be"
+HYRO_CMD_TIMEOUT_S = 20
+
+
+async def _hyro_command(op: str, symbol: str, **kw: Any) -> dict[str, Any]:
+    """Queue a command for the prop service and wait for its answer (it runs the order on Bybit)."""
+    st = await bus.get_json("hyro:status") or {}
+    if not st.get("enabled") or not st.get("ok"):
+        raise HTTPException(503, st.get("error") or "проп-счёт не подключён")
+    cid = uuid4().hex
+    await bus.r.rpush(HYRO_CMDS, json.dumps({"id": cid, "op": op, "symbol": symbol, "ts": time.time()} | kw))
+    got = await bus.r.blpop([f"hyro:cmd:{cid}"], timeout=HYRO_CMD_TIMEOUT_S)
+    if got is None:
+        raise HTTPException(504, "проп-сервис не ответил, проверьте позицию через минуту")
+    res = json.loads(got[1])
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action=f"hyro_{op}", target=symbol, before={}, after=kw | {"result": res}))
+        await s.commit()
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "отклонено")
+    return res
+
+
+def _hyro_position(st: dict[str, Any], symbol: str) -> dict[str, Any]:
+    p = next((x for x in st.get("positions") or [] if x.get("symbol") == symbol), None)
+    if p is None:
+        raise HTTPException(404, "на проп-счёте нет такой позиции")
+    return p
+
+
+@app.post(f"{api}/prop/hyro/positions/{{symbol}}/protect")
+async def hyro_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
+    """Stop / take of a prop position, set by hand: the prop then keeps them instead of the main account's."""
+    if body.stop_loss is None and body.take_profit is None:
+        raise HTTPException(400, "нечего менять")
+    kw = {k: str(v) for k, v in (("stop_loss", body.stop_loss), ("take_profit", body.take_profit)) if v is not None}
+    return await _hyro_command("protect", symbol, **kw)
+
+
+@app.post(f"{api}/prop/hyro/positions/{{symbol}}/close")
+async def hyro_close(symbol: str, share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
+    """Close a prop position (or 25/50/75% of it) by market."""
+    return await _hyro_command("close", symbol, fraction=str(share))
+
+
+@app.put(f"{api}/prop/hyro/positions/{{symbol}}/auto-breakeven")
+async def hyro_set_auto_breakeven(symbol: str, body: AutoBreakevenIn) -> dict[str, Any]:
+    """Breakeven rule for a prop position; the prop service applies it once the mark reaches ``trigger``."""
+    from swarm_core.agents.exit import breakeven
+
+    st = await bus.get_json("hyro:status") or {}
+    p = _hyro_position(st, symbol)
+    inst = await bus.get_json(f"md:instrument:bybit:{symbol}")
+    if inst is None:
+        raise HTTPException(503, "instrument unknown")
+    long = p["side"] == "Buy"
+    stop = breakeven(Decimal(str(p["avg_price"])), long, Decimal(inst["fee_taker"]), Decimal(inst["tick_size"]))
+    if (long and body.trigger <= stop) or (not long and body.trigger >= stop):
+        raise HTTPException(400, "trigger must be beyond the breakeven price")
+    rule = {"side": p["side"], "trigger": str(body.trigger), "stop": str(stop)}
+    await bus.r.hset(HYRO_AUTO_BE, symbol, json.dumps(rule))
+    async with Session() as s:
+        s.add(AuditLogRow(actor="user", action="hyro_auto_breakeven_set", target=symbol, before={}, after=rule))
+        await s.commit()
+    return {"trigger": rule["trigger"], "stop": rule["stop"]}
+
+
+@app.delete(f"{api}/prop/hyro/positions/{{symbol}}/auto-breakeven")
+async def hyro_clear_auto_breakeven(symbol: str) -> dict[str, Any]:
+    await bus.r.hdel(HYRO_AUTO_BE, symbol)
+    return {"ok": True}
 
 
 @app.get(f"{api}/trades")

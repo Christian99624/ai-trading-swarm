@@ -115,7 +115,7 @@ export function PropSettings() {
       <Row label="Общий лимит убытка" hint={usd(f.max)}>
         <input className={field} inputMode="decimal" value={f.max} onChange={(e) => set({ max: e.target.value })} /> <span className="text-dim">%</span>
       </Row>
-      <Row label="Минимум торговых дней">
+      <Row label="Минимум торговых дней" hint="день засчитывается, если закрыта сделка от 5% баланса с движением от 1%">
         <input className={field} inputMode="numeric" value={f.days} onChange={(e) => set({ days: e.target.value })} />
       </Row>
       <Row label="Риск на сделку" hint={f.risk

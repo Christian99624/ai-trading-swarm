@@ -30,6 +30,10 @@ export interface Position {
   stop_loss: string | null; take_profit: string | null; realized_pnl: string; fees: string;
   opened_at: string; closed_at: string | null; exit_price: string | null; close_reason: string | null;
   source: string; mark?: string | null; unrealized_pnl?: string | null; net_pnl?: string;
+  /** Set by the person: the stop moves to `stop` (breakeven after fees) once the mark reaches `trigger`. */
+  auto_breakeven?: { trigger: string; stop: string } | null;
+  /** prop position whose stop / take or size was changed by hand */
+  manual?: boolean;
 }
 
 export interface Order {
@@ -219,6 +223,8 @@ export interface LabTimeframe { tf: string; ready: boolean; generated_at: string
 export interface BybitDemoPosition {
   symbol: string; side: "Buy" | "Sell"; size: string; avg_price?: string; mark?: string;
   unrealized_pnl?: string; stop_loss?: string | null; take_profit?: string | null; managed: boolean;
+  /** prop account only: changed by hand in the terminal (keeps its own stop / take, no more resizing) */
+  manual?: boolean; auto_breakeven?: { trigger: string; stop: string } | null;
 }
 export interface BybitDemoAction { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }
 export interface BybitDemoStatus {

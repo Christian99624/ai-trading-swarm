@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { num, pnlClass, signed } from "@/lib/format";
-import type { HyroStatus, Portfolio } from "@/lib/types";
-import { useAccount, useHyroPoll } from "@/lib/account";
+import type { HyroStatus, Portfolio, Position } from "@/lib/types";
+import { hyroPosition, useAccount, useHyroPoll } from "@/lib/account";
 import { useStore } from "@/lib/store";
 
 const PROGRAM: Record<string, string> = { two_step: "Two-Step", one_step: "One-Step", core: "Core", instant: "Instant" };
@@ -56,16 +56,20 @@ export function ChallengeProgress({ st, compact = false }: { st: HyroStatus; com
 }
 
 /** Prop account positions (Bybit sub-account): the swarm's own ones and, dimmed, the ones opened by hand. */
-export function HyroPositionsTable({ st, compact = false }: { st: HyroStatus; compact?: boolean }) {
+/** `actions`: buttons for a row (stop / take, close, breakeven), given the row as a chart position. */
+export function HyroPositionsTable({ st, compact = false, actions }: {
+  st: HyroStatus; compact?: boolean; actions?: (p: Position) => ReactNode;
+}) {
   const rows = st.positions ?? [];
   return (
     <table className={compact ? "w-full tabular-nums" : "grid-table"}>
       <thead className={compact ? "text-dim text-[9px] uppercase" : ""}><tr>
         <th className="text-left">Монета</th><th>Сторона</th><th>Объём</th><th>Вход</th><th>Mark</th><th>SL</th><th>TP</th><th className="text-right">PnL</th>
+        {actions && <th />}
       </tr></thead>
       <tbody>
         {rows.map((p) => (
-          <tr key={p.symbol} className={p.managed ? "" : "text-dim"} title={p.managed ? "открыта роем" : "открыта не роем — не трогаем"}>
+          <tr key={p.symbol} className={p.managed ? "" : "text-dim"} title={p.managed ? "открыта роем" : "открыта не роем: рой её не трогает"}>
             <td>{p.symbol}</td>
             <td className={p.side === "Buy" ? "text-up" : "text-down"}>{p.side === "Buy" ? "LONG" : "SHORT"}</td>
             <td className="text-center">{p.size}</td><td className="text-center">{p.avg_price ? num(p.avg_price) : "—"}</td>
@@ -73,9 +77,11 @@ export function HyroPositionsTable({ st, compact = false }: { st: HyroStatus; co
             <td className="text-center">{p.stop_loss && p.stop_loss !== "0" ? p.stop_loss : "—"}</td>
             <td className="text-center">{p.take_profit && p.take_profit !== "0" ? p.take_profit : "—"}</td>
             <td className={`text-right ${pnlClass(p.unrealized_pnl)}`}>{p.unrealized_pnl ? signed(p.unrealized_pnl) : "—"}</td>
+            {actions && <td className="pl-3">{(() => { const hp = hyroPosition(st, p.symbol); return hp ? actions(hp) : null; })()}
+              {p.manual && <span className="text-accent text-[10px] ml-1" title="стоп, тейк или объём меняли вручную">вручную</span>}</td>}
           </tr>
         ))}
-        {!rows.length && <tr><td colSpan={8} className="text-dim py-2">На проп-счёте нет открытых позиций</td></tr>}
+        {!rows.length && <tr><td colSpan={actions ? 9 : 8} className="text-dim py-2">На проп-счёте нет открытых позиций</td></tr>}
       </tbody>
     </table>
   );

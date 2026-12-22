@@ -589,6 +589,8 @@ class ExchangeExecutionService(ExecutionService):
                 await self.reconcile(seq)
                 if self.resting:
                     await self.check_limits()
+                await self.auto_breakeven({f"{VENUE}:{sym}": p["mark"] for sym, p in self.ex_pos.items()
+                                           if p.get("mark")})
                 if n % 5 == 0:
                     await self.recover_inflight(min_age_s=INFLIGHT_RECHECK_S)
                 st = await self.publish_portfolio()
