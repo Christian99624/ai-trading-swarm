@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { PageHero } from "@/components/Brand";
 import { NotifySettings } from "@/components/NotifyBell";
+import { PropSettings } from "@/components/PropSettings";
 import { ThemeToggle } from "@/components/TopNav";
 import { useAccount, useHyroPoll } from "@/lib/account";
 import { num } from "@/lib/format";
@@ -32,6 +33,7 @@ export function SettingsPage() {
             <Line label={pf?.mode?.includes("demo") ? "Bybit Demo" : "Paper"}><b className="tabular-nums">{pf ? `${num(pf.equity)} USDT` : "—"}</b></Line>
             <Line label="HyroTrader">{hyro?.enabled ? <b className="tabular-nums">{hyro.equity ? `${num(hyro.equity)} USDT` : "—"}</b> : <span className="text-dim">не подключён</span>}</Line>
           </Card>
+          <PropSettings />
           <Card title="Оформление">
             <Line label="Тема"><div className="w-[190px]"><ThemeToggle wide /></div></Line>
             <div className="max-md:hidden"><Line label="Левое меню">

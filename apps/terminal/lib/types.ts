@@ -236,6 +236,18 @@ export interface HyroStatus extends BybitDemoStatus {
   day?: { start: string; peak: string; reset_at: string };
   floors?: { daily: string; max: string; nearest: string };
   open_risk?: string; room?: string; gross_notional?: string;
+  challenge?: HyroConfig | null; progress?: HyroProgress | null;
+}
+
+/** Challenge settings from «Настройки профиля» (/prop/hyro/config); shares of the initial balance. */
+export interface HyroConfig {
+  program: string; phase: "1" | "2" | "funded"; initial: string; target_pct: string; daily_pct: string; max_pct: string;
+  daily_mode: "trailing" | "swing"; min_days: number; target_guard: boolean; saved?: boolean;
+}
+export interface HyroProgress {
+  phase: string; target_pct: string; target_amount: string; profit: string; profit_pct: string; counted_profit: string;
+  done: string | null; days_traded: number; min_days: number; best_day: string; consistency_cap: string | null;
+  consistency_hit: boolean; passed: boolean; risk_mult: string; risk_reason: string;
 }
 
 /** /analytics/live-vs-lab: a live strategy next to the out-of-sample lab run it trades from. */

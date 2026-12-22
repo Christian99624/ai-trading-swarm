@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from swarm_core.bus import streams as S
-from swarm_core.prop.hyro import make_rules
+from swarm_core.prop.hyro import Challenge, make_rules
 
 from services.prop_hyro import main as M
 
@@ -32,6 +32,9 @@ class FakeRedis:
 
     async def sadd(self, k, v):
         self.sets.setdefault(k, set()).add(v)
+
+    async def scard(self, k):
+        return len(self.sets.get(k, set()))
 
     async def srem(self, k, v):
         self.sets.get(k, set()).discard(v)
@@ -123,6 +126,12 @@ def follower(monkeypatch, dry=False, **cfg):
                             hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
     f.bus, f.client = FakeBus(), FakeProp()
     f.rules = make_rules("two_step", D("10000"))
+    f.challenge, f.config_at = Challenge(initial=D("10000")), 0.0
+
+    async def no_config(loop_t):
+        return None
+
+    monkeypatch.setattr(f, "load_config", no_config)
     f.instr, f.turnover, f.leverage_set, f.backoff, f.skipped, f.last_error = {}, {}, set(), {}, {}, None
     f.main = {"equity": "50000", "positions": {}}
     f.rows = {}
@@ -239,3 +248,28 @@ async def test_paused_from_terminal_opens_nothing_but_still_closes(monkeypatch):
     await f.sync()
     assert f.client.orders[-1][:4] == ("SOLUSDT", "Sell", D("10.00"), True)
     assert (await f.bus.get_json(M.STATUS))["paused"] is True
+
+
+@pytest.mark.asyncio
+async def test_progress_in_status_and_trading_day_counted(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    await f.sync()  # progress is read at the start of a pass
+    pr = (await f.bus.get_json(M.STATUS))["progress"]
+    assert pr["days_traded"] == 1 and pr["min_days"] == 4 and D(pr["target_amount"]) == D("1000")
+
+
+@pytest.mark.asyncio
+async def test_target_guard_halves_size_near_target(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.client.equity = D("10750")  # 75% of the 1,000 target, made over two days (40% one-day rule kept)
+    await f.bus.r.hset(M.EOD, "2000-01-01", "10400")
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders[0][2] == D("5.00")  # 10 at full size
+    assert (await f.bus.get_json(M.STATUS))["progress"]["risk_mult"] == "0.5"

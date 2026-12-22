@@ -155,3 +155,141 @@ def size_entry(r: Rules, acc: AccountCheck, qty: Decimal, price: Decimal, stop: 
     if q < min_qty or q <= 0:
         return EntryDecision(D(0), why or "объём меньше минимального на Bybit")
     return EntryDecision(q, why if q < _lot(qty, lot) else "")
+
+
+# ---- challenge settings and progress --------------------------------------------------------------------------
+
+PHASES = ("1", "2", "funded")
+HYRO_CONFIG = "hyro:config"  # system_state key with the settings from «Настройки профиля»
+
+# profit target (share of the initial balance) by program and phase; funded accounts have none
+TARGETS: dict[str, dict[str, Decimal]] = {
+    "two_step": {"1": D("0.10"), "2": D("0.05")},
+    "one_step": {"1": D("0.10")},
+    "core": {"1": D("0.10")},
+    "instant": {},
+}
+MIN_DAYS: dict[str, int] = {"two_step": 4, "one_step": 3, "core": 4, "instant": 3}
+CONSISTENCY = D("0.40")  # one day may count for at most this share of the profit target
+
+
+@dataclass(frozen=True)
+class Challenge:
+    """What the person picked in «Настройки профиля»: balance, phase and the pass / fail criteria."""
+    program: str = "two_step"
+    phase: str = "1"
+    initial: Decimal = D("0")
+    target_pct: Decimal | None = None  # None: program default for the phase
+    daily_pct: Decimal | None = None
+    max_pct: Decimal | None = None
+    daily_mode: str = "trailing"
+    min_days: int | None = None
+    target_guard: bool = True  # lower the risk as the profit target gets close
+
+    def target(self) -> Decimal:
+        if self.target_pct is not None:
+            return self.target_pct
+        return TARGETS.get(self.program, {}).get(self.phase, D(0))
+
+    def days_needed(self) -> int:
+        if self.min_days is not None:
+            return self.min_days
+        return 0 if self.phase == "funded" else MIN_DAYS.get(self.program, 0)
+
+    def as_dict(self) -> dict:
+        d, m = PROGRAMS.get(self.program, (D(0), D(0)))
+        return {"program": self.program, "phase": self.phase, "initial": str(self.initial),
+                "target_pct": str(self.target()), "daily_pct": str(self.daily_pct or d),
+                "max_pct": str(self.max_pct or m),
+                "daily_mode": self.daily_mode, "min_days": self.days_needed(), "target_guard": self.target_guard}
+
+
+def parse_challenge(raw: dict, fallback: Challenge) -> Challenge:
+    """Validate settings sent from the terminal; raises ValueError with a message for the person."""
+    def pct(key: str, lo: str, hi: str) -> Decimal | None:
+        v = raw.get(key)
+        if v in (None, ""):
+            return getattr(fallback, key)
+        x = D(str(v))
+        if not D(lo) <= x <= D(hi):
+            raise ValueError(f"{key}: от {D(lo):.0%} до {D(hi):.0%}")
+        return x
+
+    program = str(raw.get("program") or fallback.program)
+    if program not in PROGRAMS:
+        raise ValueError(f"неизвестная программа {program!r}")
+    phase = str(raw.get("phase") or fallback.phase)
+    if phase not in PHASES:
+        raise ValueError("фаза: 1, 2 или funded")
+    if (program, phase) != (fallback.program, fallback.phase):
+        # another program or phase: its own defaults unless the person typed a figure
+        fallback = replace(fallback, target_pct=None, min_days=None,
+                           **({"daily_pct": None, "max_pct": None} if program != fallback.program else {}))
+    initial = D(str(raw.get("initial") or fallback.initial))
+    if not D("100") <= initial <= D("1000000"):
+        raise ValueError("баланс: от 100 до 1 000 000 USDT")
+    mode = str(raw.get("daily_mode") or fallback.daily_mode)
+    if mode not in ("trailing", "swing"):
+        raise ValueError("дневной лимит: trailing или swing")
+    md = raw.get("min_days", fallback.min_days)
+    md = None if md in (None, "") else int(md)
+    if md is not None and not 0 <= md <= 60:
+        raise ValueError("минимум торговых дней: от 0 до 60")
+    guard = raw.get("target_guard", fallback.target_guard)
+    guard = guard if isinstance(guard, bool) else str(guard).lower() in ("1", "true", "yes", "on")
+    return Challenge(program=program, phase=phase, initial=initial, target_pct=pct("target_pct", "0", "0.5"),
+                     daily_pct=pct("daily_pct", "0.005", "0.2"), max_pct=pct("max_pct", "0.01", "0.5"),
+                     daily_mode=mode, min_days=md, target_guard=guard)
+
+
+def progress(c: Challenge, equity: Decimal, days_traded: int, day_equity: dict[str, Decimal]) -> dict:
+    """Where the challenge stands: profit vs target, trading days, the 40% one-day consistency rule.
+
+    ``day_equity``: last equity of each UTC day (``YYYY-MM-DD``) since the phase started."""
+    profit = equity - c.initial
+    target_amt = c.target() * c.initial
+    best_day, prev = D(0), c.initial
+    for day in sorted(day_equity):
+        best_day = max(best_day, day_equity[day] - prev)
+        prev = day_equity[day]
+    cap = CONSISTENCY * target_amt
+    counted = profit - max(D(0), best_day - cap) if target_amt > 0 else profit
+    need_days = c.days_needed()
+    target_ok = target_amt <= 0 or counted >= target_amt
+    days_ok = days_traded >= need_days
+    mult, why = target_guard_mult(c, counted, target_amt, target_ok, days_ok)
+    return {
+        "risk_mult": str(mult), "risk_reason": why,
+        "phase": c.phase, "target_pct": str(c.target()), "target_amount": str(target_amt),
+        "profit": str(profit), "profit_pct": str(profit / c.initial if c.initial else D(0)),
+        "counted_profit": str(counted),
+        "done": str(min(D(1), max(D(0), counted / target_amt))) if target_amt > 0 else None,
+        "days_traded": days_traded, "min_days": need_days,
+        "best_day": str(best_day), "consistency_cap": str(cap) if target_amt > 0 else None,
+        "consistency_hit": target_amt > 0 and best_day > cap,
+        "passed": c.phase != "funded" and target_amt > 0 and target_ok and days_ok,
+    }
+
+
+# share of the profit target reached -> share of the normal size the prop account still trades
+GUARD_STEPS: tuple[tuple[Decimal, Decimal], ...] = ((D("0.9"), D("0.25")), (D("0.7"), D("0.5")))
+
+
+def target_guard_mult(c: Challenge, counted: Decimal, target_amt: Decimal, target_ok: bool,
+                      days_ok: bool) -> tuple[Decimal, str]:
+    """«Защита цели»: near the target a loss costs more than a win brings, so trade smaller.
+
+    * 70% of the target: half size; 90%: a quarter.
+    * Target reached but trading days missing: a quarter, just enough to count the days.
+    * Target and days done: nothing new until the next phase is set (the phase is passed)."""
+    if not c.target_guard or target_amt <= 0 or c.phase == "funded":
+        return D(1), ""
+    if target_ok and days_ok:
+        return D(0), "цель этапа выполнена: новые сделки остановлены, переходите к следующему этапу"
+    if target_ok:
+        return D("0.25"), "цель выполнена, добираю торговые дни сделками в четверть размера"
+    done = counted / target_amt
+    for step, mult in GUARD_STEPS:
+        if done >= step:
+            return mult, f"цель выполнена на {done:.0%}: размер сделок ×{mult}"
+    return D(1), ""

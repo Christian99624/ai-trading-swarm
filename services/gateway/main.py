@@ -35,6 +35,8 @@ from swarm_core.db.models import (
 )
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
 from swarm_core.log import setup_logging
+from swarm_core.notify.store import get_state, put_state
+from swarm_core.prop.hyro import HYRO_CONFIG, Challenge, parse_challenge
 from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
@@ -84,6 +86,38 @@ async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
     await bus.r.set("hyro:paused", "1" if paused else "0")
     st = await bus.get_json("hyro:status") or {}
     return st | {"paused": paused}
+
+
+def _hyro_default() -> Challenge:
+    return Challenge(program=cfg.hyro_program, initial=cfg.hyro_initial_balance, daily_pct=cfg.hyro_daily_dd,
+                     max_pct=cfg.hyro_max_dd, daily_mode=cfg.hyro_daily_mode)
+
+
+@app.get(f"{api}/prop/hyro/config")
+async def prop_hyro_config() -> dict[str, Any]:
+    """Challenge settings picked in «Настройки профиля» (balance, phase, target, loss limits, minimum days)."""
+    async with Session() as s:
+        raw = await get_state(s, HYRO_CONFIG)
+    try:
+        return parse_challenge(raw or {}, _hyro_default()).as_dict() | {"saved": raw is not None}
+    except (ValueError, ArithmeticError):
+        return _hyro_default().as_dict() | {"saved": False}
+
+
+@app.post(f"{api}/prop/hyro/config")
+async def prop_hyro_config_save(body: dict[str, Any]) -> dict[str, Any]:
+    """Save the challenge settings; a new phase or balance starts the progress (days, best day) from zero."""
+    async with Session() as s:
+        before = await get_state(s, HYRO_CONFIG)
+        try:
+            c = parse_challenge(body, parse_challenge(before or {}, _hyro_default()))
+        except (ValueError, ArithmeticError) as e:
+            raise HTTPException(422, str(e)) from e
+        await put_state(s, HYRO_CONFIG, c.as_dict())
+        await s.commit()
+    if before is None or before.get("phase") != c.phase or before.get("initial") != str(c.initial):
+        await bus.r.delete("hyro:days", "hyro:eod")
+    return c.as_dict() | {"saved": True}
 
 
 @app.get(f"{api}/bybit-demo")
