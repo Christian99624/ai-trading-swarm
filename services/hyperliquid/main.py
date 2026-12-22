@@ -28,6 +28,7 @@ from typing import Any
 import structlog
 from sqlalchemy import select
 from swarm_core.accounts import keybox
+from swarm_core.accounts.hl_limits import LIMITS, MARGIN_USE, as_settings, parse_limits
 from swarm_core.adapters.hyperliquid import HyperliquidClient, HyperliquidError
 from swarm_core.adapters.hyperliquid.client import coin_of, round_price, round_size
 from swarm_core.bus import streams as S
@@ -64,7 +65,6 @@ ERROR_BACKOFF_S = 60
 ASSETS_EVERY_S = 3600
 ACCOUNT_EVERY_S = 5
 LIQ_ROOM = Decimal("1.5")
-MARGIN_USE = Decimal("0.95")  # of the free margin; the rest is for fees and the entry's slippage
 D0 = Decimal(0)
 
 
@@ -115,7 +115,7 @@ def entry_size(equity: Decimal, risk_pct: Decimal, price: Decimal, stop: Decimal
 
 class HyperliquidFollower:
     def __init__(self) -> None:
-        self.cfg = get_settings()
+        self.cfg = self.env = get_settings()  # cfg = env with the limits saved in the profile over it
         self.bus = Bus(self.cfg.redis_url)
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.client: HyperliquidClient | None = None
@@ -138,6 +138,18 @@ class HyperliquidFollower:
         on = self.switch.get("on") is True and bool(self.address) and self.switch.get("address") == self.address
         return self.cfg.hl_live_orders or on
 
+    def set_limits(self, raw: dict[str, Any] | None) -> None:
+        """Limits from the profile. They size new trades only; open ones keep their size, stop and take."""
+        try:
+            new = as_settings(parse_limits(raw), self.env.hl_leverage) if raw else {}
+        except ValueError as e:  # the gateway checks them too: keep what works
+            log.error("hl_limits_bad", error=str(e))
+            return
+        cfg = self.env.model_copy(update=new) if new else self.env
+        if cfg != self.cfg:
+            log.info("hl_limits", **{k: str(v) for k, v in new.items()})
+            self.cfg = cfg
+
     async def load_account(self) -> bool:
         """Address and API-wallet key from «Настройки профиля», else from .env. False: nothing to run with."""
         t = asyncio.get_running_loop().time()
@@ -147,6 +159,7 @@ class HyperliquidFollower:
         async with self.Session() as s:
             raw = await get_state(s, ACCOUNT) or {}
             self.switch = await get_state(s, LIVE) or {}
+            self.set_limits(await get_state(s, LIMITS))
         if raw == self.account_raw:
             return self.client is not None
         old, self.client, c = self.client, None, self.cfg

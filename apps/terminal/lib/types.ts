@@ -311,6 +311,9 @@ export interface HlStatus {
   actions?: BybitDemoAction[];
 }
 
+/** Limits of the Hyperliquid account set by the owner (/hyperliquid/limits); % of the account, size in balances. */
+export type HlLimits = Record<"risk_pct" | "daily_loss_pct" | "max_loss_pct" | "max_positions" | "max_notional", string>;
+
 /** A trade on the prop or on Hyperliquid and the main decision it follows. */
 export interface FollowerTrade {
   symbol: string; side: "buy" | "sell"; qty: string; entry: string | null; opened_at: string;

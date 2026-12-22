@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { HyperliquidLimits } from "@/components/HyperliquidLimits";
 import { ConfirmDialog } from "@/components/ConfirmChange";
 import { api } from "@/lib/api";
 import { num } from "@/lib/format";
@@ -73,6 +74,7 @@ export function HyperliquidSettings() {
           </button>
         </div>
       )}
+      {connected && st?.ok && st.max_positions != null && <HyperliquidLimits st={st} />}
       {ask && st && (live ? (
         <ConfirmDialog title="Выключить реальные ордера?" okText="Выключить" note="Включить снова можно здесь же."
           onOk={() => setLive(false)} onCancel={() => setAsk(false)}>

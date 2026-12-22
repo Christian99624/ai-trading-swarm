@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
 
@@ -68,6 +68,7 @@ export const api = {
     req<{ address: string; agent: string }>("/hyperliquid/account", { method: "PUT", body: JSON.stringify({ address, key }) }),
   hyperliquidDisconnect: () => req<{ ok: boolean }>("/hyperliquid/account", { method: "DELETE" }),
   hyperliquidLive: (live: boolean) => req<{ live: boolean }>("/hyperliquid/live", { method: "POST", body: JSON.stringify({ live }) }),
+  hyperliquidLimits: (l: HlLimits) => req<HlLimits>("/hyperliquid/limits", { method: "PUT", body: JSON.stringify(l) }),
   hyperliquidPause: (paused: boolean) => req<HlStatus>("/hyperliquid/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   propSimulator: () => req<PropSimulator>("/prop/simulator"),

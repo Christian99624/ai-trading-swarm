@@ -217,6 +217,7 @@ async def svc(monkeypatch):
                             hl_max_notional=D(2),
                             hl_daily_loss_pct=D(5), hl_max_loss_pct=D(20), hl_entry_window_s=120,
                             symbols=["SOLUSDT", "TAOUSDT"])
+    f.env = f.cfg
     f.bus, f.client = FakeBus(), FakeExchange()
     f.address, f.public, f.switch = ADDR, "pub", {}
     f.leverage, f.backoff, f.last_error, f.assets_at, f.agent_until = {}, {}, None, -1e9, None
@@ -569,6 +570,74 @@ async def test_gateway_live_switch(monkeypatch, st, body, code):
     else:
         assert await G.hyperliquid_live(body) == {"live": body["live"]}
         assert stored["hl:live"] == {"on": body["live"], "address": st.get("address")} and stored["audit"]
+
+
+GOOD = {"risk_pct": "4", "daily_loss_pct": 25, "max_loss_pct": "25", "max_positions": 4, "max_notional": "4"}
+
+
+@pytest.mark.parametrize("change,equity,code", [
+    ({}, "100", None), ({"risk_pct": "2,5"}, "100", None), ({"risk_pct": "11"}, "100", 422),
+    ({"risk_pct": "nan"}, "100", 422), ({"max_positions": "2.5"}, "100", 422), ({"max_notional": None}, "100", 422),
+    ({"daily_loss_pct": 30}, "100", 422),  # above the total limit
+    ({}, "75", 409),  # the total limit is already reached: it would close everything
+    ({}, None, 409)])
+async def test_gateway_limits(monkeypatch, change, equity, code):
+    from fastapi import HTTPException
+
+    from services.gateway import main as G
+
+    stored = {}
+
+    class Db:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        def add(self, row):
+            stored["audit"] = row
+
+        async def commit(self):
+            pass
+
+    async def put_state(s, k, v):
+        stored[k] = v
+
+    async def status(k):
+        return {"ok": equity is not None, "base": "100", "equity": equity, "address": ADDR, "risk_pct": "6"}
+
+    monkeypatch.setattr(G, "Session", Db)
+    monkeypatch.setattr(G, "put_state", put_state)
+    monkeypatch.setattr(G, "bus", SimpleNamespace(get_json=status))
+    if code:
+        with pytest.raises(HTTPException) as e:
+            await G.hyperliquid_limits(GOOD | change)
+        assert e.value.status_code == code and not stored
+    else:
+        got = await G.hyperliquid_limits(GOOD | change)
+        assert stored["hl:limits"] == got and got["risk_pct"] == ("2.5" if change else "4")
+        assert stored["audit"].before["risk_pct"] == "6"
+
+
+async def test_profile_limits_size_new_trades_only(svc):
+    from swarm_core.config.settings import Settings
+
+    env = Settings(_env_file=None, hl_enabled=True, hl_live_orders=True, hl_risk_pct=D(1), symbols=["SOLUSDT"])
+    svc.cfg = svc.env = env
+    svc.set_main(row())
+    await svc.sync()
+    before = (list(svc.client.orders), dict(svc.client.pos), list(svc.client.trig))
+    svc.set_limits(GOOD)
+    assert (svc.cfg.hl_risk_pct, svc.cfg.hl_max_positions, svc.cfg.hl_leverage) == (D(4), 4, 5)
+    await svc.sync()
+    assert (svc.client.orders, svc.client.pos, svc.client.trig) == before  # the open trade is not touched
+    st = await svc.bus.get_json(M.STATUS)
+    assert (st["risk_pct"], st["max_notional"], st["floor"]) == ("4", "4", "75.00")
+    svc.set_limits({"risk_pct": "bad"})
+    assert svc.cfg.hl_risk_pct == 4  # unreadable: the working ones stay
+    svc.set_limits(None)
+    assert svc.cfg == env
 
 
 async def test_gateway_seals_the_key(monkeypatch):

@@ -24,6 +24,11 @@ it sends no orders until the owner turns on
 * `HL_DAILY_LOSS_PCT` (5%): no new trades until 00:00 UTC. `HL_MAX_LOSS_PCT` (20% of the first seen equity): all
   closed, trading stops until `hl:halt` is deleted in Redis. **A withdrawal looks like a loss**: after moving money,
   delete `hl:base` and `hl:day`.
+* The owner changes risk per trade, both loss limits, the number of positions and the total size in «Настройки
+  профиля» → Hyperliquid (`PUT /hyperliquid/limits`, `system_state` `hl:limits`, ranges in
+  `swarm_core/accounts/hl_limits.py`). Once saved, they replace the `HL_*` values above, within about 10 seconds and
+  without a restart, for new trades only. Leverage grows by itself if the total size needs it. A total loss limit
+  that is already reached is refused, because it would close every trade at once.
 * «Стоп всё» and the pause button in the account menu stop new trades.
 
 Fees at the base tier: 0.045% per market order, 0.015% per limit order. Withdrawal: 1 USDC (checked 22.12.2026).

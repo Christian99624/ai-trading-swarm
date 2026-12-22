@@ -23,6 +23,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from swarm_core.accounts import keybox
+from swarm_core.accounts.hl_limits import LIMITS as HL_LIMITS
+from swarm_core.accounts.hl_limits import parse_limits
 from swarm_core.adapters.hyperliquid.signing import address_of
 from swarm_core.bus import streams as S
 from swarm_core.db.models import (
@@ -201,6 +203,31 @@ async def hyperliquid_live(body: dict[str, Any]) -> dict[str, Any]:
                           before={"live": bool(st.get("live"))}, after={"live": on}))
         await s.commit()
     return {"live": on}
+
+
+@app.put(f"{api}/hyperliquid/limits")
+async def hyperliquid_limits(body: dict[str, Any]) -> dict[str, Any]:
+    """Risk per trade, loss limits, positions and total size of the Hyperliquid account, set by the owner in the
+    profile. For new trades only; a total loss limit that is already reached is refused, as it would close them all."""
+    try:
+        new = {k: str(v) for k, v in parse_limits(body).items()}
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    st = await bus.get_json("hl:status") or {}
+    before = {k: str(st.get(k)) for k in new}
+    base, equity = Decimal(st.get("base") or 0), Decimal(st.get("equity") or 0)
+    if not st.get("ok") or base <= 0:
+        raise HTTPException(409, st.get("error") or "нет связи со счётом Hyperliquid, попробуйте позже")
+    floor = base * (1 - Decimal(new["max_loss_pct"]) / 100)
+    if equity <= floor and not st.get("halt"):
+        raise HTTPException(409, f"на счёте {equity:.2f} USDC, это уже ниже нового общего лимита ({floor:.2f}): "
+                                 "рой сразу закрыл бы все сделки")
+    async with Session() as s:
+        await put_state(s, HL_LIMITS, new)
+        s.add(AuditLogRow(actor="user", action="hyperliquid_limits", target=st.get("address") or "hyperliquid",
+                          before=before, after=new))
+        await s.commit()
+    return new
 
 
 @app.post(f"{api}/hyperliquid/pause")
