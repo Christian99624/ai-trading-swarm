@@ -13,7 +13,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-export type Category = "entries" | "exits" | "pauses" | "failures" | "summary";
+export type Category = "entries" | "exits" | "pauses" | "failures" | "summary" | "weekly";
 export interface NotifyPrefs extends Record<Category, boolean> { summary_hour: number; tz: string }
 export interface NotifyConfig {
   public_key: string; prefs: NotifyPrefs; categories: Record<Category, string>;

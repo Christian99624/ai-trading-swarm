@@ -26,6 +26,15 @@ export default function Terminal() {
   const nav = useViews();
   const focus = useStore((s) => s.chartFocus);
   useEffect(() => { if (focus) nav.setView("terminal"); }, [focus]);
+  const weekFocus = useStore((s) => s.weekFocus);
+  useEffect(() => { if (weekFocus) nav.setView("analysis"); }, [weekFocus]);
+  useEffect(() => {
+    // a tapped weekly push opens /?week=YYYY-MM-DD; the address is cleaned so that a reload does not reopen it
+    const week = new URLSearchParams(window.location.search).get("week");
+    if (!week) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(week)) useStore.getState().setWeekFocus(week);
+  }, []);
 
   useEffect(() => {
     initTheme();

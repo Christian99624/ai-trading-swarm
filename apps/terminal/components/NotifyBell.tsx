@@ -5,11 +5,12 @@ import {
   currentSubscription, disablePush, enablePush, isIOS, isStandalone, notifyApi, pushSupported,
   type Category, type NotifyConfig, type NotifyItem, type Summary,
 } from "@/lib/notify";
+import { useStore } from "@/lib/store";
 
 const SEEN_KEY = "notify:seen";
-const CAT_ICON: Record<string, string> = { entries: "↗", exits: "↘", pauses: "⏸", failures: "!", summary: "☀", test: "✓" };
+const CAT_ICON: Record<string, string> = { entries: "↗", exits: "↘", pauses: "⏸", failures: "!", summary: "☀", weekly: "7", test: "✓" };
 const CAT_CLS: Record<string, string> = {
-  entries: "pill-run", exits: "pill-off", pauses: "pill-wait", failures: "pill-no", summary: "pill-ok", test: "pill-ok",
+  entries: "pill-run", exits: "pill-off", pauses: "pill-wait", failures: "pill-no", summary: "pill-ok", weekly: "pill-ok", test: "pill-ok",
 };
 
 function when(ts: string): string {
@@ -73,7 +74,8 @@ export function NotifyBell() {
             <div className="flex items-center border-b border-line px-2">
               <button className="tab" data-active={tab === "feed"} onClick={() => setTab("feed")}>Лента</button>
               <button className="tab" data-active={tab === "settings"} onClick={() => setTab("settings")}>Настройки</button>
-              <button className="ml-auto btn text-accent text-[12px]" onClick={() => { setSummaryOpen(true); setOpen(false); }}>☀ Сводка</button>
+              <button className="ml-auto btn text-accent text-[12px]" onClick={() => { useStore.getState().setWeekFocus("last"); setOpen(false); }}>Неделя</button>
+              <button className="btn text-accent text-[12px]" onClick={() => { setSummaryOpen(true); setOpen(false); }}>☀ Сводка</button>
             </div>
             {tab === "feed" ? <Feed items={items} /> : <div className="max-h-[70vh] overflow-auto"><NotifySettings /></div>}
           </div>
@@ -178,7 +180,7 @@ export function NotifySettings() {
                 )}
               </label>
             ))}
-            <div className="text-[11px] text-dim">Часовой пояс сводки: {cfg.prefs.tz}</div>
+            <div className="text-[11px] text-dim">Недельный отчёт приходит в час сводки. Часовой пояс: {cfg.prefs.tz}</div>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-dim text-[12px] flex-1">Устройств подключено: {cfg.devices.length}</span>
