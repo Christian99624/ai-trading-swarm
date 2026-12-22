@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 import time
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import structlog
 from sqlalchemy import func, select
@@ -55,6 +57,9 @@ def candle_values(c: Candle) -> dict:
                 trades=c.trades)
 
 
+Write = partial[Awaitable[None]]  # one database write, ready to run
+
+
 class MarketDataService:
     def __init__(self) -> None:
         self.cfg = get_settings()
@@ -64,6 +69,8 @@ class MarketDataService:
         self.flows: dict[str, FlowAggregator] = {}
         self._last_pub: dict[str, float] = {}
         self._last_deriv_save: dict[str, float] = {}
+        self._writes: asyncio.Queue[Write] = asyncio.Queue()  # done in order by `writer`, beside the live quotes
+        self._closing: dict[tuple[str, str], datetime] = {}  # closed bars still waiting to be stored
         self._trades: list[dict] = []  # published in batches: one Redis round trip per TRADE_FLUSH_S, not per trade
 
     def _throttle(self, key: str, every_s: float, store: dict[str, float] | None = None) -> bool:
@@ -169,32 +176,60 @@ class MarketDataService:
             agg = self.flows.setdefault(key, FlowAggregator(ev.venue.value, ev.symbol))
             finished = agg.add(ev)
             if finished:
-                await self.save_flow(finished)
+                self._writes.put_nowait(partial(self.save_flow, finished))
             if agg.current and self._throttle(f"flow:{key}", 1.0):
                 await self.bus.publish(S.MD_FLOW, self._flow_dict(agg.current, closed=False), kind="flow")
         elif isinstance(ev, Candle):
             if ev.closed:
-                await self.upsert_candles([ev])
-            await self.bus.publish(S.MD_CANDLES, ev, kind="candle", maxlen=20_000)
+                self._closing[ev.symbol, ev.timeframe] = ev.ts
+                self._writes.put_nowait(partial(self.save_candle, ev))
+            elif (ev.symbol, ev.timeframe) not in self._closing:  # never ahead of the bar before it
+                await self.bus.publish(S.MD_CANDLES, ev, kind="candle", maxlen=20_000)
         elif isinstance(ev, DerivativesSnapshot):
             key = f"{ev.venue.value}:{ev.symbol}"
             if ev.mark_price is not None and self._throttle(f"mark:{key}", 1.0):
                 await self.bus.set_json(S.mark_key(ev.venue.value, ev.symbol), ev, ex=120)
             if self._throttle(key, 60, self._last_deriv_save):
-                async with self.Session() as s:
-                    await s.execute(insert(DerivativesMetricRow).values(
-                        venue=ev.venue.value, symbol=ev.symbol, ts=ev.ts, open_interest=ev.open_interest,
-                        funding_rate=ev.funding_rate, mark_price=ev.mark_price, index_price=ev.index_price,
-                    ).on_conflict_do_nothing())
-                    await s.commit()
+                self._writes.put_nowait(partial(self.save_derivatives, ev))
             if self._throttle(f"deriv:{key}", 1.0):
                 await self.bus.publish(S.MD_DERIVS, ev, kind="derivatives", maxlen=5000)
         elif isinstance(ev, Liquidation):
-            async with self.Session() as s:
-                s.add(LiquidationRow(ts=ev.ts, venue=ev.venue.value, symbol=ev.symbol,
-                                     side=ev.side.value, price=ev.price, qty=ev.qty))
-                await s.commit()
-            await self.bus.publish(S.MD_LIQ, ev, kind="liquidation", maxlen=10_000)
+            self._writes.put_nowait(partial(self.save_liquidation, ev))
+
+    async def save_candle(self, c: Candle) -> None:
+        """A closed bar is announced only once it is stored: the agents read the history back from the database."""
+        try:
+            await self.upsert_candles([c])
+            await self.bus.publish(S.MD_CANDLES, c, kind="candle", maxlen=20_000)
+        finally:
+            if self._closing.get((c.symbol, c.timeframe)) == c.ts:
+                del self._closing[c.symbol, c.timeframe]
+
+    async def save_derivatives(self, ev: DerivativesSnapshot) -> None:
+        async with self.Session() as s:
+            await s.execute(insert(DerivativesMetricRow).values(
+                venue=ev.venue.value, symbol=ev.symbol, ts=ev.ts, open_interest=ev.open_interest,
+                funding_rate=ev.funding_rate, mark_price=ev.mark_price, index_price=ev.index_price,
+            ).on_conflict_do_nothing())
+            await s.commit()
+
+    async def save_liquidation(self, ev: Liquidation) -> None:
+        async with self.Session() as s:
+            s.add(LiquidationRow(ts=ev.ts, venue=ev.venue.value, symbol=ev.symbol,
+                                 side=ev.side.value, price=ev.price, qty=ev.qty))
+            await s.commit()
+        await self.bus.publish(S.MD_LIQ, ev, kind="liquidation", maxlen=10_000)
+
+    async def writer(self) -> None:
+        """Database writes in the order they came, so that quotes never wait for the disk."""
+        while True:
+            write = await self._writes.get()
+            try:
+                await write()
+            except Exception as e:
+                log.error("write_failed", kind=write.func.__name__, error=str(e)[:200])
+            if self._writes.qsize() > 500 and self._throttle("writes_backlog", 60):
+                log.warning("writes.backlog", waiting=self._writes.qsize())
 
     async def flush_trades(self) -> None:
         batch, self._trades = self._trades, []
@@ -264,7 +299,8 @@ class MarketDataService:
                 await self.bus.r.set(S.heartbeat_key(name), str(now), ex=30)
 
     async def run(self, venues: list[str] | None = None) -> None:
-        await asyncio.gather(self.trade_flusher(), *(self.run_venue(v) for v in venues or self.cfg.venues))
+        await asyncio.gather(self.trade_flusher(), self.writer(),
+                             *(self.run_venue(v) for v in venues or self.cfg.venues))
 
 
 def run_venues(venues: list[str]) -> None:

@@ -26,7 +26,7 @@ from swarm_core.log import setup_logging
 log = structlog.get_logger("lab")
 ZONE = ZoneInfo("Europe/Amsterdam")
 HOUR = 3
-TIMEOUT_S = 5 * 3600  # per stage
+TIMEOUT_S = 8 * 3600  # per stage
 POLL_S = 2
 MONITOR_S = 1800  # how often live lab strategies are compared with their lab test
 JOB = ["-m", "services.lab.job"]

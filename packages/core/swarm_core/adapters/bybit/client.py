@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -16,7 +17,7 @@ import websockets
 from swarm_core.adapters.base import MarketDataAdapter, MarketEvent
 from swarm_core.adapters.bybit import parse
 from swarm_core.adapters.ws import reconnecting
-from swarm_core.domain.models import TIMEFRAMES, Candle, Instrument, Venue
+from swarm_core.domain.models import TIMEFRAMES, Candle, DerivativesSnapshot, Instrument, OrderBook, Venue
 
 log = structlog.get_logger(__name__)
 
@@ -92,7 +93,7 @@ class BybitLinear(MarketDataAdapter):
         """One WebSocket per `SYMBOLS_PER_WS` symbols, all feeding one queue, so a slow consumer never stops the
         sockets from being read (Bybit drops a connection whose reader falls behind: close code 1006)."""
         syms = [s.upper() for s in symbols]
-        queue: asyncio.Queue[MarketEvent] = asyncio.Queue()
+        queue = EventQueue()
         groups = [syms[i:i + SYMBOLS_PER_WS] for i in range(0, len(syms), SYMBOLS_PER_WS)]
         tasks = [asyncio.create_task(self._ws(g, timeframes, queue, n)) for n, g in enumerate(groups)]
         tasks.append(asyncio.create_task(_report_backlog(queue, "bybit")))
@@ -103,7 +104,7 @@ class BybitLinear(MarketDataAdapter):
             for t in tasks:
                 t.cancel()
 
-    async def _ws(self, syms: list[str], timeframes: list[str], queue: asyncio.Queue[MarketEvent], n: int) -> None:
+    async def _ws(self, syms: list[str], timeframes: list[str], queue: EventQueue, n: int) -> None:
         args = [f"orderbook.{self.depth}.{s}" for s in syms]
         args += [f"publicTrade.{s}" for s in syms]
         args += [f"tickers.{s}" for s in syms]
@@ -125,7 +126,7 @@ class BybitLinear(MarketDataAdapter):
                         continue
                     try:
                         for ev in _route(msg, topic, state):
-                            queue.put_nowait(ev)
+                            queue.put(ev)
                     except _Resync:
                         log.warning("bybit.book_gap", topic=topic)
                         break  # reconnect -> fresh snapshots
@@ -148,6 +149,41 @@ class BybitLinear(MarketDataAdapter):
 
     async def aclose(self) -> None:
         await self.http.aclose()
+
+
+class EventQueue:
+    """Events for one consumer. A book, a ticker or a forming candle that still waits is replaced by the newer one
+    (it keeps its place), so a busy consumer gets the latest price instead of working through old ones.
+    Trades, liquidations and each bar's final candle are all kept."""
+
+    def __init__(self) -> None:
+        self._order: deque[object] = deque()
+        self._latest: dict[object, MarketEvent] = {}
+        self._ready = asyncio.Event()
+
+    @staticmethod
+    def _key(ev: MarketEvent) -> object:
+        if isinstance(ev, OrderBook | DerivativesSnapshot):
+            return type(ev), ev.symbol
+        if isinstance(ev, Candle):
+            return Candle, ev.symbol, ev.timeframe, ev.ts
+        return object()
+
+    def put(self, ev: MarketEvent) -> None:
+        key = self._key(ev)
+        if key not in self._latest:
+            self._order.append(key)
+        self._latest[key] = ev
+        self._ready.set()
+
+    async def get(self) -> MarketEvent:
+        while not self._order:
+            self._ready.clear()
+            await self._ready.wait()
+        return self._latest.pop(self._order.popleft())
+
+    def qsize(self) -> int:
+        return len(self._order)
 
 
 class _Resync(Exception):
@@ -203,7 +239,7 @@ def _route(msg, topic: str, st: _State):
             yield parse.kline_ws(topic, item)
 
 
-async def _report_backlog(queue: asyncio.Queue, name: str) -> None:
+async def _report_backlog(queue: EventQueue, name: str) -> None:
     while True:
         await asyncio.sleep(60)
         if queue.qsize() > 1000:
