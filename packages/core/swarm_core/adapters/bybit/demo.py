@@ -162,9 +162,15 @@ class BybitDemoClient:
                                {"category": "linear", "symbol": symbol, "startTime": start_ms, "limit": limit})
         return res.get("list") or []
 
-    async def closed_pnl(self, symbol: str, limit: int = 10) -> list[dict[str, Any]]:
-        res = await self._call("GET", "/v5/position/closed-pnl",
-                               {"category": "linear", "symbol": symbol, "limit": limit})
+    async def closed_pnl(self, symbol: str | None, limit: int = 10,
+                         start_ms: int | None = None) -> list[dict[str, Any]]:
+        """Closed positions, newest first; ``symbol=None`` lists every coin (Bybit keeps 7 days without startTime)."""
+        q: dict[str, Any] = {"category": "linear", "limit": limit}
+        if symbol:
+            q["symbol"] = symbol
+        if start_ms:
+            q["startTime"] = start_ms
+        res = await self._call("GET", "/v5/position/closed-pnl", q)
         return res.get("list") or []
 
     async def close(self) -> None:

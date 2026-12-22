@@ -34,7 +34,7 @@ export function useTfStats(): Record<string, TfStat> {
 }
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "home" | "terminal" | "analysis" | "lab" | "builder" | "news" | "settings" | `test:${string}`;
+export type View = "home" | "terminal" | "analysis" | "lab" | "simulator" | "builder" | "news" | "settings" | `test:${string}`;
 
 const KEY = "swarm.view.v2";
 const OLD_KEY = "swarm.view.v1";
@@ -73,6 +73,7 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
         <Tab v="terminal">Терминал</Tab>
         <Tab v="analysis">Анализ</Tab>
         <Tab v="lab">Лаборатория</Tab>
+        <Tab v="simulator">Симулятор</Tab>
         <Tab v="builder">Конструктор</Tab>
         <Tab v="news">Новости</Tab>
         <button onClick={() => open(last(tests))} data-active={view.startsWith("test:")} className="topnav-tab shrink-0">Тесты</button>
@@ -117,6 +118,7 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
       <Item v="terminal" icon="◫">Терминал</Item>
       <Item v="analysis" icon="∿">Анализ</Item>
       <Item v="lab" icon="⚗">Лаборатория</Item>
+      <Item v="simulator" icon="◎">Симулятор</Item>
       <Item v="builder" icon="✦">Конструктор</Item>
       <Item v="news" icon="✉">Новости</Item>
       <TestsMenu view={view} tests={tests} open={open} mini={mini} />

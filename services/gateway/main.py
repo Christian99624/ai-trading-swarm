@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -35,6 +37,7 @@ from swarm_core.db.models import (
     RiskLimitsRow,
 )
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
+from swarm_core.lab import run_state as lab_run
 from swarm_core.log import setup_logging
 from swarm_core.notify.store import get_state, put_state
 from swarm_core.prop.hyro import HYRO_CONFIG, Challenge, parse_challenge
@@ -90,6 +93,27 @@ async def prop_hyro_trades(limit: int = 200) -> dict[str, Any]:
     return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
 
 
+@app.get(f"{api}/prop/simulator")
+async def prop_simulator() -> dict[str, Any]:
+    """Would the swarm pass the challenge on history (services/lab/prop_job.py): last report and run status."""
+    path = Path(os.environ.get("LAB_RESULTS_DIR") or "data/lab/results") / "prop-challenge.json"
+    st = await bus.get_json(lab_run.PROP_STATUS) or {"state": "never"}
+    return {"run": st | {"available": bool(await bus.r.exists(lab_run.ALIVE)),
+                         "requested": bool(await bus.r.exists(lab_run.PROP_REQUEST))},
+            "report": json.loads(path.read_text()) if path.exists() else None}
+
+
+@app.post(f"{api}/prop/simulator/run", status_code=202)
+async def prop_simulator_run() -> dict[str, Any]:
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.PROP_STATUS) or {}
+    # the lab does one job at a time: during the nightly run the request waits for its end
+    if st.get("state") == "running" or not await bus.r.set(lab_run.PROP_REQUEST, "user", nx=True, ex=43_200):
+        raise HTTPException(409, "расчёт уже идёт")
+    return {"requested": True}
+
+
 @app.post(f"{api}/prop/hyro/pause")
 async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
     """Switch new trades on the HyroTrader account off / on. Open prop positions still follow the main ones."""
@@ -128,6 +152,7 @@ async def prop_hyro_config_save(body: dict[str, Any]) -> dict[str, Any]:
         await s.commit()
     if before is None or before.get("phase") != c.phase or before.get("initial") != str(c.initial):
         await bus.r.delete("hyro:days", "hyro:eod")
+        await bus.r.set("hyro:days_since", datetime.now(UTC).isoformat())
     return c.as_dict() | {"saved": True}
 
 

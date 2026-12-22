@@ -6,7 +6,7 @@ import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
 import { HomePage } from "@/components/HomePage";
 import { initTheme } from "@/lib/theme";
-import { LabPanel } from "@/components/Lab";
+import { LabPage, SimulatorPage } from "@/components/LabPage";
 import { BuilderPage } from "@/components/BuilderPage";
 import { NewsPage } from "@/components/NewsPage";
 import { TestPage } from "@/components/TestPage";
@@ -70,10 +70,10 @@ export default function Terminal() {
       )}
       {nav.view === "lab" && (
         <div className="flex-1 min-h-0 overflow-auto">
-          <PageHero index="III.01" crumb="ЛАБОРАТОРИЯ / БЭКТЕСТЫ / BYBIT" title="Лаборатория" tail=", проверка стратегий на истории" />
-          <div className="px-6 pb-6 max-md:px-2"><LabPanel /></div>
+          <LabPage />
         </div>
       )}
+      {nav.view === "simulator" && <div className="flex-1 min-h-0 overflow-auto"><SimulatorPage /></div>}
       {nav.view === "builder" && (
         <div className="flex-1 min-h-0 overflow-auto">
           <PageHero index="III.02" crumb="КОНСТРУКТОР / МОИ СТРАТЕГИИ" title="Конструктор стратегий" tail=" · без кода" />
