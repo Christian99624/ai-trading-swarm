@@ -60,6 +60,7 @@ async def lifespan(app: FastAPI):
     s.mails_to = sec.Limiter(5, 3600)
     s.mails_all = sec.Limiter(200, 86400)
     s.catalog = (0.0, {})  # the swarm's strategies, read at most once a minute
+    s.rating = (0.0, [])  # the same for everyone, computed at most once a minute
     s.key_checks = sec.Limiter(10, 3600)
     s.bg = set()
     log.info("accounts_up", owner=bool(s.owner.cfg), signup=signup_open(cfg))
@@ -419,6 +420,26 @@ async def _catalog(db: AsyncSession) -> dict[str, dict]:
     return items
 
 
+class ConnectIn(BaseModel):
+    code: str = Field(max_length=64)
+    on: bool
+
+
+@app.get("/auth/strategies")
+async def strategy_rating(request: Request, response: Response, db: DB) -> dict:
+    """Return and drawdown of each strategy, for signed-in users; the owner sees the same page."""
+    response.headers["Cache-Control"] = "no-store"
+    s = request.app.state
+    if not s.owner.cookie_ok(request.cookies.get(OWNER_COOKIE)):
+        await need_user(request, db)
+    at, items = s.rating
+    if not at or time.monotonic() - at > 60:
+        items = await strategies.rating(db)
+        s.rating = (time.monotonic(), items)
+    return {"days": strategies.DAYS, "min_trades": strategies.MIN_TRADES, "risk_pct": strategies.RISK_PCT,
+            "strategies": items}
+
+
 async def _demo(cfg, db: AsyncSession, row: SiteDemoAccount | None) -> dict:
     out: dict = {"available": bool(cfg.site_keys_public), "server_ip": cfg.site_server_ip or None, "account": None}
     if row is None:
@@ -516,6 +537,14 @@ async def demo_connect(body: DemoIn, user: User, request: Request, db: DB) -> di
     return await _demo(s.cfg, db, row)
 
 
+def _start(cfg, row: SiteDemoAccount) -> None:
+    if not cfg.site_trading:
+        raise HTTPException(503, "Торговля роя пока закрыта")
+    if row.stop_at:
+        raise HTTPException(409, "Рой ещё закрывает сделки. Попробуйте через минуту.")
+    row.trading, row.trading_since = True, now()
+
+
 @app.post("/auth/demo/trading")
 async def demo_trading(body: TradingIn, user: User, request: Request, db: DB) -> dict:
     """Switches the swarm on the user's account on or off (open trades are still followed) and sets the risk."""
@@ -524,11 +553,7 @@ async def demo_trading(body: TradingIn, user: User, request: Request, db: DB) ->
     if row is None:
         raise HTTPException(409, "Сначала подключите демо-счёт")
     if body.on and not row.trading:
-        if not cfg.site_trading:
-            raise HTTPException(503, "Торговля роя пока закрыта")
-        if row.stop_at:
-            raise HTTPException(409, "Рой ещё закрывает сделки. Попробуйте через минуту.")
-        row.trading_since = now()
+        _start(cfg, row)
     row.trading, row.risk_pct, row.daily_loss_pct = body.on, Decimal(body.risk_pct), Decimal(body.daily_loss_pct)
     await db.commit()
     log.info("demo_trading", user=str(user.id), on=body.on, risk=body.risk_pct, daily=body.daily_loss_pct)
@@ -547,6 +572,33 @@ async def demo_strategies(body: StrategiesIn, user: User, request: Request, db: 
     await db.commit()
     log.info("demo_strategies", user=str(user.id), count=None if body.codes is None else len(row.strategies))
     return await _demo(request.app.state.cfg, db, row)
+
+
+@app.post("/auth/demo/strategy")
+async def demo_strategy(body: ConnectIn, user: User, request: Request, db: DB) -> dict:
+    """One button in the rating. Connecting while trading is off starts it with this strategy alone, whatever was
+    ticked before. Disconnecting the last one switches new trades off; open trades are followed to the end."""
+    cfg = request.app.state.cfg
+    known = await _catalog(db)
+    if body.on and body.code not in known:
+        raise HTTPException(409, "Эта стратегия больше не торгует. Обновите страницу.")
+    row = await db.get(SiteDemoAccount, user.id, with_for_update=True)
+    if row is None:
+        raise HTTPException(409, "Сначала подключите демо-счёт")
+    if body.on and not row.trading:
+        _start(cfg, row)
+        row.strategies = [body.code]
+    elif body.on and row.strategies is not None:
+        row.strategies = sorted({*row.strategies, body.code})
+    elif not body.on:
+        left = [c for c in (known if row.strategies is None else row.strategies) if c != body.code]
+        if any(c in known for c in left):
+            row.strategies = sorted(left)
+        else:
+            row.trading = False
+    await db.commit()
+    log.info("demo_strategy", user=str(user.id), code=body.code, on=body.on)
+    return await _demo(cfg, db, row)
 
 
 @app.post("/auth/demo/stop")

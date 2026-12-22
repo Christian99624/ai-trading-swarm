@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -391,3 +391,68 @@ async def test_choose_strategies(site, bybit):
         assert t["chosen"] == ["lab:a"]
         t = (await b.post("/auth/demo/strategies", json={"codes": None})).json()["account"]["trading"]
         assert t["chosen"] is None
+
+
+async def test_rating(site, bybit):
+    t0 = datetime.now(UTC) - timedelta(days=5)
+    old = datetime.now(UTC) - timedelta(days=40)
+    async with site.engine.begin() as c:
+        await c.execute(StrategyRow.__table__.insert(), [
+            {"code": "breakout", "name": "Breakout", "is_enabled": True, "params": {}, "weight": 1},
+            {"code": "lab:js_donchian_stop", "name": "Donchian", "is_enabled": True,
+             "params": {"live": True, "timeframe": "4h"}, "weight": 1},
+            {"code": "lab:cb_12ab34cd", "name": "secret plan", "is_enabled": True, "params": {"live": True},
+             "weight": 1}])
+        await c.execute(DecisionRow.__table__.insert(), [
+            {"id": uuid.uuid4(), "venue": "bybit", "symbol": "S", "timeframe": "5m", "trigger_type": "x",
+             "trigger_payload": {}, "status": "closed", "strategy_code": "breakout", "r_multiple": r, "closed_at": at}
+            # stored out of order: the drawdown must follow the closing time
+            for r, at in ((-1.5, t0 + timedelta(hours=3)), (2, t0), (-1, t0 + timedelta(hours=1)),
+                          (0.5, t0 + timedelta(hours=2)), (50, old))])
+    async with site.browser() as b, site.browser() as boss, site.browser() as anon:
+        assert (await anon.get("/auth/strategies")).status_code == 401
+        await boss.post("/auth/login", json={"login": "boss", "password": "owner pass"})
+        assert (await boss.get("/auth/strategies")).status_code == 200
+        await site.register(b)
+        r = await b.get("/auth/strategies")
+        assert "secret plan" not in r.text
+        got = {x["code"]: x for x in r.json()["strategies"]}
+        assert got["breakout"]["demo"] == {"trades": 4, "wins": 2, "return_pct": 0.0, "drawdown_pct": 2.0}
+        assert got["breakout"]["history"]["year_pct"] < 0  # tested in the lab as ag_breakout
+        don = got["lab:js_donchian_stop"]
+        assert (don["timeframe"], don["sides"]) == ("4h", "long")  # its 4h test, not the native 6h one
+        assert don["history"]["drawdown_pct"] == 18.4 and don["demo"]["trades"] == 0
+        assert got["lab:cb_12ab34cd"]["history"] is None
+
+
+async def test_connect_a_strategy_with_one_button(site, bybit):
+    async with site.engine.begin() as c:
+        await c.execute(StrategyRow.__table__.insert(), [
+            {"code": x, "name": x, "is_enabled": x != "off", "params": {}, "weight": 1}
+            for x in ("a", "b", "c", "off")])
+    async with site.browser() as b:
+        await site.register(b)
+
+        async def press(code, on, status=200):
+            r = await b.post("/auth/demo/strategy", json={"code": code, "on": on})
+            assert r.status_code == status, r.text
+            if status == 200:
+                t = r.json()["account"]["trading"]
+                return t["on"], t["chosen"]
+
+        await press("a", True, 409)  # no demo account yet
+        await b.post("/auth/demo", json=KEY)
+        await press("off", True, 409)
+        await b.post("/auth/demo/strategies", json={"codes": ["b", "c"]})
+        assert await press("a", True) == (True, ["a"])  # trading was off: only what the button said
+        assert await press("b", True) == (True, ["a", "b"])
+        assert await press("a", False) == (True, ["b"])
+        assert await press("b", False) == (False, ["b"])  # the last one: no new trades
+        await b.post("/auth/demo/strategies", json={"codes": None})
+        await b.post("/auth/demo/trading", json={"on": True, "risk_pct": "0.5", "daily_loss_pct": "3"})
+        assert await press("a", True) == (True, None)  # all of them already
+        assert await press("a", False) == (True, ["b", "c"])
+        await b.post("/auth/demo/stop")
+        await press("a", True, 409)  # still closing
+        site.app.state.cfg = site.settings.model_copy(update={"site_trading": False})
+        await press("a", True, 503)
