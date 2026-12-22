@@ -62,3 +62,26 @@ Override the program figures with `HYRO_DAILY_DD` / `HYRO_MAX_DD` if your dashbo
    `docker compose -p ai-trading-swarm up -d --no-deps prop-hyro`.
 
 Status: `GET /api/v1/prop/hyro` (Redis `hyro:status`).
+
+## Challenge simulator (Лаборатория → Челлендж)
+
+Answers «would the swarm have passed Two-Step, and in how many days». `services/lab/prop_job.py` takes what trades
+now (live lab strategies with their coins and risk, the agents' setups that are on), replays it on the lab's Bybit
+candles from 2024 and starts a challenge on every day (`swarm_core/prop/simulator.py`), through the same guard the
+live `prop-hyro` service uses. It runs after the nightly lab run and by the button; it places no orders.
+API: `GET /api/v1/prop/simulator`, `POST /api/v1/prop/simulator/run`. Report: `LAB_RESULTS_DIR/prop-challenge.json`.
+
+Rules on top of the drawdown limits above (hyrotrader.com FAQ, checked 22.12.2026): targets +10% then +5%; one UTC
+day counts for at most 40% of the phase target; 4 trading days per phase, each with a closed trade of at least 5% of
+the initial balance that moved at least 1%; 30 days without a trade fail the account.
+
+Read the result with care:
+
+* The strategies were picked on these same years, so the pass rate is optimistic. Neighbouring starts see almost the
+  same market: 700 starts are far fewer than 700 independent attempts.
+* Strategies behind the ML filter are left out (its model was trained on this history), and so are setups without
+  history (liquidations, funding). The agents' consensus vote, the loss cooldowns and the main account's daily loss
+  halt are not replayed.
+* «Уткнулся в защиту»: no HyroTrader limit was broken, but our guard has no room left for new trades.
+* The agents' setups need one nightly lab run after the update (`agent-trades.pkl`); until then they are listed as
+  left out.

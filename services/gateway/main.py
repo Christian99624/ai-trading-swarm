@@ -6,10 +6,13 @@ Run: uvicorn services.gateway.main:app --port 8000
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -34,6 +37,7 @@ from swarm_core.db.models import (
     RiskLimitsRow,
 )
 from swarm_core.domain.models import TIMEFRAMES, OrderRequest, OrderType, Side, Venue
+from swarm_core.lab import run_state as lab_run
 from swarm_core.log import setup_logging
 from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
@@ -75,6 +79,27 @@ async def prop_hyro_status() -> dict[str, Any]:
     """HyroTrader prop sub-account (services/prop_hyro): limits, floors, positions, recent actions."""
     st = await bus.get_json("hyro:status")
     return st or {"enabled": False, "ok": False, "error": "prop-hyro service is not running"}
+
+
+@app.get(f"{api}/prop/simulator")
+async def prop_simulator() -> dict[str, Any]:
+    """Would the swarm pass the challenge on history (services/lab/prop_job.py): last report and run status."""
+    path = Path(os.environ.get("LAB_RESULTS_DIR") or "data/lab/results") / "prop-challenge.json"
+    st = await bus.get_json(lab_run.PROP_STATUS) or {"state": "never"}
+    return {"run": st | {"available": bool(await bus.r.exists(lab_run.ALIVE)),
+                         "requested": bool(await bus.r.exists(lab_run.PROP_REQUEST))},
+            "report": json.loads(path.read_text()) if path.exists() else None}
+
+
+@app.post(f"{api}/prop/simulator/run", status_code=202)
+async def prop_simulator_run() -> dict[str, Any]:
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.PROP_STATUS) or {}
+    # the lab does one job at a time: during the nightly run the request waits for its end
+    if st.get("state") == "running" or not await bus.r.set(lab_run.PROP_REQUEST, "user", nx=True, ex=43_200):
+        raise HTTPException(409, "расчёт уже идёт")
+    return {"requested": True}
 
 
 @app.post(f"{api}/prop/hyro/pause")

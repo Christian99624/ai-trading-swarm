@@ -32,6 +32,8 @@ MONITOR_S = 1800  # how often live lab strategies are compared with their lab te
 JOB = ["-m", "services.lab.job"]
 BUILDER_JOB = ["-m", "services.lab.builder_job"]
 BUILDER_TIMEOUT_S = 1800
+PROP_JOB = ["-m", "services.lab.prop_job"]
+PROP_TIMEOUT_S = 3600
 PARTS = ["1", "2"]  # each stage of the nightly run gets its own TIMEOUT_S
 
 
@@ -50,6 +52,7 @@ class LabService:
         self.bus = Bus(self.cfg.redis_url)
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.job = job or JOB
+        self.prop_job = PROP_JOB
         self.timeout = timeout
         self.load = load or live_set.load_results
         self.status: dict[str, Any] = {}
@@ -178,18 +181,38 @@ class LabService:
 
     async def run_builder(self, sid: str, rec: dict[str, Any], n_trials: int, key: str,
                           st: dict[str, Any]) -> dict[str, Any]:
+        payload = json.dumps({"id": sid, "record": rec, "n_trials": n_trials}).encode()
+        return await self.run_small(BUILDER_JOB, BUILDER_TIMEOUT_S, key, st, payload)
+
+    async def prop_simulation(self) -> None:
+        """Would the swarm pass the prop challenge: after the nightly run and when the dashboard asks."""
+        st: dict[str, Any] = {"state": "running", "progress": 0, "step": "запуск",
+                              "started_at": datetime.now(UTC).isoformat()}
+        await self.bus.set_json(run_state.PROP_STATUS, st)
+        try:
+            st |= await self.run_small(self.prop_job, PROP_TIMEOUT_S, run_state.PROP_STATUS, st)
+        except Exception as e:
+            st |= {"state": "error", "error": str(e)[:300]}
+        st["finished_at"] = datetime.now(UTC).isoformat()
+        await self.bus.set_json(run_state.PROP_STATUS, st)
+        await self.bus.r.delete(run_state.PROP_REQUEST)  # pressed again while it ran
+        log.info("prop_simulation_finished", state=st["state"], error=st.get("error"))
+
+    async def run_small(self, job: list[str], limit_s: float, key: str, st: dict[str, Any],
+                        payload: bytes = b"") -> dict[str, Any]:
+        """A short job in a low-priority child process; its `@{json}` lines go into the status under `key`."""
         low = [*(["ionice", "-c", "3"] if shutil.which("ionice") else []), "nice", "-n", "10"]
-        proc = await asyncio.create_subprocess_exec(*low, sys.executable, *BUILDER_JOB, stdin=asyncio.subprocess.PIPE,
+        proc = await asyncio.create_subprocess_exec(*low, sys.executable, *job, stdin=asyncio.subprocess.PIPE,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                     start_new_session=True, limit=2**20)
         assert proc.stdin and proc.stdout
-        proc.stdin.write(json.dumps({"id": sid, "record": rec, "n_trials": n_trials}).encode())
+        proc.stdin.write(payload)
         await proc.stdin.drain()
         proc.stdin.close()
         tail: list[str] = []
         res: dict[str, Any] = {}
         try:
-            async with asyncio.timeout(BUILDER_TIMEOUT_S):
+            async with asyncio.timeout(limit_s):
                 async for raw in proc.stdout:
                     line = raw.decode(errors="replace").rstrip()
                     if line.startswith("@"):
@@ -199,12 +222,12 @@ class LabService:
                         tail = [*tail, line][-25:]
                 code = await proc.wait()
         except TimeoutError:
-            return {"state": "error", "error": f"тест не уложился в {BUILDER_TIMEOUT_S // 60} мин"}
+            return {"state": "error", "error": f"тест не уложился в {limit_s / 60:g} мин"}
         finally:
             self.kill(proc)
             await proc.wait()
         if code:
-            log.error("builder_test_failed", id=sid, output=tail)
+            log.error("small_job_failed", job=job[-1], output=tail)
             return {"state": "error", "error": tail[-1][:300] if tail else f"код {code}"}
         return res | {"state": "ok"}
 
@@ -230,6 +253,8 @@ class LabService:
             while True:
                 trigger = None
                 await self.builder_tests()
+                if await self.bus.r.getdel(run_state.PROP_REQUEST):
+                    await self.prop_simulation()
                 if await self.bus.r.getdel(run_state.REQUEST):
                     trigger = "user"
                 elif datetime.now(UTC) >= due:
@@ -241,6 +266,7 @@ class LabService:
                         log.error("lab_run_crashed", error=str(e))
                         await self.put(state="error", error=str(e)[:400], step=None)
                     await self.bus.r.delete(run_state.REQUEST)  # pressed again while it ran
+                    await self.prop_simulation()
                     due = next_run(datetime.now(UTC))
                     await self.put(next_run_at=due.isoformat())
                 await asyncio.sleep(POLL_S)

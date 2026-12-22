@@ -227,6 +227,28 @@ export interface BybitDemoStatus {
   positions?: BybitDemoPosition[]; actions?: BybitDemoAction[];
 }
 
+/** /prop/simulator: would the swarm pass the challenge on history (services/lab/prop_job.py). */
+export interface PropVariant {
+  size: number; starts: number; horizon: number; passed: number; failed: number; unfinished: number;
+  reasons: { daily: number; max: number; stopped: number; inactive: number }; failed_phase1: number;
+  days: { p25: number | null; median: number | null; p75: number | null }; phase1_median: number | null;
+  by_day: { days: number; passed: number; failed: number }[];
+}
+export interface PropMonth { month: string; passed: number; failed: number; slow: number; open: number }
+export interface PropReport {
+  generated_at: string; start: string; end: string; source: string; trades: number; lots: boolean; size_mult: number;
+  rules: { initial: number; daily_pct: number; max_pct: number; daily_mode: string; targets: number[]; min_days: number;
+    day_cap: number; risk_cap: number };
+  variants: PropVariant[]; months: PropMonth[];
+  strategies: { code: string; timeframe: string; risk: number; coins: number; trades: number }[];
+  excluded: { code: string; reason: string }[];
+}
+export interface PropSimulator {
+  run: { state: "never" | "running" | "ok" | "error"; available: boolean; requested: boolean; progress?: number;
+    step?: string; error?: string; finished_at?: string };
+  report: PropReport | null;
+}
+
 /** /prop/hyro: HyroTrader prop sub-account (services/prop_hyro). */
 export interface HyroStatus extends BybitDemoStatus {
   dry_run?: boolean; paused?: boolean; program?: string; guard?: "ok" | "block" | "flatten"; guard_reason?: string;

@@ -17,6 +17,7 @@ import asyncio
 import json
 import multiprocessing as mp
 import os
+import pickle
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -147,6 +148,8 @@ def stage(tfs: list[str | None], base_tf: str, end: pd.Timestamp, lo: float, hi:
                 if x is not None and x != "3m":
                     rows[x] |= {c.code: rows[None][c.code] for c in ALL
                                 if c.timeframe == x and not c.code.startswith(AGENTS) and c.code in rows[None]}
+                if x is None and agents:  # the challenge simulator replays them (services.lab.prop_job)
+                    save_agent_trades(out, {c: t for c, t in trades.items() if c.startswith(AGENTS)})
                 if x is None and not lab:
                     add_agents(out, {c: r for c, r in rows[None].items() if c.startswith(AGENTS)})
                 else:
@@ -160,6 +163,13 @@ def _read(out: Path, tf: str | None) -> dict[str, Any] | None:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+
+
+def save_agent_trades(out: Path, trades: dict[str, list[Any]]) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / "agent-trades.tmp"
+    tmp.write_bytes(pickle.dumps(trades))
+    tmp.replace(out / "agent-trades.pkl")
 
 
 def add_agents(out: Path, ag: dict[str, dict[str, Any]]) -> None:
