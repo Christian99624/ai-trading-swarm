@@ -97,6 +97,8 @@ class LabService:
         log.info("lab_run_started", trigger=trigger)
         await self.put(state="running", trigger=trigger, started_at=t0.isoformat(), progress=0, step="запуск",
                        error=None, added=[], stage=1, stages=len(PARTS), stage_errors=[])
+        # only now: between «request gone» and «running» a second press would be accepted
+        await self.bus.r.delete(run_state.REQUEST)
         errors: list[str] = []
         added: list[dict[str, Any]] = []
         for k, part in enumerate(PARTS):
@@ -189,6 +191,7 @@ class LabService:
         st: dict[str, Any] = {"state": "running", "progress": 0, "step": "запуск",
                               "started_at": datetime.now(UTC).isoformat()}
         await self.bus.set_json(run_state.PROP_STATUS, st)
+        await self.bus.r.delete(run_state.PROP_REQUEST)
         try:
             st |= await self.run_small(self.prop_job, PROP_TIMEOUT_S, run_state.PROP_STATUS, st)
         except Exception as e:
@@ -253,9 +256,9 @@ class LabService:
             while True:
                 trigger = None
                 await self.builder_tests()
-                if await self.bus.r.getdel(run_state.PROP_REQUEST):
+                if await self.bus.r.exists(run_state.PROP_REQUEST):
                     await self.prop_simulation()
-                if await self.bus.r.getdel(run_state.REQUEST):
+                if await self.bus.r.exists(run_state.REQUEST):
                     trigger = "user"
                 elif datetime.now(UTC) >= due:
                     trigger = "schedule"
