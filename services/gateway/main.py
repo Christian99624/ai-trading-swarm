@@ -20,16 +20,18 @@ import structlog
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from swarm_core.bus import streams as S
 from swarm_core.db.models import (
     AuditLogRow,
     BalanceSnapshotRow,
     CandleRow,
     DecisionRow,
+    DerivativesMetricRow,
     FillRow,
     FlowBarRow,
     InstrumentRow,
+    LiquidationRow,
     OrderRow,
     PositionRow,
     RiskCheckRow,
@@ -222,6 +224,34 @@ async def flow(venue: Venue, symbol: str, minutes: int = Query(240, le=10080)) -
     return [{"time": int(r.ts.timestamp()), "delta": float(r.delta), "cvd": float(r.cvd)} for r in rows]
 
 
+def is_big_trade(symbol: str, price: Any, qty: Any) -> bool:
+    """A trade worth marking on the tape: 50k USDT on BTC/ETH, 10k on the thinner coins."""
+    return Decimal(str(price)) * Decimal(str(qty)) >= (50_000 if symbol in ("BTCUSDT", "ETHUSDT") else 10_000)
+
+
+@app.get(f"{api}/market/pulse")
+async def pulse(venue: Venue, symbol: str) -> dict[str, Any]:
+    """Funding, open interest against an hour ago and the last hour's liquidations, for the terminal side rail."""
+    now = datetime.now(UTC)
+    hour_ago = now - timedelta(hours=1)
+    snap = await bus.get_json(S.mark_key(venue.value, symbol)) or {}
+    d = DerivativesMetricRow
+    async with Session() as s:
+        oi = select(d.open_interest).where(d.venue == venue.value, d.symbol == symbol, d.open_interest.is_not(None))
+        # the figures are stored once a minute: a gap longer than 10 minutes counts as unknown, not as "no change"
+        last = await s.scalar(oi.where(d.ts >= now - timedelta(minutes=10)).order_by(desc(d.ts)).limit(1))
+        before = await s.scalar(oi.where(d.ts <= hour_ago, d.ts >= hour_ago - timedelta(minutes=10))
+                                .order_by(desc(d.ts)).limit(1))
+        liq = dict((await s.execute(
+            select(LiquidationRow.side, func.sum(LiquidationRow.price * LiquidationRow.qty))
+            .where(LiquidationRow.venue == venue.value, LiquidationRow.symbol == symbol, LiquidationRow.ts >= hour_ago)
+            .group_by(LiquidationRow.side))).all())
+    return {"funding_rate": snap.get("funding_rate"), "open_interest": _d(last),
+            "oi_change_1h": float(last / before - 1) if last is not None and before else None,
+            # a liquidated long is closed by a sell order, a liquidated short by a buy order
+            "liq_long_1h": float(liq.get("sell") or 0), "liq_short_1h": float(liq.get("buy") or 0)}
+
+
 # ---- trading -------------------------------------------------------------------------
 
 
@@ -235,6 +265,11 @@ class OrderIn(BaseModel):
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
     reduce_only: bool = False
+    valid_minutes: int | None = Field(None, ge=1, le=1440)  # limit orders: cancel what is not filled by then
+
+
+def _limit_key(client_order_id: str) -> str:
+    return f"orders:valid_until:{client_order_id}"
 
 
 async def _submit(order: OrderRequest, wait_s: float = 3.0) -> dict[str, Any]:
@@ -258,7 +293,13 @@ async def _submit(order: OrderRequest, wait_s: float = 3.0) -> dict[str, Any]:
 async def place_order(body: OrderIn) -> dict[str, Any]:
     if body.type is OrderType.LIMIT and body.price is None:
         raise HTTPException(400, "limit order requires price")
-    order = OrderRequest(account_id=await default_account(), **body.model_dump(), source="manual")
+    until = None
+    if body.type is OrderType.LIMIT and body.valid_minutes:
+        until = datetime.now(UTC) + timedelta(minutes=body.valid_minutes)
+    order = OrderRequest(account_id=await default_account(), **body.model_dump(exclude={"valid_minutes"}),
+                         source="manual", expires_at=until)
+    if until and cfg.execution_mode == "bybit_demo":  # paper limits rest until cancelled
+        await bus.set_json(_limit_key(order.client_order_id), {"valid_until": until.isoformat()}, ex=2 * 86_400)
     return await _submit(order)
 
 
@@ -292,7 +333,8 @@ async def orders(status: str | None = None, limit: int = Query(200, le=1000)) ->
     for r, strategy in rows:
         d = _order_dict(r) | {"strategy": strategy or None, "valid_until": None}
         if r.type == "limit" and r.status in ("new", "partially_filled"):
-            lim = await bus.get_json(f"agents:limit:{r.client_order_id}")  # a lab limit rests until its bar ends
+            lim = (await bus.get_json(f"agents:limit:{r.client_order_id}")  # a lab limit rests until its bar ends
+                   or await bus.get_json(_limit_key(r.client_order_id)))
             d["valid_until"] = (lim or {}).get("valid_until")
         out.append(d)
     return out
@@ -700,9 +742,10 @@ async def ws(socket: WebSocket) -> None:
             ch = _channel(stream, data)
             if not any(ch == s or ch.startswith(s + ".") for s in subs):
                 continue
-            if stream == S.MD_TRADES:  # thin the tape for the browser: 10/s per symbol
+            if stream == S.MD_TRADES:  # thin the tape for the browser: 10/s per symbol, big trades always pass
                 now = time.monotonic()
-                if now - last_trade_push.get(ch, 0) < 0.1:
+                data["big"] = is_big_trade(data["symbol"], data["price"], data["qty"])
+                if not data["big"] and now - last_trade_push.get(ch, 0) < 0.1:
                     continue
                 last_trade_push[ch] = now
             await socket.send_text(S.dumps({"channel": ch, "kind": kind, "data": data}).decode())

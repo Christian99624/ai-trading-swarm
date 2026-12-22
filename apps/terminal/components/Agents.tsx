@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { AutoAddSwitch, LAB_COINS, LabLiveDialog, RemoveLabDialog } from "@/components/LabLive";
 import { verdictPill } from "@/components/Lab";
 import { api } from "@/lib/api";
-import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
+import { ago, num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { DecisionDetail, NewsFeed, Stance, StrategyInfo } from "@/lib/types";
 
@@ -35,13 +35,6 @@ const STATUS_PILL: Record<string, { cls: string; icon: string }> = {
 export function StatusPill({ status }: { status: string }) {
   const p = STATUS_PILL[status] ?? { cls: "pill-off", icon: "·" };
   return <span className={`pill ${p.cls}`}><span aria-hidden>{p.icon}</span>{STATUS[status] ?? status}</span>;
-}
-
-function ago(ts: string): string {
-  const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
-  if (s < 60) return `${Math.floor(s)}с`;
-  if (s < 3600) return `${Math.floor(s / 60)}м`;
-  return `${Math.floor(s / 3600)}ч`;
 }
 
 // ---- sidebar: Agent Control Center ----------------------------------------------------
