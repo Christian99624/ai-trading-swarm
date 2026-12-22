@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   blankSpec, builderApi, op, type BuilderItem, type BuilderMeta, type Cond, type Operand, type Spec,
 } from "@/lib/builderApi";
+import { slide } from "@/lib/motion";
 
 /** «Конструктор»: the user's own strategies from rule blocks, described in words or assembled by hand,
  *  tested by the lab and put into trading the same way as the lab's strategies. */
@@ -252,7 +253,7 @@ function Check({ item, res, dirty, busy, meta, spec, onLive, onUnlive, onDelete 
       {running && (
         <div className="px-4 pb-3">
           <div className="text-[12px] font-semibold mb-1.5">{t.state === "queued" ? "В очереди" : "Идёт тест"} · {t.step}</div>
-          <div className="h-1.5 rounded-full bg-soft overflow-hidden"><div className="h-full bg-accent transition-all" style={{ width: `${t.progress ?? 3}%` }} /></div>
+          <div className="h-1.5 rounded-full bg-soft overflow-hidden"><div className="bar h-full bg-accent" style={{ width: `${t.progress ?? 3}%` }} /></div>
           <div className="text-[11px] text-dim font-semibold mt-1.5">Бэктест на истории Bybit с 2021 года, с комиссиями. Обычно 1–3 минуты.</div>
         </div>
       )}
@@ -406,7 +407,7 @@ function Seg({ items, value, onChange }: { items: [string, string][]; value: str
   return (
     <div className="flex bg-soft rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, l]) => (
-        <button key={v} onClick={() => onChange(v)} className={`px-3 py-1 rounded-[7px] ${value === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
+        <button key={v} onClick={() => onChange(v)} ref={value === v ? slide : undefined} className={`px-3 py-1 rounded-[7px] ${value === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
       ))}
     </div>
   );
