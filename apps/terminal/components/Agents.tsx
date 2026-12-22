@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { ago, num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { DecisionDetail, NewsFeed, Stance, StrategyInfo } from "@/lib/types";
+import { leaving } from "@/lib/motion";
 
 const STANCE: Record<Stance, { label: string; cls: string }> = {
   long: { label: "LONG", cls: "text-up" },
@@ -219,7 +220,7 @@ export function DecisionTrace() {
   }, [id]);
   if (!id) return null;
   return (
-    <div className="fixed inset-0 bg-[#0f172955] backdrop-blur-[3px] z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
+    <div ref={leaving} className="overlay fixed inset-0 bg-[#0f172955] backdrop-blur-[3px] z-50 flex items-center justify-center" onClick={() => setOpen(null)}>
       <div className="panel !bg-bg w-[880px] max-w-[calc(100vw-12px)] max-h-[85vh] flex flex-col max-md:max-h-[92dvh]" onClick={(e) => e.stopPropagation()}>
         <div className="panel-title">
           Трейс решения {d && `· ${d.symbol} · ${new Date(d.ts).toLocaleString("en-GB")}`}

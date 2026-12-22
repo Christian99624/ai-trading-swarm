@@ -83,12 +83,12 @@ async def test_builder_flow(env):
     lab = (await client.get("/api/v1/lab/results")).json()
     assert B.code_of(sid) in {x["code"] for x in lab["strategies"]}
 
-    if row["verdict"] == "REJECT":  # random candles: force a tradable verdict for the rest of the flow
-        doc = json.loads((tmp / "results.json").read_text())
-        for x in doc["strategies"]:
-            if x["code"] == B.code_of(sid):
-                x["verdict"] = "WATCH"
-        (tmp / "results.json").write_text(json.dumps(doc))
+    # even a REJECT strategy goes into trading when the user asks: the page warns, the user decides
+    doc = json.loads((tmp / "results.json").read_text())
+    for x in doc["strategies"]:
+        if x["code"] == B.code_of(sid):
+            x["verdict"] = "REJECT"
+    (tmp / "results.json").write_text(json.dumps(doc))
 
     live = await client.post(f"/api/v1/builder/{sid}/live", json={})
     assert live.status_code == 201, live.text

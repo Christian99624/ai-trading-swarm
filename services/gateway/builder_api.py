@@ -206,8 +206,6 @@ async def to_live(sid: str, body: LiveBody) -> dict[str, Any]:
         res = _summary(row)
         if row is None or res is None or res.get("version") != rec.get("updated_at"):
             raise HTTPException(409, "сначала протестируйте стратегию с текущими правилами")
-        if row["verdict"] == "REJECT":
-            raise HTTPException(409, "вердикт лаборатории REJECT: в торговлю идут только PASS и WATCH")
         await B.sync(s)
         try:
             e = await live_set.add(s, cfg, code, row, timeframe=None, actor="user",

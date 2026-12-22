@@ -510,3 +510,53 @@ async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch)
     f.main["positions"], f.rows = {}, {}
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def stop_all(f, age_s=0):
+    await f.bus.r.set(M.S.STOP_ALL, (datetime.now(UTC) - timedelta(seconds=age_s)).isoformat())
+
+
+async def test_stop_all_closes_detached_and_hand_opened_trades(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.bus.r.hset(M.S.MANUAL_EXITS, "bybit:SOLUSDT", manual_exit())
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()  # an ordinary close by hand on demo: the prop copy stays
+    await f.bus.set_json(M.S.mark_key("bybit", "BTCUSDT"), {"mark_price": "100"})
+    hand = {"id": "1", "op": "open", "symbol": "BTCUSDT", "side": "buy", "qty": "5", "stop_loss": "98"}
+    assert (await f.command(hand))["ok"]
+    f.client.pos["ETHUSDT"] = {"side": "Buy", "size": D(1)}  # opened on the exchange itself: not ours
+    assert f.client.pos["SOLUSDT"]["size"] > 0
+
+    await stop_all(f)
+    ok, fail = f.client.market, {"SOLUSDT"}
+
+    async def flaky(sym, *a, **kw):
+        if sym in fail:
+            raise RuntimeError("busy")
+        return await ok(sym, *a, **kw)
+
+    f.client.market = flaky
+    await f.sync()
+    assert f.client.pos["BTCUSDT"]["size"] == 0 and f.client.pos["SOLUSDT"]["size"] > 0
+    fail.clear()
+    await f.sync()  # tried again
+    assert f.client.pos["SOLUSDT"]["size"] == 0 and f.client.pos["ETHUSDT"]["size"] == 1
+    await f.sync()
+    # trading resumed: the next trade by hand stays, the press is used up
+    assert (await f.command(hand))["ok"]
+    n = len(f.client.orders)
+    await f.sync()
+    assert len(f.client.orders) == n and f.client.pos["BTCUSDT"]["size"] == 5
+
+
+async def test_stop_all_long_ago_is_not_carried_out(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.command({"id": "1", "op": "protect", "symbol": "SOLUSDT", "stop_loss": "97"})
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT"))
+    t["opened_at"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    await f.bus.r.hset(M.OPEN_TRADES, "SOLUSDT", M.S.dumps(t))
+    await stop_all(f, M.STOP_WINDOW_S + 60)
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] > 0
