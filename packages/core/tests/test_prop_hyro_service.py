@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from swarm_core.bus import streams as S
-from swarm_core.prop.hyro import make_rules
+from swarm_core.prop.hyro import Challenge, make_rules
 
 from services.prop_hyro import main as M
 
@@ -33,6 +33,9 @@ class FakeRedis:
     async def sadd(self, k, v):
         self.sets.setdefault(k, set()).add(v)
 
+    async def scard(self, k):
+        return len(self.sets.get(k, set()))
+
     async def srem(self, k, v):
         self.sets.get(k, set()).discard(v)
 
@@ -44,7 +47,7 @@ class FakeRedis:
         return v.encode() if v is not None else None
 
     async def hset(self, k, f, v):
-        self.hashes.setdefault(k, {})[f] = str(v)
+        self.hashes.setdefault(k, {})[f] = v.decode() if isinstance(v, bytes) else str(v)
 
     async def hdel(self, k, f):
         self.hashes.get(k, {}).pop(f, None)
@@ -107,6 +110,9 @@ class FakeProp:
                              "tp": take_profit}
         return "oid"
 
+    async def closed_pnl(self, sym, limit=10):
+        return [r for r in getattr(self, "closed", []) if r["symbol"] == sym]
+
     async def trading_stop(self, sym, sl, tp):
         self.pos[sym]["sl"], self.pos[sym]["tp"] = sl, tp
 
@@ -123,6 +129,12 @@ def follower(monkeypatch, dry=False, **cfg):
                             hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
     f.bus, f.client = FakeBus(), FakeProp()
     f.rules = make_rules("two_step", D("10000"))
+    f.challenge, f.config_at = Challenge(initial=D("10000")), 0.0
+
+    async def no_config(loop_t):
+        return None
+
+    monkeypatch.setattr(f, "load_config", no_config)
     f.instr, f.turnover, f.leverage_set, f.backoff, f.skipped, f.last_error = {}, {}, set(), {}, {}, None
     f.main = {"equity": "50000", "positions": {}}
     f.rows = {}
@@ -239,3 +251,75 @@ async def test_paused_from_terminal_opens_nothing_but_still_closes(monkeypatch):
     await f.sync()
     assert f.client.orders[-1][:4] == ("SOLUSDT", "Sell", D("10.00"), True)
     assert (await f.bus.get_json(M.STATUS))["paused"] is True
+
+
+@pytest.mark.asyncio
+async def test_progress_in_status_and_trading_day_counted(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    await f.sync()  # progress is read at the start of a pass
+    pr = (await f.bus.get_json(M.STATUS))["progress"]
+    assert pr["days_traded"] == 1 and pr["min_days"] == 4 and D(pr["target_amount"]) == D("1000")
+
+
+@pytest.mark.asyncio
+async def test_target_guard_halves_size_near_target(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.client.equity = D("10750")  # 75% of the 1,000 target, made over two days (40% one-day rule kept)
+    await f.bus.r.hset(M.EOD, "2000-01-01", "10400")
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders[0][2] == D("5.00")  # 10 at full size
+    assert (await f.bus.get_json(M.STATUS))["progress"]["risk_mult"] == "0.5"
+
+
+async def test_own_risk_sizes_from_stop_and_keeps_share(monkeypatch):
+    f = follower(monkeypatch)
+    f.challenge = Challenge(initial=D("10000"), risk_pct=D("0.5"))
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}  # entry 100, stop 98
+    await f.sync()
+    # 0.5% of 10,000 = 50 USDT at the stop; 2 + 0.11 fee per coin -> 23.69 (main share would give 10)
+    assert f.client.orders[0][2] == D("23.69")
+    f.rows["bybit:SOLUSDT"] = row(sl="100")  # stop moved to breakeven: the share stays fixed
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "25"}}
+    await f.sync()
+    assert f.client.orders[1][3] is True and f.client.pos["SOLUSDT"]["size"] == D("11.84")
+
+
+async def test_main_share_when_risk_not_set(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders[0][2] == D("10.00")
+
+
+async def test_journal_links_decision_and_books_result(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    r = row()
+    r.decision_id, r.source = uuid.uuid4(), "trend_pullback"
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": r}
+    await f.sync()
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT"))
+    assert t["decision_id"] == str(r.decision_id) and D(t["qty"]) == 10 and t["strategy"] == "trend_pullback"
+    # the prop stop fired on Bybit; its record arrives a pass later
+    f.client.pos["SOLUSDT"]["size"] = D(0)
+    await f.sync()
+    assert await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT") is not None
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    f.client.closed = [{"symbol": "SOLUSDT", "closedSize": "10", "cumEntryValue": "1000", "cumExitValue": "980",
+                        "openFee": "0.55", "closeFee": "0.54", "createdTime": str(now_ms)}]
+    await f.sync()
+    assert await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT") is None
+    done = M.S.loads((await f.bus.r.lrange(M.CLOSED, 0, 0))[0])
+    assert D(done["pnl"]) == D("-21.09") and D(done["exit_price"]) == D("98") and done["decision_id"]

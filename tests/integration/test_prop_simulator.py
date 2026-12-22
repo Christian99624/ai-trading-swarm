@@ -93,6 +93,19 @@ def test_setup_trades_follow_the_live_filters():
     assert setup_trades("ag_breakout", recs, fr, 0.001, 0.01) == []  # costs above the cap
 
 
+def test_challenge_comes_from_the_profile_settings():
+    from services.lab.prop_job import challenge_of, challenge_rules, sim_challenge
+    cfg = get_settings()
+    c = challenge_of(cfg, {"phase": "2", "initial": "10000", "target_pct": "0.06", "risk_pct": "0.5",
+                           "target_guard": False})
+    assert float(challenge_rules(cfg, c).initial) == 10000
+    s = sim_challenge(c)
+    assert s.targets == (0.10, 0.06) and s.own_risk == 0.005 and s.target_guard is False and s.min_days == 4
+    assert sim_challenge(challenge_of(cfg, None)).target_guard is True
+    with pytest.raises(ValueError, match="Two-Step"):
+        challenge_of(cfg, {"program": "one_step"})
+
+
 async def test_ml_filtered_strategy_is_left_out_and_said_so():
     from services.lab.prop_job import collect
     e = {"code": "sa_msb_ob_cf", "timeframe": "5m", "symbols": ["BTCUSDT"], "risk_mult": 0.25}

@@ -34,8 +34,9 @@ from swarm_core.lab.engine import TradeRec, simulate
 from swarm_core.lab.strategies import REGISTRY
 from swarm_core.ml import agent_filters as AF
 from swarm_core.ml import live_filter
+from swarm_core.notify.store import get_state
+from swarm_core.prop import hyro as H
 from swarm_core.prop import simulator as S
-from swarm_core.prop.hyro import Rules, make_rules
 
 REPORT = "prop-challenge.json"
 AGENT_TRADES = "agent-trades.pkl"  # {setup code: [TradeRec]}, written by services.lab.job
@@ -54,12 +55,30 @@ def say(progress: float, step: str) -> None:
     print("@" + json.dumps({"progress": round(progress), "step": step}, ensure_ascii=False), flush=True)
 
 
-def challenge_rules(cfg: Settings) -> Rules:
-    if cfg.hyro_program != "two_step":
-        raise ValueError(f"симулятор знает только Two-Step, а в настройках {cfg.hyro_program}")
-    return make_rules("two_step", cfg.hyro_initial_balance or DEFAULT_SIZE, cfg.hyro_daily_dd, cfg.hyro_max_dd,
-                      daily_mode=cfg.hyro_daily_mode, safety=cfg.hyro_safety, flatten=cfg.hyro_flatten,
-                      risk_cap=cfg.hyro_risk_cap, leverage=cfg.hyro_leverage)
+def challenge_of(cfg: Settings, raw: dict[str, Any] | None) -> H.Challenge:
+    """The challenge from «Настройки профиля» over the .env defaults, as the live prop service reads it."""
+    c = H.parse_challenge(raw or {}, H.Challenge(
+        program=cfg.hyro_program, initial=cfg.hyro_initial_balance or DEFAULT_SIZE, daily_pct=cfg.hyro_daily_dd,
+        max_pct=cfg.hyro_max_dd, daily_mode=cfg.hyro_daily_mode))
+    if c.program != "two_step":
+        raise ValueError(f"симулятор знает только Two-Step, а в настройках {c.program}")
+    return c
+
+
+def sim_challenge(c: H.Challenge) -> S.Challenge:
+    """Both phases from the start; a target typed in the settings belongs to the phase it was typed for."""
+    targets = [float(c.target() if c.phase == p else H.TARGETS["two_step"][p]) for p in ("1", "2")]
+    if min(targets) <= 0:
+        raise ValueError("в настройках челленджа цель 0%: симулятору нечего проверять")
+    return S.Challenge(targets=tuple(targets), min_days=H.MIN_DAYS["two_step"] if c.phase == "funded"
+                       else c.days_needed(), target_guard=c.target_guard,
+                       own_risk=None if c.risk_pct is None else float(c.risk_pct) / 100)
+
+
+def challenge_rules(cfg: Settings, c: H.Challenge) -> H.Rules:
+    return H.make_rules(c.program, c.initial, c.daily_pct, c.max_pct, daily_mode=c.daily_mode,
+                        safety=cfg.hyro_safety, flatten=cfg.hyro_flatten, risk_cap=cfg.hyro_risk_cap,
+                        leverage=cfg.hyro_leverage)
 
 
 async def live_config(cfg: Settings) -> dict[str, Any]:
@@ -70,13 +89,15 @@ async def live_config(cfg: Settings) -> dict[str, Any]:
             entries = [e for e in (await live_set.entries(s, cfg)).values() if e["enabled"]]
             on = set((await s.scalars(select(StrategyRow.code).where(
                 StrategyRow.code.in_(SETUPS), StrategyRow.is_enabled.is_(True)))).all())
+            prop = await get_state(s, H.HYRO_CONFIG)
             # limits are kept per account; the one the user edited last belongs to the account that trades
             row = (await s.scalars(select(RiskLimitsRow).order_by(RiskLimitsRow.updated_at.desc()).limit(1))).first()
     finally:
         await engine.dispose()
     lim = row or cfg
-    return {"entries": entries, "setups": [x for x in SETUPS if x in on], "risk": float(lim.risk_per_trade),
-            "max_open": int(lim.max_open_positions), "max_leverage": float(min(lim.max_leverage, lim.max_exposure))}
+    return {"prop": prop, "entries": entries, "setups": [x for x in SETUPS if x in on],
+            "risk": float(lim.risk_per_trade), "max_open": int(lim.max_open_positions),
+            "max_leverage": float(min(lim.max_leverage, lim.max_exposure))}
 
 
 async def lot_sizes(symbols: list[str]) -> dict[str, float]:
@@ -166,8 +187,9 @@ def collect(live: dict[str, Any], cfg: Settings, frames: dict[str, pd.DataFrame]
 def main() -> None:
     cfg = get_settings()
     out = Path(os.environ["LAB_RESULTS_DIR"])
-    rules = challenge_rules(cfg)
     live = asyncio.run(live_config(cfg))
+    challenge = challenge_of(cfg, live["prop"])
+    rules, ch = challenge_rules(cfg, challenge), sim_challenge(challenge)
     symbols = sorted({s for e in live["entries"] for s in e["symbols"]} | set(cfg.lab_symbols))
     frames: dict[str, pd.DataFrame] = {}
     for k, s in enumerate(symbols):
@@ -185,7 +207,8 @@ def main() -> None:
         lots = asyncio.run(lot_sizes(list(frames)))
     say(65, "старты челленджа")
     book = S.BookLimits(max_open=live["max_open"], max_leverage=live["max_leverage"])
-    doc = S.report(trades, frames, rules, R.OOS_START, end, book=book, current=float(cfg.hyro_size_mult), lots=lots,
+    doc = S.report(trades, frames, rules, R.OOS_START, end, book=book, current=float(cfg.hyro_size_mult), ch=ch,
+                   lots=lots,
                    say=lambda k, n: say(65 + 34 * k / n, f"старты челленджа: вариант {k} из {n}"))
     for u in used:
         u["trades"] = doc["trades_by_strategy"].get(u["code"], 0)
@@ -194,7 +217,8 @@ def main() -> None:
         "program": "two_step", "size_mult": float(cfg.hyro_size_mult),
         "rules": {"initial": float(rules.initial), "daily_pct": float(rules.daily_pct),
                   "max_pct": float(rules.max_pct), "daily_mode": rules.daily_mode,
-                  "targets": list(S.TWO_STEP.targets), "min_days": S.TWO_STEP.min_days, "day_cap": S.TWO_STEP.day_cap,
+                  "targets": list(ch.targets), "min_days": ch.min_days, "day_cap": ch.day_cap,
+                  "target_guard": ch.target_guard, "own_risk": ch.own_risk,
                   "risk_cap": float(rules.risk_cap)},
         "strategies": sorted(used, key=lambda u: -u["trades"]), "excluded": left,
     }

@@ -123,6 +123,19 @@ def test_guard_caps_size_by_risk_room_volume_and_lot():
     assert pnl(lots={"BTCUSDT": 2.0}) == pytest.approx(0.0096)  # 25 -> 24 coins
 
 
+def test_own_risk_and_target_guard_of_the_prop_settings():
+    def curve(trades, days, **kw):
+        ch = S.Challenge(**kw)
+        return S.simulate(S.main_book(trades, S.BookLimits()), S.market(frames(days), T0, ts(days)),
+                          make_rules("two_step", D(INIT)), ch).curve[:, 0]
+    # 0.5% at the stop with fees: 0.005 / (2 + 0.11) x 2 of the price, whatever the main account risked
+    assert curve([trade(0, 102.0, risk=0.01)], 1, own_risk=0.005)[0] - 1 == pytest.approx(0.005 * 2 / 2.11)
+    # +4% a day (4% is the day's cap): 8% of the 10% target after two days, so the third trade is halved
+    big = [trade(d, 108.0) for d in (0, 1)] + [trade(2, 101.0)]
+    plain, guarded = curve(big, 3), curve(big, 3, target_guard=True)
+    assert plain[2] - plain[1] == pytest.approx(0.005) and guarded[2] - guarded[1] == pytest.approx(0.0025)
+
+
 def test_low_turnover_coin_is_capped_at_5_percent():
     fr = frames(1)
     fr["BTCUSDT"]["volume"] = 10.0

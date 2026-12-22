@@ -128,6 +128,8 @@ function Report({ r }: { r: PropReport }) {
             Правила: цели {rules.targets.map((t) => pct(t)).join(" и ")}, просадка {pct(rules.daily_pct)} в день
             ({rules.daily_mode === "swing" ? "от начала дня" : "от максимума дня"}) и {pct(rules.max_pct)} всего, минимум {rules.min_days} торговых
             дня в каждой фазе, один день даёт не больше {pct(rules.day_cap)} цели. Счёт {num(rules.initial, 0)} USDT.
+            Риск на сделку {rules.own_risk == null ? "как на основном счёте" : `${pct(rules.own_risk, 2)} проп-счёта`}, защита
+            цели {rules.target_guard ? "включена" : "выключена"}: берётся из настроек профиля.
           </div>
         </Section>
         <Section title="Что торговало" hint={`${r.trades} ${plural(r.trades, "сделка", "сделки", "сделок")} с ${r.start.slice(0, 10)} по ${r.end.slice(0, 10)}`}>

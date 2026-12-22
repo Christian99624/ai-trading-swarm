@@ -101,9 +101,10 @@ function Card({ label, value, sub, cls = "" }: { label: string; value: string; s
 }
 
 /* Desktop: Equity with today's PnL and how far the risk limits are. */
-function Meter({ label, value, limit, compact = false }: { label: string; value: number; limit: number; compact?: boolean }) {
-  const u = limit ? Math.min(1, value / limit) : 0;
-  const col = u >= 0.8 ? "bg-down" : u >= 0.5 ? "bg-warn" : "bg-up";
+function Meter({ label, value, limit, compact = false, goal = false }: { label: string; value: number; limit: number; compact?: boolean; goal?: boolean }) {
+  const u = limit ? Math.min(1, Math.max(0, value / limit)) : 0;
+  // a loss limit turns red as it fills; a profit target (goal) fills in the accent colour, green when reached
+  const col = goal ? (u >= 1 ? "bg-up" : "bg-accent") : u >= 0.8 ? "bg-down" : u >= 0.5 ? "bg-warn" : "bg-up";
   return (
     <div className={`flex flex-col gap-1 ${compact ? "flex-1 min-w-0" : "w-[170px]"}`}>
       <div className="flex justify-between text-[11px] font-semibold whitespace-nowrap gap-2">
@@ -121,6 +122,7 @@ export function Header() {
   const view = useAccount((s) => s.view);
   const hyro = useAccount((s) => s.hyro);
   const hf = view === "hyro" && hyro?.enabled ? hyroFigures(hyro) : null;
+  const hp = hf ? hyro?.progress ?? null : null;
   const vDayPnl = hf ? hf.dayPnl : dayPnl, vDayPct = hf ? hf.dayPct : dayPct;
   const risk = useRisk();
   const g = (n: string) => risk?.gauges.find((x) => x.name === n);
@@ -141,6 +143,8 @@ export function Header() {
         {hf ? <>
           <Meter label="Дневной лимит" value={hf.dailyUsed} limit={hf.dailyLimit} />
           <Meter label="Общий лимит" value={hf.ddUsed} limit={hf.ddLimit} />
+          {hp && Number(hp.target_amount) > 0 && <Meter goal label={`Цель · дней ${hp.days_traded}/${hp.min_days}`}
+            value={Number(hp.counted_profit) / hf.initial} limit={Number(hp.target_pct)} />}
         </> : <>
           <Meter label="Убыток за день" value={daily ? Number(daily.value) : 0} limit={daily ? Number(daily.limit) : 0} />
           <Meter label="Просадка" value={draw ? Number(draw.value) : 0} limit={draw ? Number(draw.limit) : 0} />
@@ -159,6 +163,8 @@ export function Header() {
             <Card label="Equity, USDT" value={num(hf.equity)} sub={`старт ${num(hf.initial, 0)}`} />
             <Card label="PnL за день" value={signed(hf.dayPnl)} sub={pct(hf.dayPct)} cls={pnlClass(hf.dayPnl)} />
             <Card label="Итог челленджа" value={signed(hf.total)} sub={pct(hf.totalPct)} cls={pnlClass(hf.total)} />
+            {hp && Number(hp.target_amount) > 0 && <Card label="Цель этапа" value={hp.passed ? "пройдена" : `${(Number(hp.done ?? 0) * 100).toFixed(0)}%`}
+              sub={`дней ${hp.days_traded}/${hp.min_days}`} cls={hp.passed ? "text-up" : "text-accent"} />}
             <Card label="Дневной лимит" value={`${(hf.dailyUsed * 100).toFixed(2)}%`} sub={`из ${(hf.dailyLimit * 100).toFixed(0)}%`} cls={hf.dailyUsed > hf.dailyLimit / 2 ? "text-warn" : ""} />
             <Card label="Общий лимит" value={`${(hf.ddUsed * 100).toFixed(2)}%`} sub={`из ${(hf.ddLimit * 100).toFixed(0)}%`} cls={hf.ddUsed > hf.ddLimit / 2 ? "text-warn" : ""} />
             <Card label="Нереализ." value={signed(hyro.unrealized_pnl ?? 0)} sub={`${(hyro.positions ?? []).length} поз.`} cls={pnlClass(hyro.unrealized_pnl)} />

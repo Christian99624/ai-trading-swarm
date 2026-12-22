@@ -5,8 +5,10 @@ import { StatusPill } from "@/components/Agents";
 import { CoinLink } from "@/components/CoinLink";
 import { PendingLimits } from "@/components/BottomTabs";
 import { PageHero } from "@/components/Brand";
+import { PropHome } from "@/components/HomeProp";
 import { api } from "@/lib/api";
 import { num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
+import { useAccount } from "@/lib/account";
 import { reconcile } from "@/lib/reconcile";
 import { useStore } from "@/lib/store";
 import type { AnalyticsSummary, DecisionDetail, DecisionSummary, Position, Stance } from "@/lib/types";
@@ -22,10 +24,10 @@ const agentName = (c: string) => AGENT_NAME[c] ?? c;
 /** The home feed lists trades only: positions that are open or already closed. */
 const OPEN = new Set(["submitted", "executed", "open"]);
 const isTrade = (d: DecisionSummary) => OPEN.has(d.status) || d.status === "closed";
-const STATUS_FILTER: [string, string][] = [["trades", "Все сделки"], ["open", "Открытые"], ["closed", "Закрытые"]];
-const PERIODS: [number, string][] = [[1, "24ч"], [7, "7д"], [30, "30д"]];
+export const STATUS_FILTER: [string, string][] = [["trades", "Все сделки"], ["open", "Открытые"], ["closed", "Закрытые"]];
+export const PERIODS: [number, string][] = [[1, "24ч"], [7, "7д"], [30, "30д"]];
 
-function ago(ts: string): string {
+export function ago(ts: string): string {
   const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
   if (s < 60) return "сейчас";
   if (s < 3600) return `${Math.floor(s / 60)} мин`;
@@ -40,13 +42,19 @@ function votes(d: DecisionSummary): [number, number] {
   return [voting.filter((s) => s.stance === d.side).length, voting.length];
 }
 
-const sideCls = (s: string | null) => (s === "long" || s === "buy" ? "text-up" : s === "short" || s === "sell" ? "text-down" : "text-dim");
-const sideLabel = (s: string | null) => (s === "long" || s === "buy" ? "LONG" : s === "short" || s === "sell" ? "SHORT" : "—");
+export const sideCls = (s: string | null) => (s === "long" || s === "buy" ? "text-up" : s === "short" || s === "sell" ? "text-down" : "text-dim");
+export const sideLabel = (s: string | null) => (s === "long" || s === "buy" ? "LONG" : s === "short" || s === "sell" ? "SHORT" : "—");
 
 // ---- page ------------------------------------------------------------------------------
 
-/** "Главная": the swarm's live decisions as a block-explorer feed, with the path of the selected one. */
+/** "Главная" of the account chosen in the header: the swarm's main account or the HyroTrader prop. */
 export function HomePage() {
+  const prop = useAccount((s) => s.view === "hyro" && !!s.hyro?.enabled);
+  return prop ? <PropHome /> : <MainHome />;
+}
+
+/** The main account: the swarm's live decisions as a block-explorer feed, with the path of the selected one. */
+function MainHome() {
   const decisions = useStore((s) => s.decisions);
   const [sel, setSel] = useState<string | null>(null);
   const [status, setStatus] = useState("trades");
@@ -168,7 +176,7 @@ function SwarmLimits() {
   );
 }
 
-function Select({ label, value, onChange, items }: {
+export function Select({ label, value, onChange, items }: {
   label: string; value: string; onChange: (v: string) => void; items: [string, string][];
 }) {
   return (
@@ -284,7 +292,7 @@ function Link({ split }: { split: boolean }) {
   );
 }
 
-function DecisionPath({ id, live }: { id: string; live?: DecisionSummary }) {
+export function DecisionPath({ id, live }: { id: string; live?: DecisionSummary }) {
   const [d, setD] = useState<DecisionDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const open = useStore((s) => s.setOpenDecision);

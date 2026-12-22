@@ -29,7 +29,7 @@ import pandas as pd
 
 from swarm_core.lab.engine import Costs, TradeRec
 from swarm_core.lab.indicators import TF_SECONDS
-from swarm_core.prop.hyro import Rules
+from swarm_core.prop.hyro import GUARD_STEPS, ROUND_TRIP_FEE, Rules
 
 BAR = pd.Timedelta(minutes=15)
 BARS_PER_DAY = 96
@@ -49,6 +49,8 @@ class Challenge:
     qualify_notional: float = 0.05  # of the initial balance
     qualify_move: float = 0.01  # of the trade's value, before fees
     inactivity_days: int = 30
+    target_guard: bool = False  # «Защита цели» of the live service: smaller trades close to the target
+    own_risk: float | None = None  # share of the prop equity lost at the stop; None: the main account's share
 
 
 TWO_STEP = Challenge()
@@ -237,6 +239,17 @@ def simulate(trades: list[SimTrade], mk: Market, rules: Rules, ch: Challenge = T
         end_day[mask] = day
         qty[mask] = 0.0
 
+    def guard_mult(eq: np.ndarray) -> np.ndarray:
+        """Size left by «Защита цели» (hyro.target_guard_mult). Target and days done together end the phase here."""
+        if not ch.target_guard:
+            return np.ones(n)
+        goal = targets[np.minimum(phase, len(targets) - 1)]
+        done = (credited + np.minimum(today + eq - bal, ch.day_cap * goal)) / goal
+        mult = np.ones(n)
+        for step, m in sorted(GUARD_STEPS):
+            mult[done >= float(step)] = float(m)
+        return mult
+
     def close(t: SimTrade) -> None:
         s = t.slot
         q = qty[:, s]
@@ -338,8 +351,12 @@ def simulate(trades: list[SimTrade], mk: Market, rules: Rules, ch: Challenge = T
             room = eq - floor - safety - open_risk
             dist = abs(t.entry - t.stop)
             c = mk.col[t.symbol]
-            want = size * min(t.risk * init / (dist + 2 * t.entry * (COSTS.taker + COSTS.slippage)),
-                              max_leverage * init / t.entry)
+            if ch.own_risk is None:
+                want = size * min(t.risk * init / (dist + 2 * t.entry * (COSTS.taker + COSTS.slippage)),
+                                  max_leverage * init / t.entry)
+            else:
+                want = size * ch.own_risk * eq / (dist + t.entry * float(ROUND_TRIP_FEE))
+            want = want * guard_mult(eq)
             q = np.minimum(want, cap_risk / dist)
             q = np.minimum(q, room / dist)
             q = np.minimum(q, (cap_value - qty @ now) / t.entry)
@@ -413,7 +430,7 @@ def by_month(res: Result, horizon: int = HORIZONS[-1]) -> list[dict[str, Any]]:
 
 
 def report(trades: list[SimTrade], frames: dict[str, pd.DataFrame], rules: Rules, start: pd.Timestamp,
-           end: pd.Timestamp, *, book: BookLimits | None = None, current: float = 1.0,
+           end: pd.Timestamp, *, book: BookLimits | None = None, current: float = 1.0, ch: Challenge = TWO_STEP,
            sizes: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0), lots: dict[str, float] | None = None,
            say: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     """`current`: the size multiplier the prop service runs with now; the monthly figures are for it."""
@@ -424,7 +441,7 @@ def report(trades: list[SimTrade], frames: dict[str, pd.DataFrame], rules: Rules
     horizon = max((h for h in HORIZONS if h <= mk.n // BARS_PER_DAY // 2), default=HORIZONS[0])
     variants, months = [], []
     for k, size in enumerate(sizes):
-        res = simulate(taken, mk, rules, TWO_STEP, size, book.max_leverage, book.max_open, lots)
+        res = simulate(taken, mk, rules, ch, size, book.max_leverage, book.max_open, lots)
         variants.append({"size": size, **summarize(res, horizon)})
         if size == current:
             months = by_month(res, horizon)

@@ -23,6 +23,38 @@ function Gauge({ label, equity, floor, span }: { label: string; equity: number; 
   );
 }
 
+const PHASE: Record<string, string> = { "1": "Этап 1", "2": "Этап 2", funded: "Funded" };
+
+/** Challenge progress: profit vs the phase target (after the 40% one-day rule), trading days, target guard. */
+export function ChallengeProgress({ st, compact = false }: { st: HyroStatus; compact?: boolean }) {
+  const p = st.progress;
+  if (!p) return null;
+  const done = p.done !== null ? Number(p.done) : null;
+  const target = Number(p.target_amount), counted = Number(p.counted_profit);
+  const daysOk = p.days_traded >= p.min_days;
+  return (
+    <div className={compact ? "space-y-1.5 text-[11px]" : "space-y-2 text-[12.5px]"}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">{PHASE[p.phase] ?? p.phase}{target > 0 ? ` · цель ${(Number(p.target_pct) * 100).toFixed(0)}%` : ""}</span>
+        {p.passed ? <span className="pill pill-ok">этап пройден</span>
+          : done !== null && <span className="tabular-nums text-ink2 font-semibold">{(done * 100).toFixed(0)}%</span>}
+      </div>
+      {target > 0 && <>
+        <div className="h-2 rounded-full bg-soft overflow-hidden">
+          <div className={`h-full rounded-full ${p.passed ? "bg-up" : "bg-accent"}`} style={{ width: `${Math.max(2, (done ?? 0) * 100)}%` }} />
+        </div>
+        <div className="flex justify-between text-dim tabular-nums">
+          <span>прибыль {signed(counted)} из {num(target, 0)} USDT</span>
+          <span className={daysOk ? "text-up" : ""}>дней {p.days_traded} / {p.min_days}</span>
+        </div>
+      </>}
+      {target <= 0 && <div className="text-dim tabular-nums">прибыль {signed(p.profit)} USDT · дней {p.days_traded}{p.min_days ? ` / ${p.min_days}` : ""}</div>}
+      {p.consistency_hit && <div className="text-warn">Лучший день {signed(p.best_day)} больше 40% цели ({num(p.consistency_cap ?? 0, 0)}): в зачёт идёт только {num(p.consistency_cap ?? 0, 0)}.</div>}
+      {p.risk_reason && <div className="text-accent">Защита цели: {p.risk_reason}.</div>}
+    </div>
+  );
+}
+
 /** Prop account positions (Bybit sub-account): the swarm's own ones and, dimmed, the ones opened by hand. */
 export function HyroPositionsTable({ st, compact = false }: { st: HyroStatus; compact?: boolean }) {
   const rows = st.positions ?? [];
@@ -68,6 +100,7 @@ function HyroDetails({ st }: { st: HyroStatus }) {
           className={`h-7 px-3 rounded-[8px] border font-semibold text-[11.5px] ${st.paused ? "border-up text-up" : "border-edge text-ink2"}`}>
           {st.paused ? "Включить торговлю" : "Пауза"}</button>
       </div>
+      {st.progress && <div className="rounded-[9px] bg-soft p-2"><ChallengeProgress st={st} compact /></div>}
       {st.dry_run && <div className="text-warn">Режим проверки: ордера не отправляются, видно только что было бы сделано.</div>}
       {st.halt && <div className="text-warn">{st.halt.reason}. {st.halt.until ? `Новые сделки с ${new Date(st.halt.until).toLocaleString("ru-RU")}` : "Новые сделки остановлены до ручного запуска."}</div>}
       {!st.halt && st.guard_reason && <div className="text-warn">{st.guard_reason}</div>}
@@ -83,7 +116,7 @@ function HyroDetails({ st }: { st: HyroStatus }) {
             <span>Риск открытых стопов: {num(st.open_risk ?? 0)}</span>
             <span>Объём: {num(st.gross_notional ?? 0, 0)} / {num(st.rules.max_notional, 0)}</span>
           </div>
-          <div className="text-dim">Сброс дня: {new Date(st.day.reset_at).toLocaleString("ru-RU")} · риск сделки ≤ {(Number(st.rules.risk_cap) * 100).toFixed(1)}% · масштаб ×{st.ratio ?? "—"}</div>
+          <div className="text-dim">Сброс дня: {new Date(st.day.reset_at).toLocaleString("ru-RU")} · {st.challenge?.risk_pct ? `свой риск ${st.challenge.risk_pct.replace(".", ",")}% на сделку` : `масштаб как у основного ×${st.ratio ?? "—"}`} · не больше {(Number(st.rules.risk_cap) * 100).toFixed(1)}%</div>
         </div>
       )}
       <div className="text-dim text-[9px] uppercase">Последние действия</div>

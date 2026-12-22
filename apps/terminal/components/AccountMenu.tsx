@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { fetchMe, type Me, site } from "@/lib/siteApi";
+import { useMe } from "@/lib/me";
+import { site } from "@/lib/siteApi";
+import { Avatar } from "./Avatar";
 
 const WIDTH = 204;
 const LEAVE_MS = 250; // time to cross the gap between the icon and the panel
 
 /** The signed-in account: hovering it shows «Настройки профиля» and «Выйти», a click keeps them open.
- *  `compact` shows the letter only. */
+ *  `compact` shows the avatar only. */
 export function AccountMenu({ onSettings, compact = false, className = "" }: { onSettings: () => void; compact?: boolean; className?: string }) {
-  const [me, setMe] = useState<Me | null>(null);
+  const me = useMe((s) => s.me);
   // fixed position: the sidebar scrolls and would cut the panel off
   const [at, setAt] = useState<React.CSSProperties | null>(null);
   const [pinned, setPinned] = useState(false);
@@ -18,7 +20,7 @@ export function AccountMenu({ onSettings, compact = false, className = "" }: { o
   const first = useRef<HTMLButtonElement>(null);
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
   const close = () => { clearTimeout(leaving.current); setAt(null); setPinned(false); };
-  useEffect(() => { void fetchMe().then(setMe); return () => clearTimeout(leaving.current); }, []);
+  useEffect(() => { void useMe.getState().load(); return () => clearTimeout(leaving.current); }, []);
   useEffect(() => {
     if (!at) return;
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { close(); if (pinned) button.current?.focus(); } };
@@ -54,9 +56,7 @@ export function AccountMenu({ onSettings, compact = false, className = "" }: { o
         onClick={() => { if (pinned) close(); else { if (!at) open(); setPinned(true); } }}
         aria-haspopup="menu" aria-expanded={!!at} aria-label={`Аккаунт ${me.name}`}
         className={`flex items-center gap-2.5 text-left ${compact ? "justify-center" : "w-full p-2.5 rounded-xl bg-panel border border-line hover:border-edge"} ${className}`}>
-        <span className="w-[28px] h-[28px] shrink-0 rounded-[8px] bg-accent text-white grid place-items-center text-[12.5px] font-extrabold" aria-hidden>
-          {me.name.slice(0, 1).toUpperCase()}
-        </span>
+        <Avatar me={me} />
         {!compact && <>
           <span className="min-w-0 leading-tight">
             <span className="block font-bold truncate">{me.name}</span>

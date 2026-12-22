@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroStatus, PropSimulator, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroStatus, PropSimulator, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, HyroConfig, HyroTrade,
 } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -43,6 +43,9 @@ export const api = {
   venues: () => req<VenueStatus[]>("/venues"),
   bybitDemo: () => req<BybitDemoStatus>("/bybit-demo"),
   hyro: () => req<HyroStatus>("/prop/hyro"),
+  hyroConfig: () => req<HyroConfig>("/prop/hyro/config"),
+  hyroConfigSave: (c: Partial<HyroConfig>) => req<HyroConfig>("/prop/hyro/config", { method: "POST", body: JSON.stringify(c) }),
+  hyroTrades: (limit = 200) => req<{ open: HyroTrade[]; closed: HyroTrade[] }>(`/prop/hyro/trades?limit=${limit}`),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   propSimulator: () => req<PropSimulator>("/prop/simulator"),
   propSimulatorRun: () => req<unknown>("/prop/simulator/run", { method: "POST" }),

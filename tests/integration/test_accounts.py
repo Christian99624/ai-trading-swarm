@@ -25,6 +25,7 @@ from swarm_core.db.models import (
     SiteTrade,
     SiteUser,
     StrategyRow,
+    SystemState,
 )
 
 from tests.integration.conftest import TEST_DB
@@ -32,7 +33,7 @@ from tests.integration.conftest import TEST_DB
 PW = "long enough password"
 PRIVATE, PUBLIC = keybox.new_pair()
 TABLES = [m.__table__ for m in (SiteUser, SiteCode, SiteSession, SiteDemoAccount, SiteTrade,
-                                DecisionRow, StrategyRow)]
+                                DecisionRow, StrategyRow, SystemState)]
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ async def site(tmp_path, monkeypatch):
     try:
         async with eng.begin() as c:
             await c.run_sync(lambda x: Base.metadata.create_all(x, tables=TABLES))
-            await c.execute(text("TRUNCATE site_users, site_codes, strategies, decisions CASCADE"))
+            await c.execute(text("TRUNCATE site_users, site_codes, strategies, decisions, system_state CASCADE"))
     except OSError:
         pytest.skip("postgres not running")
     f = tmp_path / "secret.json"
@@ -246,7 +247,7 @@ async def test_me_tells_owner_from_user(site):
     async with site.browser() as boss, site.browser() as ann:
         await site.register(ann)
         await boss.post("/auth/login", json={"login": "boss", "password": "owner pass"})
-        assert (await boss.get("/auth/me")).json() == {"role": "owner", "name": "boss"}
+        assert (await boss.get("/auth/me")).json() == {"role": "owner", "name": "boss", "avatar": None}
         me = (await ann.get("/auth/me")).json()
         assert (me["role"], me["name"]) == ("user", "ann@mail.com")
         assert (await boss.get("/auth/demo")).status_code == 401
@@ -391,3 +392,18 @@ async def test_choose_strategies(site, bybit):
         assert t["chosen"] == ["lab:a"]
         t = (await b.post("/auth/demo/strategies", json={"codes": None})).json()["account"]["trading"]
         assert t["chosen"] is None
+
+
+async def test_avatar_is_kept_per_account(site):
+    look, other = {"color": "violet", "icon": "bolt"}, {"color": "green", "icon": "letter"}
+    async with site.browser() as anon, site.browser() as ann, site.browser() as boss:
+        assert (await anon.post("/auth/avatar", json=look)).status_code == 401
+        await site.register(ann)
+        await boss.post("/auth/login", json={"login": "boss", "password": "owner pass"})
+        assert (await ann.post("/auth/avatar", json=look)).json() == {"avatar": look}
+        assert (await boss.get("/auth/me")).json()["avatar"] is None
+        assert (await boss.post("/auth/avatar", json=other)).status_code == 200
+        assert (await ann.get("/auth/me")).json()["avatar"] == look
+        assert (await boss.get("/auth/me")).json()["avatar"] == other
+        for bad in ({"color": "url(x)", "icon": "bolt"}, {"color": "blue", "icon": "<svg>"}, {"color": "blue"}):
+            assert (await ann.post("/auth/avatar", json=bad)).status_code == 422
