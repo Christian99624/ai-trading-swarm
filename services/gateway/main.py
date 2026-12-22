@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,8 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
+from swarm_core.accounts import keybox
+from swarm_core.adapters.hyperliquid.signing import address_of
 from swarm_core.bus import streams as S
 from swarm_core.db.models import (
     AuditLogRow,
@@ -138,6 +141,47 @@ async def hyperliquid_trades(limit: int = 200) -> dict[str, Any]:
     opened = [S.loads(v) for v in (await bus.r.hgetall("hl:open_trades")).values()]
     closed = [S.loads(v) for v in await bus.r.lrange("hl:closed", 0, max(1, min(limit, 500)) - 1)]
     return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
+
+
+@app.put(f"{api}/hyperliquid/account")
+async def hyperliquid_account_save(body: dict[str, Any]) -> dict[str, Any]:
+    """Wallet address and API-wallet key from «Настройки профиля». The key is sealed at once: only
+    services/hyperliquid can open it. It is never logged or returned."""
+    address, key = str(body.get("address") or "").strip().lower(), str(body.get("key") or "").strip()
+    if not re.fullmatch(r"0x[0-9a-f]{40}", address):
+        raise HTTPException(422, "адрес кошелька: 0x и 40 символов")
+    if len(key.split()) > 1:
+        raise HTTPException(422, "это похоже на сид-фразу: она здесь не нужна, никому её не показывайте")
+    if not re.fullmatch(r"(0x)?[0-9a-fA-F]{64}", key):
+        raise HTTPException(422, "ключ API-кошелька: 64 символа 0-9 и a-f (можно с 0x)")
+    try:
+        agent = address_of(key)
+    except Exception:
+        raise HTTPException(422, "такого ключа не бывает: скопируйте его ещё раз") from None
+    if agent == address:
+        raise HTTPException(422, "это ключ основного кошелька: нужен ключ API-кошелька с app.hyperliquid.xyz/API")
+    st = await bus.get_json("hl:status") or {}
+    if not st.get("seal_key"):
+        raise HTTPException(503, "сервис Hyperliquid не запущен: ключ не сохранён")
+    sealed = keybox.seal(st["seal_key"], "hyperliquid", {"key": key})
+    async with Session() as s:
+        await put_state(s, "hl:account", {"address": address, "agent": agent, "sealed": sealed})
+        s.add(AuditLogRow(actor="user", action="hyperliquid_account_set", target=address, before={},
+                          after={"agent": agent}))
+        await s.commit()
+    return {"address": address, "agent": agent}
+
+
+@app.delete(f"{api}/hyperliquid/account")
+async def hyperliquid_account_delete() -> dict[str, Any]:
+    if await bus.r.hlen("hl:open_trades"):
+        raise HTTPException(409, "на Hyperliquid есть открытые сделки роя: сначала закройте их")
+    async with Session() as s:
+        await put_state(s, "hl:account", {})
+        s.add(AuditLogRow(actor="user", action="hyperliquid_account_removed", target="hyperliquid", before={},
+                          after={}))
+        await s.commit()
+    return {"ok": True}
 
 
 @app.post(f"{api}/hyperliquid/pause")

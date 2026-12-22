@@ -58,6 +58,7 @@ services:
     <<: *backend
     env_file: [.env, { path: .env.hyperliquid, required: false }]  # its key stays out of the other services
     command: ["python", "-m", "services.hyperliquid.main"]
+    volumes: ["hldata:/hl"]
 
   agents:
     <<: *backend
@@ -146,3 +147,4 @@ volumes:
   pgdata:
   redisdata:
   labdata:
+  hldata:  # seal key for the Hyperliquid API wallet, mounted by that service only

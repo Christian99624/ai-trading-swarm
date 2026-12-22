@@ -17,13 +17,16 @@ Run: python -m services.hyperliquid.main
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import structlog
 from sqlalchemy import select
+from swarm_core.accounts import keybox
 from swarm_core.adapters.hyperliquid import HyperliquidClient, HyperliquidError
 from swarm_core.adapters.hyperliquid.client import coin_of, round_price, round_size
 from swarm_core.bus import streams as S
@@ -33,11 +36,15 @@ from swarm_core.db.models import PositionRow
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.demo.follower import paper_net_by_symbol
 from swarm_core.log import setup_logging
+from swarm_core.notify.store import get_state
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("hyperliquid")
 
 STATUS = "hl:status"
+ACCOUNT = "hl:account"  # system_state: {"address", "agent", "sealed"} saved in «Настройки профиля»
+SEAL_OWNER = "hyperliquid"  # bound to the sealed key, see accounts/keybox.py
+FOR = "hl:for"  # address the limits below were counted for ("" = the assumed deposit)
 SINCE = "hl:since"
 TRADES = "hl:open_trades"  # hash symbol -> JSON of the trade this service opened (written before the order is sent)
 CLOSED = "hl:closed"  # list, newest first
@@ -51,11 +58,24 @@ MIN_NOTIONAL = Decimal("10.5")  # exchange minimum 10 USDC, with room for price 
 ROUND_TRIP_COST = Decimal("0.0015")  # 2 x 0.045% taker fee + slippage
 ERROR_BACKOFF_S = 60
 ASSETS_EVERY_S = 3600
+ACCOUNT_EVERY_S = 5
 D0 = Decimal(0)
 
 
 def _d(v: Any) -> Decimal:
     return Decimal(str(v)) if v not in (None, "") else D0
+
+
+def seal_pair(path: Path) -> tuple[str, str]:
+    """(private, public) that seals the API-wallet key. Made on first start; only this service mounts the file."""
+    if not path.exists():
+        private, public = keybox.new_pair()
+        tmp = path.with_suffix(".new")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(f"{private}\n{public}\n")
+        tmp.rename(path)
+    private, public = path.read_text().split()
+    return private, public
 
 
 def entry_size(equity: Decimal, risk_pct: Decimal, price: Decimal, stop: Decimal | None, take: Decimal | None,
@@ -81,6 +101,10 @@ class HyperliquidFollower:
         self.bus = Bus(self.cfg.redis_url)
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.client: HyperliquidClient | None = None
+        self.address: str | None = None
+        self.private = self.public = ""
+        self.account_raw: Any = "unread"
+        self.account_at = -1e9
         self.leverage_set: set[str] = set()
         self.backoff: dict[str, float] = {}
         self.last_error: str | None = None
@@ -91,10 +115,50 @@ class HyperliquidFollower:
     def live(self) -> bool:
         return self.cfg.hl_live_orders
 
+    async def load_account(self) -> bool:
+        """Address and API-wallet key from «Настройки профиля», else from .env. False: nothing to run with."""
+        t = asyncio.get_running_loop().time()
+        if t - self.account_at < ACCOUNT_EVERY_S:
+            return self.client is not None
+        self.account_at = t
+        async with self.Session() as s:
+            raw = await get_state(s, ACCOUNT) or {}
+        if raw == self.account_raw:
+            return self.client is not None
+        old, self.client, c = self.client, None, self.cfg
+        if old:
+            await old.http.aclose()
+        address, key = c.hl_address, c.hl_agent_key
+        try:
+            if raw.get("address"):
+                address, key = raw["address"], keybox.unseal(self.private, SEAL_OWNER, raw["sealed"])["key"]
+            if self.live and not (address and key):
+                raise ValueError("для реальных ордеров подключите кошелёк в настройках профиля")
+            client = HyperliquidClient(address or "0x" + "0" * 40, key, c.hl_testnet)
+        except Exception as e:  # never show the key: eth-account puts it into some error texts
+            ours = type(e) is ValueError and "кошел" in str(e)
+            self.last_error = str(e) if ours else "ключ API-кошелька не читается: введите его ещё раз"
+            self.account_raw = raw
+            return False
+        who = (address or "").lower()
+        before = await self.bus.r.get(FOR)
+        if before is None or before.decode() != who:
+            if await self.bus.r.hgetall(TRADES):
+                self.last_error = "на прежнем кошельке есть открытые сделки роя: сначала закройте их"
+                return False  # not remembered: tried again until they are gone
+            for k in (BASE, DAY, HALT):  # another account: its limits start from its own equity
+                await self.bus.r.delete(k)
+            await self.bus.r.set(FOR, who)
+        self.client, self.address, self.account_raw = client, address, raw
+        self.leverage_set, self.backoff, self.assets_at, self.agent_until = set(), {}, -1e9, None
+        self.last_error = None
+        return True
+
     async def status(self, **kw: Any) -> None:
         c = self.cfg
         await self.bus.set_json(STATUS, {
-            "enabled": c.hl_enabled, "live": c.hl_live_orders, "testnet": c.hl_testnet, "address": c.hl_address or None,
+            "enabled": c.hl_enabled, "live": c.hl_live_orders, "testnet": c.hl_testnet, "address": self.address or None,
+            "seal_key": self.public or None,
             "risk_pct": str(c.hl_risk_pct), "updated": datetime.now(UTC).isoformat()} | kw)
 
     async def record(self, kind: str, symbol: str, side: str, qty: Decimal, ok: bool, detail: str) -> None:
@@ -118,7 +182,7 @@ class HyperliquidFollower:
 
     async def account(self) -> dict[str, Any]:
         assert self.client
-        if not self.cfg.hl_address:
+        if not self.address:
             eq = self.cfg.hl_test_deposit
             return {"equity": eq, "available": eq, "upnl": D0, "positions": {}, "mode": "test"}
         return await self.client.account()
@@ -161,13 +225,13 @@ class HyperliquidFollower:
         loop_t, now = asyncio.get_running_loop().time(), datetime.now(UTC)
         if loop_t - self.assets_at > ASSETS_EVERY_S:
             await cl.load_assets()
-            if self.live:
+            if cl.agent:  # also in check mode: a wrong or expired key shows up before real orders
                 self.agent_until = await cl.agent_until()
             self.assets_at = loop_t
         mids = await cl.mids()
         acc = await self.account()
         pos, equity = acc["positions"], acc["equity"]
-        triggers = await cl.triggers() if c.hl_address else {}
+        triggers = await cl.triggers() if self.address else {}
         lim = await self.limits(equity, now)
         trades = {k.decode(): S.loads(v) for k, v in (await self.bus.r.hgetall(TRADES)).items()}
 
@@ -375,7 +439,7 @@ class HyperliquidFollower:
             halt=lim["halt"],
             day={"start": str(lim["day_start"]), "floor": str(lim["day_floor"]), "hit": lim["day_hit"]},
             base=str(lim["base"]), floor=str(lim["floor"]), daily_loss_pct=str(c.hl_daily_loss_pct),
-            max_loss_pct=str(c.hl_max_loss_pct), agent_until=self.agent_until,
+            max_loss_pct=str(c.hl_max_loss_pct), agent=self.client.agent, agent_until=self.agent_until,
             missing=[s for s in c.symbols if coin_of(s) not in self.client.assets],
             actions=[S.loads(x) for x in await self.bus.r.lrange(ACTIONS, 0, 19)])
 
@@ -391,16 +455,14 @@ class HyperliquidFollower:
         if not c.hl_enabled:
             log.info("hl_disabled")
             await self.idle("выключено (HL_ENABLED=false)")
-        if c.hl_live_orders and not (c.hl_address and c.hl_agent_key):
-            await self.idle("для реальных ордеров нужны адрес счёта и ключ API-кошелька (scripts/hl-keys.sh)")
-        try:
-            self.client = HyperliquidClient(c.hl_address or "0x" + "0" * 40, c.hl_agent_key, c.hl_testnet)
-        except Exception as e:  # never print the key: eth-account puts it into some error texts
-            ours = type(e) is ValueError and "кошел" in str(e)
-            await self.idle(str(e) if ours else "ключ API-кошелька неверного вида")
+        self.private, self.public = seal_pair(Path(c.hl_seal_file))
         log.info("hl_started", live=c.hl_live_orders, testnet=c.hl_testnet, risk_pct=str(c.hl_risk_pct))
         while True:
             try:
+                if not await self.load_account():
+                    await self.status(ok=False, error=self.last_error)
+                    await asyncio.sleep(c.hl_poll_s)
+                    continue
                 await self.sync()
             except Exception as e:
                 self.last_error = str(e) or type(e).__name__

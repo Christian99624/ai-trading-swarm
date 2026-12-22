@@ -58,6 +58,9 @@ export const api = {
     req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
       "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
   hyperliquid: () => req<HlStatus>("/hyperliquid"),
+  hyperliquidConnect: (address: string, key: string) =>
+    req<{ address: string; agent: string }>("/hyperliquid/account", { method: "PUT", body: JSON.stringify({ address, key }) }),
+  hyperliquidDisconnect: () => req<{ ok: boolean }>("/hyperliquid/account", { method: "DELETE" }),
   hyperliquidPause: (paused: boolean) => req<HlStatus>("/hyperliquid/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   propSimulator: () => req<PropSimulator>("/prop/simulator"),

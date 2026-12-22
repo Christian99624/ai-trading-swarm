@@ -39,7 +39,7 @@ export function HyperliquidRow() {
         <span className={`w-3.5 text-center text-dim transition-transform ${open ? "rotate-90" : ""}`}>›</span>
         <span className="flex flex-col leading-tight min-w-0">
           <span className="font-semibold text-[12.5px]">Hyperliquid{st?.testnet ? " · тестовая сеть" : ""}</span>
-          <span className="text-[10.5px] text-dim truncate">{on ? label : "не подключён: scripts/hl-keys.sh"}</span>
+          <span className="text-[10.5px] text-dim truncate">{on ? label : "не подключён"}</span>
         </span>
         <span className="ml-auto tabular-nums font-semibold text-[12.5px]">{on && st?.address && st.equity ? num(st.equity) : "—"}</span>
       </button>
@@ -51,7 +51,7 @@ export function HyperliquidRow() {
               className={`h-7 px-3 rounded-[8px] border font-semibold text-[11.5px] ${st.paused ? "border-up text-up" : "border-edge text-ink2"}`}>
               {st.paused ? "Включить торговлю" : "Пауза"}</button>
           </div>
-          {!st.address && <div className="text-dim">Кошелёк не указан: расчёт идёт на условные {num(st.equity ?? 0, 0)} USDC.</div>}
+          {!st.address && <div className="text-dim">Кошелёк не подключён (Настройки профиля): расчёт идёт на условные {num(st.equity ?? 0, 0)} USDC.</div>}
           {st.halt && <div className="text-warn">{st.halt.reason}</div>}
           {st.error && <div className="text-warn break-words">{st.error}</div>}
           {st.day && <div className="text-dim tabular-nums">Риск {st.risk_pct}% на сделку · день: стоп на {num(st.day.floor)} · всего: стоп на {num(st.floor ?? 0)} USDC</div>}

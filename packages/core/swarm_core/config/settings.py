@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     hl_testnet: bool = False
     hl_address: str | None = None  # the main wallet's public address
     hl_agent_key: str | None = None
+    hl_seal_file: str = "/hl/seal.key"  # opens the key saved in the profile; a volume only this service mounts
     hl_test_deposit: Decimal = Decimal("100")  # USDC assumed while no address is set
     hl_risk_pct: Decimal = Decimal("1")  # % of this account lost at the stop, fees included
     hl_max_positions: int = 3

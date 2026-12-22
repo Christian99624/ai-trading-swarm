@@ -117,6 +117,9 @@ class FakeRedis:
     async def hset(self, k, f, v):
         self.h.setdefault(k, {})[f] = v if isinstance(v, bytes) else str(v).encode()
 
+    async def delete(self, k):
+        self.kv.pop(k, None)
+
     async def hdel(self, k, f):
         self.h.get(k, {}).pop(f, None)
 
@@ -144,6 +147,7 @@ class FakeBus:
 
 class FakeExchange:
     def __init__(self):
+        self.agent = "0xagent"
         self.assets = {"SOL": {"index": 5, "szDecimals": 2, "maxLeverage": 20}}
         self.equity, self.mid = D(100), D(100)
         self.pos: dict[str, D] = {}
@@ -208,11 +212,13 @@ def row(age_s=5, sl="98", tp="106", side="buy"):
 @pytest.fixture
 async def svc(monkeypatch):
     f = M.HyperliquidFollower.__new__(M.HyperliquidFollower)
-    f.cfg = SimpleNamespace(hl_enabled=True, hl_live_orders=True, hl_testnet=False, hl_address=ADDR, hl_leverage=3,
-                            hl_test_deposit=D(100), hl_risk_pct=D(1), hl_max_positions=3, hl_max_notional=D(2),
+    f.cfg = SimpleNamespace(hl_enabled=True, hl_live_orders=True, hl_testnet=False, hl_address=None, hl_agent_key=None,
+                            hl_leverage=3, hl_test_deposit=D(100), hl_risk_pct=D(1), hl_max_positions=3,
+                            hl_max_notional=D(2),
                             hl_daily_loss_pct=D(5), hl_max_loss_pct=D(20), hl_entry_window_s=120,
                             symbols=["SOLUSDT", "TAOUSDT"])
     f.bus, f.client = FakeBus(), FakeExchange()
+    f.address, f.public = ADDR, "pub"
     f.leverage_set, f.backoff, f.last_error, f.assets_at, f.agent_until = set(), {}, None, -1e9, None
     f.main, f.rows, f.kill = {"positions": {}}, {}, False
 
@@ -353,3 +359,103 @@ async def test_exchange_refusal_leaves_no_trade(svc):
     svc.set_main(row())
     await svc.sync()
     assert not svc.bus.r.h[M.TRADES] and "margin" in (await svc.bus.get_json(M.STATUS))["error"]
+
+
+# ---- key saved in «Настройки профиля» ----------------------------------------------------
+
+
+@pytest.fixture
+def saved(svc, tmp_path, monkeypatch):
+    """``svc`` that loads its account for real; ``saved.state`` is what the profile stored."""
+    f = svc
+    f.private, f.public = M.seal_pair(tmp_path / "seal.key")
+    assert M.seal_pair(tmp_path / "seal.key") == (f.private, f.public)  # kept across restarts
+    assert (tmp_path / "seal.key").stat().st_mode & 0o777 == 0o600
+    f.client, f.account_raw, f.account_at, f.state = None, "unread", -1e9, {}
+
+    class NoDb:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return None
+
+    async def get_state(s, key):
+        return f.state
+
+    async def load():
+        f.account_at = -1e9
+        return await f.load_account()
+
+    f.Session = NoDb
+    f.load = load
+    monkeypatch.setattr(M, "get_state", get_state)
+    return f
+
+
+def sealed(f, address=ADDR, key=KEY):
+    return {"address": address, "agent": address_of(key), "sealed": M.keybox.seal(f.public, M.SEAL_OWNER, {"key": key})}
+
+
+async def test_saved_key_is_opened_and_limits_restart_for_the_real_account(saved):
+    f = saved
+    f.cfg.hl_live_orders = False
+    assert await f.load() and f.client.agent is None and f.address is None  # assumed deposit
+    await f.bus.r.set(M.BASE, "100")
+    f.state = sealed(f)
+    assert KEY[2:] not in json.dumps(f.state)
+    assert await f.load() and f.client.agent == address_of(KEY) and f.client.address == ADDR
+    assert await f.bus.r.get(M.BASE) is None
+    await f.bus.r.set(M.BASE, "110")
+    f.state = sealed(f, key="0x" + "11" * 32)  # the key is replaced, the wallet stays
+    assert await f.load() and f.client.agent == address_of("0x" + "11" * 32)
+    assert await f.bus.r.get(M.BASE) == b"110"
+    await f.bus.r.hset(M.TRADES, "SOLUSDT", "{}")
+    f.state = sealed(f, address="0x" + "cd" * 20)
+    assert not await f.load() and "прежнем кошельке" in f.last_error
+
+
+async def test_live_needs_a_wallet_and_a_broken_seal_is_reported(saved):
+    assert not await saved.load() and "подключите кошелёк" in saved.last_error
+    saved.state = sealed(saved) | {"sealed": "v1.AAAA"}
+    assert not await saved.load() and "введите его ещё раз" in saved.last_error
+
+
+async def test_gateway_seals_the_key(monkeypatch):
+    from fastapi import HTTPException
+
+    from services.gateway import main as G
+
+    stored, private_public = {}, M.keybox.new_pair()
+
+    class Db:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        def add(self, row):
+            stored["audit"] = row
+
+        async def commit(self):
+            pass
+
+    async def put_state(s, k, v):
+        stored[k] = v
+
+    async def status(k):
+        return {"seal_key": private_public[1]}
+
+    monkeypatch.setattr(G, "Session", Db)
+    monkeypatch.setattr(G, "put_state", put_state)
+    monkeypatch.setattr(G, "bus", SimpleNamespace(get_json=status))
+    out = await G.hyperliquid_account_save({"address": ADDR.upper().replace("0X", "0x"), "key": KEY[2:]})
+    assert out == {"address": ADDR, "agent": address_of(KEY)}
+    assert KEY[2:] not in str(stored["hl:account"]) + str(stored["audit"].after)
+    assert M.keybox.unseal(private_public[0], "hyperliquid", stored["hl:account"]["sealed"]) == {"key": KEY[2:]}
+    for bad in ({"address": "0x1", "key": KEY}, {"address": ADDR, "key": "word " * 12}, {"address": ADDR, "key": "zz"},
+                {"address": ADDR, "key": "0" * 64}, {"address": address_of(KEY), "key": KEY}):
+        with pytest.raises(HTTPException) as e:
+            await G.hyperliquid_account_save(bad)
+        assert e.value.status_code == 422 and bad["key"] not in e.value.detail

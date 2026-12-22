@@ -304,7 +304,7 @@ export interface HlStatus {
   enabled: boolean; ok: boolean; error?: string | null; live?: boolean; testnet?: boolean; address?: string | null;
   risk_pct?: string; equity?: string; unrealized_pnl?: string; paused?: boolean; kill_switch?: boolean;
   halt?: { reason: string; at: string } | null; day?: { start: string; floor: string; hit: boolean };
-  base?: string; floor?: string; daily_loss_pct?: string; max_loss_pct?: string; agent_until?: number | null;
+  base?: string; floor?: string; daily_loss_pct?: string; max_loss_pct?: string; agent?: string | null; agent_until?: number | null;
   missing?: string[];
   positions?: { symbol: string; side: string; size: string; avg_price?: string | null; value?: string | null;
     unrealized_pnl?: string | null; managed: boolean }[];

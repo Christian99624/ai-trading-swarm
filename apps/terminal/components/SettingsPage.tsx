@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AvatarPicker } from "@/components/Avatar";
 import { PageHero } from "@/components/Brand";
 import { DayCard } from "@/components/DayCard";
+import { HyperliquidSettings } from "@/components/HyperliquidSettings";
 import { NotifySettings } from "@/components/NotifyBell";
 import { OwnerGuide } from "@/components/OwnerGuide";
 import { PropSettings } from "@/components/PropSettings";
@@ -51,6 +52,7 @@ export function SettingsPage({ open }: { open: (v: View) => void }) {
             <Line label="HyroTrader">{hyro?.enabled ? <b className="tabular-nums">{hyro.equity ? `${num(hyro.equity)} USDT` : "—"}</b> : <span className="text-dim">не подключён</span>}</Line>
           </Card>
           <PropSettings />
+          <HyperliquidSettings />
           <Card title="Оформление">
             <Line label="Тема"><div className="w-[190px]"><ThemeToggle wide /></div></Line>
             <div className="max-md:hidden"><Line label="Левое меню">

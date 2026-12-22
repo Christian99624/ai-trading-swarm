@@ -28,13 +28,17 @@ Fees at the base tier: 0.045% per market order, 0.015% per limit order. Withdraw
 Orders are signed by an **API wallet**, a separate key the main wallet approves. It has no funds of its own. The code
 contains no transfer or withdrawal call and refuses the main wallet's own key. The approval lasts at most 180 days;
 the account menu shows the date. Never enter the main wallet's key or seed phrase, and never send any key in chat.
-The key lives in `.env.hyperliquid` on the server, which only this service reads.
+The key is entered in «Настройки профиля» → Hyperliquid.
+The gateway seals it at once (`swarm_core/accounts/keybox.py`) and stores only the sealed form in the database
+(`system_state` `hl:account`); the seal key is in the `hldata` volume, which only this service mounts. The key itself
+is never shown again. Without a saved account the service falls back to `HL_ADDRESS` / `HL_AGENT_KEY` in
+`.env.hyperliquid` (`scripts/hl-keys.sh`). A different wallet address starts the loss limits afresh.
 
 ## Setup
 
 1. Put USDC on Hyperliquid (app.hyperliquid.xyz).
 2. app.hyperliquid.xyz/API: create and authorize an API wallet, and copy its private key.
-3. On the Mac: `bash scripts/hl-keys.sh`. Real orders stay off.
+3. Terminal → «Настройки профиля» → Hyperliquid: wallet address and API-wallet key. Real orders stay off.
 4. Watch the Hyperliquid entry in the account menu: it lists what would be traded and what is skipped.
 5. Real orders: `HL_LIVE_ORDERS=true` in `.env.hyperliquid`, then
    `docker compose -p ai-trading-swarm up -d --no-deps hyperliquid`.
