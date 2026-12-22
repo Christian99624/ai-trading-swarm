@@ -131,6 +131,24 @@ async def test_entry_trend_pullback_long(btc, now):
         assert (await EntryAgent().run(bad)).strategy != "trend_pullback"
 
 
+async def test_entry_breakout_has_a_wide_stop_and_a_far_target(btc, now):
+    """Until 22.12.2026 the stop sat 0.5 ATR of a 5m bar behind the level and lost on every coin of the history."""
+    up = bars_from([100 + 0.1 * math.sin(i) for i in range(70)], spread=0.1)
+    up.append(Bar(ts=70 * 300, open=100.1, high=100.9, low=100.0, close=100.8, volume=40))
+    down = bars_from([100 + 0.1 * math.sin(i) for i in range(70)], spread=0.1)
+    down.append(Bar(ts=70 * 300, open=99.9, high=100.0, low=99.1, close=99.2, volume=40))
+    for bars, level, side in ((up, 100.5, 1), (down, 99.5, -1)):
+        c = ctx_for(btc, now, bars)
+        c.states["1h"] = state(Regime.RANGE, [Level(level, "resistance", 3)])
+        o = await EntryAgent().run(c)
+        assert o.strategy == "breakout" and o.stance is (Stance.LONG if side > 0 else Stance.SHORT)
+        assert side * (o.levels.entry - o.levels.stop_loss) == pytest.approx(D(2), abs=D("0.2"))  # 2 ATR of the 1h bar
+        assert 4.9 < o.levels.rr < 5.1
+        c.opinions["entry"] = o
+        rm = await RiskManagerAgent().run(c)
+        assert next(x for x in rm.data["checks"] if x["rule"] == "stop_distance")["passed"]
+
+
 async def test_entry_range_reversion_short(btc, now):
     closes = [100 + 2 * math.sin(i / 3) for i in range(70)]
     bars = bars_from(closes, spread=0.3)
@@ -293,6 +311,13 @@ async def test_exit_trail_moves_in_steps_and_never_back(btc, now):
                         (first + D("0.001"), "hold")):
         c.managed["stop_loss"] = str(cur)
         assert (await ExitAgent().run(c)).data["action"] == action, cur
+
+
+async def test_exit_holds_a_breakout_only_when_it_was_opened_with_the_far_target(btc, now):
+    bars = bars_from([100 + i * 0.01 for i in range(59)] + [104.0], spread=0.2)
+    for tp, action in (("110", "hold"), ("104.5", "move_stop")):  # the second one was opened under the old rules
+        c = ctx_for(btc, now, bars, managed=managed(now, strategy="breakout", take_profit=tp))
+        assert (await ExitAgent().run(c)).data["action"] == action, tp
 
 
 async def test_exit_lets_trend_setups_run(btc, now):
