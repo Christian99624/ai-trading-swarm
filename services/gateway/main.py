@@ -159,7 +159,8 @@ async def hyperliquid_account_save(body: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         raise HTTPException(422, "такого ключа не бывает: скопируйте его ещё раз") from None
     if agent == address:
-        raise HTTPException(422, "это ключ основного кошелька: нужен ключ API-кошелька с app.hyperliquid.xyz/API")
+        raise HTTPException(422, "адрес и ключ от одного кошелька. В поле адреса нужен основной кошелёк, где лежат "
+                                 "USDC, а ключ от API-кошелька")
     st = await bus.get_json("hl:status") or {}
     if not st.get("seal_key"):
         raise HTTPException(503, "сервис Hyperliquid не запущен: ключ не сохранён")

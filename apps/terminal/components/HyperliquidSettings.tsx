@@ -52,7 +52,7 @@ export function HyperliquidSettings() {
       {st?.enabled && st.error && <div className="text-warn text-[12px] py-2 break-words">{st.error}</div>}
       {form && (
         <form className="grid gap-3 pt-2" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-          <label className="grid gap-1 text-[12px] text-muted">Адрес основного кошелька
+          <label className="grid gap-1 text-[12px] text-muted">Адрес основного кошелька, где лежат USDC (не API-кошелька)
             <input className="input w-full" placeholder="0x…" autoComplete="off" spellCheck={false} autoCapitalize="off"
               value={address} onChange={(e) => setAddress(e.target.value)} /></label>
           <label className="grid gap-1 text-[12px] text-muted">Приватный ключ API-кошелька
