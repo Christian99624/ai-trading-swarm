@@ -13,9 +13,11 @@ import { TestPage } from "@/components/TestPage";
 import { SettingsPage } from "@/components/SettingsPage";
 import { SideNav, TEST_TFS, TfSwitch, TopNav, useViews } from "@/components/TopNav";
 import { DecisionTrace } from "@/components/Agents";
+import { TradeReplay } from "@/components/TradeReplay";
 import { TerminalView } from "@/components/TerminalView";
 import { api } from "@/lib/api";
 import { useLayout } from "@/lib/layout";
+import { useNotes } from "@/lib/notes";
 import { useStore } from "@/lib/store";
 import { hub } from "@/lib/ws";
 
@@ -34,6 +36,7 @@ export default function Terminal() {
     void refresh();
     void refreshStatus();
     void refreshAgents();
+    void useNotes.getState().load();
     const status = setInterval(refreshStatus, 3000);
     const agentsTimer = setInterval(refreshAgents, 15000);
     const offStatus = hub.onStatus(setWs);
@@ -89,6 +92,7 @@ export default function Terminal() {
         </div>
       )}
       </div>
+      <TradeReplay />
       <DecisionTrace />
     </div>
   );

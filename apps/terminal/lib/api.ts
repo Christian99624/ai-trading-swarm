@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HyroStatus, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, TradeNote, TradeReplay, Venue, VenueStatus,
 } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -48,6 +48,10 @@ export const api = {
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
   positions: () => req<Position[]>("/positions"),
   trades: (limit?: number) => req<Position[]>(`/trades${limit ? `?limit=${limit}` : ""}`),
+  tradeReplay: (id: string, tf?: string) => req<TradeReplay>(`/trades/${id}/replay${tf ? `?tf=${tf}` : ""}`),
+  tradeNotes: () => req<{ notes: Record<string, TradeNote>; presets: string[] }>("/trades/notes"),
+  saveTradeNote: (id: string, body: { note: string; tags: string[] }) =>
+    req<TradeNote>(`/trades/${id}/note`, { method: "PUT", body: JSON.stringify(body) }),
   orders: (status?: string) => req<Order[]>(`/orders${status ? `?status=${status}` : ""}`),
   placeOrder: (o: OrderInput) => req<OrderEvent>("/orders", { method: "POST", body: JSON.stringify(o) }),
   cancelOrder: (coid: string) => req<unknown>(`/orders/${coid}`, { method: "DELETE" }),
