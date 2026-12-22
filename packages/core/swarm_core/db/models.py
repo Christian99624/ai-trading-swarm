@@ -405,6 +405,8 @@ class SiteUser(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True)
     password_hash: Mapped[str] = mapped_column(String(200))
     terms_accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    avatar: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(
+        JSONB(none_as_null=True), "postgresql"))  # {"color", "icon"}; None = the first letter on blue
     created_at: Mapped[datetime] = _created()
 
 
