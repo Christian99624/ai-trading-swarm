@@ -28,6 +28,7 @@ CATEGORIES = {
     "pauses": "Автопауза стратегии",
     "failures": "Сбои агентов и остановки торговли",
     "summary": "Утренняя сводка",
+    "weekly": "Недельный отчёт, по понедельникам",
 }
 DEFAULT_PREFS: dict[str, Any] = {**{k: True for k in CATEGORIES}, "summary_hour": 8, "tz": "Europe/Amsterdam"}
 

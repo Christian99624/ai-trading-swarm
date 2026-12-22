@@ -34,6 +34,7 @@ class PrefsIn(BaseModel):
     pauses: bool | None = None
     failures: bool | None = None
     summary: bool | None = None
+    weekly: bool | None = None
     summary_hour: int | None = Field(None, ge=0, le=23)
     tz: str | None = Field(None, max_length=64)
 

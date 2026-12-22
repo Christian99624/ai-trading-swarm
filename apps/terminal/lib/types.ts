@@ -166,6 +166,25 @@ export interface AgentStat {
   votes_against: number; right_against: number;
 }
 
+export interface WeekRow {
+  key: string | number; trades: number; wins: number; net: number; avg_r: number | null;
+  prev_net?: number | null; red_weeks?: number; // strategies only
+}
+export interface WeekTrade {
+  symbol: string; venue: Venue; side: "long" | "short"; strategy: string; net: number; r: number | null;
+  opened_at: string; closed_at: string; reason: string | null;
+}
+type WeekEnds = { best: WeekRow | null; worst: WeekRow | null };
+export interface WeeklyReport {
+  tz: string; week: string; last_day: string; label: string; in_progress: boolean; first_week: string | null;
+  net: number; trades: number; wins: number; win_rate: number | null; profit_factor: number | null;
+  avg_r: number | null; fees: number; prev: { net: number; trades: number } | null;
+  equity_start: number | null; equity_end: number | null; equity_change: number | null; equity_change_pct: number | null;
+  strategies: WeekRow[]; coins: WeekRow[]; hours: WeekRow[]; days: { date: string; net: number; trades: number }[];
+  top: { strategy: WeekEnds; coin: WeekEnds; hour: WeekEnds };
+  best_trade: WeekTrade | null; worst_trade: WeekTrade | null; notes: string[];
+}
+
 export interface LabStats {
   trades: number; win_rate: number | null; profit_factor: number | null; net_pnl: number; return_pct: number;
   cagr?: number | null; max_drawdown: number; sharpe: number | null; avg_rr: number | null; avg_r?: number | null;

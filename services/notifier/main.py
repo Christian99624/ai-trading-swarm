@@ -1,8 +1,8 @@
 """Notifier: pushes to the person's phone (Web Push from the dashboard, no Telegram).
 
 What it sends: entries, exits (stop, take, close), lab auto-pauses, trading halts, services that stop
-answering (and when they come back), agent errors, and the morning summary. Every message also lands in
-the terminal's bell feed (Redis notify:history), so nothing is lost when the phone is not subscribed.
+answering (and when they come back), agent errors, the morning summary and the weekly report. Every message also
+lands in the terminal's bell feed (Redis notify:history), so nothing is lost when the phone is not subscribed.
 
 Run: python -m services.notifier.main
 """
@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import structlog
 from sqlalchemy import func, select
+from swarm_core.analytics import weekly
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
@@ -259,12 +260,38 @@ class Notifier:
         out = await self.build_summary(local)
         await self.deliver("summary", out["push"], "/?summary=1", "summary")
 
+    # ---- weekly report --------------------------------------------------------------
+
+    async def weekly_loop(self) -> None:
+        while True:
+            try:
+                await self.check_weekly(datetime.now(UTC))
+            except Exception as e:
+                log.error("weekly_failed", error=f"{type(e).__name__}: {e}")
+            await asyncio.sleep(30)
+
+    async def check_weekly(self, now: datetime) -> None:
+        """On Monday from the summary hour on (a notifier that was down in that hour still sends it), once a week."""
+        prefs = await store.prefs(self.Session)
+        zone = ZoneInfo(prefs.get("tz") or "Europe/Amsterdam")
+        local = now.astimezone(zone)
+        if local.weekday() != 0 or local.hour < int(prefs.get("summary_hour", 8)):
+            return
+        week = weekly.last_finished(now, zone)
+        key = f"notify:weekly:done:{week}"
+        acc = await self.account()
+        if acc is None or await self.bus.r.exists(key):
+            return
+        out = await weekly.report(self.Session, acc, week, zone, now)
+        if await self.bus.r.set(key, "1", ex=8 * 86400, nx=True):
+            await self.deliver("weekly", M.weekly(out), f"/?week={week}", "weekly")
+
     # ---- requests from the gateway ----------------------------------------------------
 
     async def outbox_loop(self) -> None:
         while True:
             try:
-                got = await self.bus.r.blpop([store.OUTBOX], timeout=5)
+                got = await self.bus.r.blpop([store.OUTBOX], timeout=3)  # redis-py read timeout is 5 s
                 if not got:
                     continue
                 req = json.loads(got[1])
@@ -287,7 +314,7 @@ class Notifier:
         await store.vapid(self.Session)
         log.info("notifier_started", subscriptions=len(await store.subscriptions(self.Session)))
         await asyncio.gather(self.poll_positions(), self.consume_events(), self.health_loop(),
-                             self.summary_loop(), self.outbox_loop())
+                             self.summary_loop(), self.weekly_loop(), self.outbox_loop())
 
 
 def main() -> None:

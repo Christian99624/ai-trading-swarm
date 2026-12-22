@@ -41,6 +41,9 @@ interface State {
   chartFocus: { venue: Venue; symbol: string; n: number } | null;
   openChart: (venue: Venue, symbol: string) => void;
   setOpenDecision: (id: string | null) => void;
+  /** Ask for the weekly report: a date in the week, or "last" for the last finished one. The report clears it. */
+  weekFocus: string | null;
+  setWeekFocus: (week: string | null) => void;
   refreshAgents: () => Promise<void>;
   onAgentAction: (kind: string | undefined, data: any) => void;
   setPortfolio: (p: Portfolio) => void;
@@ -66,6 +69,8 @@ export const useStore = create<State>((set, get) => ({
   openChart: (venue, symbol) => set((st) => ({
     chartFocus: { venue, symbol, n: Math.max(Date.now(), (st.chartFocus?.n ?? 0) + 1) }, selection: { venue, symbol } })),
   setOpenDecision: (openDecision) => set({ openDecision }),
+  weekFocus: null,
+  setWeekFocus: (weekFocus) => set({ weekFocus }),
   refreshAgents: async () => {
     try {
       const [agents, agentSettings, proposals, decisions] = await Promise.all([

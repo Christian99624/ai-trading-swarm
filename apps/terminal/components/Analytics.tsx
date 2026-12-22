@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { DemoVsTest } from "@/components/DemoVsTest";
 import { EquityDaily } from "@/components/EquityDaily";
+import { WeeklyReport } from "@/components/WeeklyReport";
 import { api } from "@/lib/api";
 import { CHART_FONT, applyChartFont } from "@/lib/chartFont";
 import { num, pnlClass, signed } from "@/lib/format";
@@ -45,7 +46,7 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-const TABS = [["overview", "Обзор"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
+const TABS = [["overview", "Обзор"], ["weekly", "Недельный отчёт"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
   ["decisions", "Решения агентов"]] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -56,6 +57,8 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
   const [days, setDays] = useState<number>(30);
   const [source, setSource] = useState<Source>("all");
   const [tab, setTab] = useState<Tab>("overview");
+  const weekFocus = useStore((st) => st.weekFocus);
+  useEffect(() => { if (weekFocus) setTab("weekly"); }, [weekFocus]);
   const [sum, setSum] = useState<AnalyticsSummary | null>(null);
   const [eq, setEq] = useState<EquityPoint[]>([]);
   const [strat, setStrat] = useState<GroupStat[]>([]);
@@ -102,8 +105,10 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
       {hero(
         <div className="flex items-center gap-3 flex-wrap">
           {err && <span className="text-down text-[11px]">{err}</span>}
-          <Seg items={PERIODS} value={days} onChange={setDays} />
-          <Seg items={SOURCES} value={source} onChange={setSource} />
+          {tab !== "weekly" && <>
+            <Seg items={PERIODS} value={days} onChange={setDays} />
+            <Seg items={SOURCES} value={source} onChange={setSource} />
+          </>}
         </div>,
       )}
       <div className="px-6 pb-6 space-y-4 max-md:px-2 max-md:space-y-3">
@@ -162,6 +167,8 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
         )}
 
         {tab === "daily" && <EquityDaily days={days} />}
+
+        {tab === "weekly" && <WeeklyReport />}
 
         {tab === "trades" && (
           <div className="grid grid-cols-[1fr_1.4fr] gap-4 max-xl:grid-cols-1">
