@@ -134,7 +134,8 @@ async def test_a_failed_round_trip_keeps_what_was_not_sent(monkeypatch):
     r.open = ok
     m.on_event(trade(4500))
     await m.out.flush()
-    assert [v["trade_id"] for k, v in r.sent if k == S.MD_TRADES] == [str(i) for i in range(2000, 4501)]
+    # the failed round trip carried one flow bar and 1999 trades
+    assert [v["trade_id"] for k, v in r.sent if k == S.MD_TRADES] == [str(i) for i in range(1999, 4501)]
 
 
 async def test_a_waiting_heartbeat_does_not_outlive_its_venue(monkeypatch):
