@@ -70,6 +70,7 @@ DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
 DAYS = "hyro:days"  # set of UTC dates HyroTrader counts as trading days (closed trade >= 5% of balance, >= 1% move)
 DAYS_SINCE = "hyro:days_since"  # ISO time the current phase's day count starts (set by the gateway on a new phase)
+RESULTS_EVERY_S = 300
 DAYS_EVERY_S = 300
 OPEN_TRADES = "hyro:open_trades"  # hash symbol -> JSON of the prop trade in progress (for «Главная»)
 CLOSED = "hyro:closed"  # list of finished prop trades, newest first (JSON)
@@ -111,7 +112,7 @@ class HyroFollower:
         self.challenge: Challenge | None = None
         self.config_at = -1e9
         self.lock = asyncio.Lock()  # one pass of sync() or one manual command at a time
-        self.days_at = -1e9
+        self.days_at = self.results_at = -1e9
 
     def default_challenge(self) -> Challenge:
         c = self.cfg
@@ -225,6 +226,7 @@ class HyroFollower:
         fl = floors(r, d_start, d_peak)
         prop = {p["symbol"]: p for p in await self.client.positions()}
         await self.settle(prop, now)
+        await self.fill_results(loop_t, now)
         await self.auto_breakeven(prop)
         await self.scan_days(loop_t, now)
 
@@ -700,6 +702,40 @@ class HyroFollower:
         if days:
             await self.bus.r.sadd(DAYS, *sorted(days))
 
+    @staticmethod
+    def trade_result(t: dict[str, Any], recs: list[dict[str, Any]]) -> dict[str, str | None]:
+        """Result after fees and average exit price from Bybit's closed-pnl records of one trade."""
+        size = sum((_d(r.get("closedSize")) for r in recs), Decimal(0))
+        if size <= 0:
+            return {"pnl": None, "exit_price": None}
+        sign = 1 if t["side"] == "buy" else -1
+        pnl = sum((sign * (_d(r.get("cumExitValue")) - _d(r.get("cumEntryValue")))
+                   - _d(r.get("openFee")) - _d(r.get("closeFee")) for r in recs), Decimal(0))
+        return {"pnl": str(pnl),
+                "exit_price": str(sum((_d(r.get("cumExitValue")) for r in recs), Decimal(0)) / size)}
+
+    async def fill_results(self, loop_t: float, now: datetime) -> None:
+        """Finished trades whose record came later than SETTLE_S: look again until Bybit's 7 days are over."""
+        if loop_t - self.results_at < RESULTS_EVERY_S:
+            return
+        assert self.client
+        self.results_at = loop_t
+        for i, raw in enumerate(await self.bus.r.lrange(CLOSED, 0, CLOSED_KEEP - 1)):
+            t = S.loads(raw)
+            closed = datetime.fromisoformat(t["closed_at"])
+            if t.get("pnl") is not None or now - closed > timedelta(days=7):
+                continue
+            since = datetime.fromisoformat(t["opened_at"]).timestamp() * 1000 - 2000
+            try:
+                recs = [r for r in await self.client.closed_pnl(t["symbol"], 50)
+                        if since <= int(r.get("createdTime") or 0) <= closed.timestamp() * 1000]
+            except Exception as e:  # next round
+                log.warning("hyro_closed_pnl_failed", symbol=t["symbol"], error=str(e))
+                continue
+            if (res := self.trade_result(t, recs))["pnl"] is not None:
+                await self.bus.r.lset(CLOSED, i, S.dumps(t | res))  # only this loop pushes to the list
+                log.info("hyro_result_filled", symbol=t["symbol"], pnl=res["pnl"])
+
     async def settle(self, prop: dict[str, dict], now: datetime) -> None:
         """A journaled trade whose prop position is gone is closed: result after fees from Bybit's records."""
         assert self.client
@@ -721,13 +757,7 @@ class HyroFollower:
                     t["gone_at"] = now.isoformat()
                     await self.bus.r.hset(OPEN_TRADES, sym, S.dumps(t))
                 continue
-            sign = 1 if t["side"] == "buy" else -1
-            if size > 0:
-                t["pnl"] = str(sum((sign * (_d(r.get("cumExitValue")) - _d(r.get("cumEntryValue")))
-                                    - _d(r.get("openFee")) - _d(r.get("closeFee")) for r in recs), Decimal(0)))
-                t["exit_price"] = str(sum((_d(r.get("cumExitValue")) for r in recs), Decimal(0)) / size)
-            else:
-                t["pnl"] = t["exit_price"] = None
+            t |= self.trade_result(t, recs)
             t.pop("gone_at", None)
             t["closed_at"] = now.isoformat()
             await self.bus.r.lpush(CLOSED, S.dumps(t))
