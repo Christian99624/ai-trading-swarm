@@ -515,6 +515,14 @@ async def test_closing_own_manual_prop_trade_starts_no_pause(monkeypatch):
     assert await pause_reason(f.bus, HYRO, "SOLUSDT") is None
 
 
+async def test_pause_without_a_journal_entry(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.bus.r.hdel(M.OPEN_TRADES, "SOLUSDT")  # the service restarted between the order and its journal entry
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT")
+
+
 async def test_strategy_exit_on_prop_starts_no_pause(monkeypatch):
     f = follower(monkeypatch)
     await open_sol(f)

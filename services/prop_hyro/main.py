@@ -483,7 +483,9 @@ class HyroFollower:
                 await self.set_manual(sym)
             else:
                 raw = await self.bus.r.hget(OPEN_TRADES, sym)
-                if raw and S.loads(raw).get("strategy") != "manual":  # the swarm's trade, not one opened by hand
+                managed = {m.decode() for m in await self.bus.r.smembers(MANAGED)}
+                # the swarm's trade, not one opened by hand (no journal entry: a restart right after the open)
+                if S.loads(raw).get("strategy") != "manual" if raw else sym in managed:
                     await start_pause(self.bus, HYRO, sym)
         else:
             return {"ok": False, "error": f"неизвестная команда {op}"}
