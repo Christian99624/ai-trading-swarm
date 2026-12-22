@@ -238,6 +238,26 @@ export interface HyroStatus extends BybitDemoStatus {
   day?: { start: string; peak: string; reset_at: string };
   floors?: { daily: string; max: string; nearest: string };
   open_risk?: string; room?: string; gross_notional?: string;
+  challenge?: HyroConfig | null; progress?: HyroProgress | null;
+}
+
+/** A trade on the prop account (/prop/hyro/trades) and the main position / decision it follows. */
+export interface HyroTrade {
+  symbol: string; side: "buy" | "sell"; qty: string; entry: string | null; opened_at: string;
+  position_id: string | null; decision_id: string | null; strategy: string | null;
+  closed_at?: string; pnl?: string | null; exit_price?: string | null;
+}
+
+/** Challenge settings from «Настройки профиля» (/prop/hyro/config); shares of the initial balance. */
+export interface HyroConfig {
+  program: string; phase: "1" | "2" | "funded"; initial: string; target_pct: string; daily_pct: string; max_pct: string;
+  daily_mode: "trailing" | "swing"; min_days: number; target_guard: boolean;
+  risk_pct: string | null; saved?: boolean; // % of prop equity lost at the stop; null: the main account's share
+}
+export interface HyroProgress {
+  phase: string; target_pct: string; target_amount: string; profit: string; profit_pct: string; counted_profit: string;
+  done: string | null; days_traded: number; min_days: number; best_day: string; consistency_cap: string | null;
+  consistency_hit: boolean; passed: boolean; risk_mult: string; risk_reason: string;
 }
 
 /** /analytics/live-vs-lab: a live strategy next to the out-of-sample lab run it trades from. */

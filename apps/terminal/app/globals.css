@@ -31,7 +31,7 @@
 }
 
 /* Dark theme: same layout, deep navy canvas, lighter accent and PnL colours for contrast. */
-html[data-theme="dark"] {
+html[data-theme="dark"], .theme-dark {
   --color-bg: #0b0f17;
   --color-panel: #121826;
   --color-panel2: #171e2d;
@@ -105,6 +105,8 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
 .nav-item[data-active="true"] { background: var(--color-tint); color: var(--color-accent); font-weight: 700; }
 .nav-item .ic { width: 16px; text-align: center; color: var(--color-dim); }
 .nav-item[data-active="true"] .ic { color: var(--color-accent); }
+.nav-mini .nav-item { justify-content: center; gap: 0; padding: 9px 0; }
+.nav-mini .nav-item .ic { font-size: 16px; }
 .nav-group { font-size: 11px; color: var(--color-dim); font-weight: 600; margin: 20px 10px 6px; }
 
 @keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
@@ -127,6 +129,15 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
   table.grid-table { display: block; overflow-x: auto; max-width: 100%; }
   .grid > * { min-width: 0; }
 }
+
+/* Draggable gap between Terminal windows: a small grip, blue while in use. */
+.splitter { touch-action: none; display: flex; align-items: center; justify-content: center; outline: none; }
+.splitter-x { cursor: col-resize; }
+.splitter-y { cursor: row-resize; }
+.splitter::after { content: ""; border-radius: 3px; background: var(--color-faint); opacity: .55; transition: background .15s, opacity .15s; }
+.splitter-x::after { width: 4px; height: 36px; max-height: 60%; }
+.splitter-y::after { width: 36px; height: 4px; max-width: 60%; }
+.splitter:hover::after, .splitter:active::after, .splitter:focus-visible::after { background: var(--color-accent); opacity: 1; }
 
 /* A panel shown inside another card (terminal side rail): no second frame. */
 .embed > .panel, .embed .panel { border: none; box-shadow: none; border-radius: 0; background: transparent; }

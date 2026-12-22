@@ -34,14 +34,20 @@ from swarm_core.db.models import PositionRow
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.demo.follower import Action, paper_net_by_symbol, plan
 from swarm_core.log import setup_logging
+from swarm_core.notify.store import get_state
 from swarm_core.prop.hyro import (
+    HYRO_CONFIG,
     AccountCheck,
+    Challenge,
     Rules,
     check_account,
     day_start,
     floors,
     make_rules,
+    parse_challenge,
     position_risk,
+    progress,
+    risk_ratio,
     size_entry,
 )
 from swarm_core.risk.state import get_kill_switch
@@ -56,6 +62,14 @@ PROTECT = "hyro:protect"  # hash symbol -> "sl|tp" last applied
 ACTIONS = "hyro:actions"  # list, newest first
 DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
+DAYS = "hyro:days"  # set of UTC dates with an order the swarm really sent to the prop account
+OPEN_TRADES = "hyro:open_trades"  # hash symbol -> JSON of the prop trade in progress (for «Главная»)
+CLOSED = "hyro:closed"  # list of finished prop trades, newest first (JSON)
+CLOSED_KEEP = 500
+SETTLE_S = 600  # Bybit's closed-pnl records can lag; after this a trade is closed without them
+RATIO = "hyro:ratio"  # hash symbol -> prop/main qty fixed at the open when the prop has its own risk
+EOD = "hyro:eod"  # hash UTC date -> last equity of that day (best-day / consistency check)
+CONFIG_EVERY_S = 30
 PAUSED = "hyro:paused"  # "1" = the person switched trading on the prop account off in the terminal
 ERROR_BACKOFF_S = 60
 TURNOVER_TTL_S = 600
@@ -78,6 +92,37 @@ class HyroFollower:
         self.backoff: dict[str, float] = {}
         self.skipped: dict[str, str] = {}  # symbol -> main net the skip was for (record once)
         self.last_error: str | None = None
+        self.challenge: Challenge | None = None
+        self.config_at = -1e9
+
+    def default_challenge(self) -> Challenge:
+        c = self.cfg
+        return Challenge(program=c.hyro_program, initial=c.hyro_initial_balance, daily_pct=c.hyro_daily_dd,
+                         max_pct=c.hyro_max_dd, daily_mode=c.hyro_daily_mode)
+
+    def rules_for(self, ch: Challenge) -> Rules:
+        c = self.cfg
+        return make_rules(ch.program, ch.initial, ch.daily_pct, ch.max_pct, daily_mode=ch.daily_mode,
+                          reset_hour_utc=c.hyro_reset_hour_utc, safety=c.hyro_safety, flatten=c.hyro_flatten,
+                          risk_cap=c.hyro_risk_cap, leverage=c.hyro_leverage)
+
+    async def load_config(self, loop_t: float) -> None:
+        """Settings saved in «Настройки профиля» override the .env defaults (read every 30 s)."""
+        if loop_t - self.config_at < CONFIG_EVERY_S and self.challenge is not None:
+            return
+        self.config_at = loop_t
+        async with self.Session() as s:
+            raw = await get_state(s, HYRO_CONFIG)
+        try:
+            ch = parse_challenge(raw or {}, self.default_challenge())
+        except (ValueError, ArithmeticError) as e:
+            self.last_error = f"настройки челленджа: {e}"
+            return
+        if ch != self.challenge:
+            self.rules = self.rules_for(ch)
+            if self.challenge is not None:
+                log.info("hyro_config_changed", **{k: str(v) for k, v in ch.as_dict().items()})
+            self.challenge = ch
 
     async def status(self, **kw: Any) -> None:
         base = {"enabled": self.cfg.hyro_enabled, "dry_run": self.cfg.hyro_dry_run, "program": self.cfg.hyro_program,
@@ -150,14 +195,17 @@ class HyroFollower:
 
     async def sync(self) -> None:
         assert self.client and self.rules
-        r = self.rules
         loop_t = asyncio.get_running_loop().time()
+        await self.load_config(loop_t)
+        r = self.rules
         now = datetime.now(UTC)
         wallet = await self.client.wallet()
         equity = wallet["equity"]
+        await self.bus.r.hset(EOD, now.date().isoformat(), str(equity))
         d_start, d_peak, d0 = await self.day_figures(equity, now)
         fl = floors(r, d_start, d_peak)
         prop = {p["symbol"]: p for p in await self.client.positions()}
+        await self.settle(prop, now)
 
         open_risk = gross = lowcap_val = Decimal(0)
         for sym, p in prop.items():
@@ -191,10 +239,12 @@ class HyroFollower:
         main_net = paper_net_by_symbol(state.get("positions", {}), eligible)
         last_main = {k.decode(): Decimal(v.decode()) for k, v in (await self.bus.r.hgetall(LAST_MAIN)).items()}
         main_eq = _d(state.get("equity"))
-        ratio = (r.initial / main_eq * self.cfg.hyro_size_mult) if main_eq > 0 else Decimal(0)
+        prog = await self.progress(equity)
+        guard_mult = Decimal(prog["risk_mult"]) if prog else Decimal(1)
+        ratio = (r.initial / main_eq * self.cfg.hyro_size_mult * guard_mult) if main_eq > 0 else Decimal(0)
         kill = (await get_kill_switch(self.bus))["on"]
         paused = await self.bus.r.get(PAUSED) == b"1"
-        allow_open = not kill and not paused and halt is None and acc.state == "ok"
+        allow_open = not kill and not paused and halt is None and acc.state == "ok" and guard_mult > 0
 
         for sym in sorted((set(main_net) & set(self.cfg.symbols)) | managed):
             if self.backoff.get(sym, 0) > loop_t:
@@ -207,7 +257,8 @@ class HyroFollower:
                 continue
             row = self._main_row(sym, net, rows)
             fresh = row is not None and (now - row.opened_at).total_seconds() <= self.cfg.hyro_entry_window_s
-            actions = plan(sym, net, last_main.get(sym), size, sym in managed, ratio, inst["lot"], inst["min"],
+            sym_ratio = await self.symbol_ratio(sym, net, size, row, equity, ratio, guard_mult)
+            actions = plan(sym, net, last_main.get(sym), size, sym in managed, sym_ratio, inst["lot"], inst["min"],
                            allow_open and (fresh or size != 0))
             try:
                 opened = False
@@ -219,14 +270,17 @@ class HyroFollower:
                         gross += a.qty * (row.avg_entry if row else Decimal(0))
                         opened = opened or a.kind == "open"
                     await self.execute(a, stop=row.stop_loss if row else None,
-                                       take=row.take_profit if row else None)
+                                       take=row.take_profit if row else None, row=row)
                 if net == 0:
                     self.skipped.pop(sym, None)
                     await self.bus.r.srem(MANAGED, sym)
                     await self.bus.r.hdel(LAST_MAIN, sym)
                     await self.bus.r.hdel(PROTECT, sym)
+                    await self.bus.r.hdel(RATIO, sym)
                 elif sym in managed or opened:
                     await self.bus.r.hset(LAST_MAIN, sym, str(net))
+                    if opened:
+                        await self.bus.r.hset(RATIO, sym, str(sym_ratio))
                     if size != 0 or opened:
                         await self.protect(sym, row)
             except Exception as e:  # keep following the other coins
@@ -250,7 +304,30 @@ class HyroFollower:
             day={"start": str(d_start), "peak": str(d_peak), "reset_at": (d0 + timedelta(days=1)).isoformat()},
             floors={"daily": str(fl.daily), "max": str(fl.max), "nearest": str(fl.nearest)},
             open_risk=str(open_risk), room=str(acc.room), gross_notional=str(gross),
-            positions=positions, actions=actions)
+            positions=positions, actions=actions, challenge=self.challenge.as_dict() if self.challenge else None,
+            progress=prog)
+
+    async def symbol_ratio(self, sym: str, net: Decimal, size: Decimal, row: PositionRow | None, equity: Decimal,
+                           ratio: Decimal, guard_mult: Decimal) -> Decimal:
+        """Prop/main size for one coin: the main account's share, or the prop's own risk from the stop distance.
+
+        With its own risk the share is fixed when the prop position opens (a stop later moved to breakeven
+        must not blow the size up), and partial closes on the main account keep that share."""
+        risk = self.challenge.risk_pct if self.challenge else None
+        if risk is None or net == 0:
+            return ratio
+        if size == 0 or (size > 0) != (net > 0):
+            own = risk_ratio(equity, risk, row.avg_entry, row.stop_loss, net) if row else None
+            return own * guard_mult if own is not None else ratio
+        saved = await self.bus.r.hget(RATIO, sym)
+        return Decimal(saved.decode()) if saved else ratio
+
+    async def progress(self, equity: Decimal) -> dict[str, Any] | None:
+        if self.challenge is None:
+            return None
+        days = await self.bus.r.scard(DAYS)
+        eod = {k.decode(): Decimal(v.decode()) for k, v in (await self.bus.r.hgetall(EOD)).items()}
+        return progress(self.challenge, equity, days, eod)
 
     @staticmethod
     def _main_row(sym: str, net: Decimal, rows: dict[str, PositionRow]) -> PositionRow | None:
@@ -273,7 +350,7 @@ class HyroFollower:
         return Action(a.kind, a.symbol, a.side, dec.qty, a.reduce_only)
 
     async def execute(self, a: Action, stop: Decimal | None = None, take: Decimal | None = None,
-                      detail: str = "") -> None:
+                      detail: str = "", row: PositionRow | None = None) -> None:
         assert self.client
         if self.cfg.hyro_dry_run:
             key = f"{a.kind}:{a.side}:{a.qty}"
@@ -294,8 +371,60 @@ class HyroFollower:
             raise
         await self.record(a.kind, a.symbol, a.side, a.qty, True, f"ордер {oid} {detail}".strip())
         if a.kind == "open":
+            await self.bus.r.sadd(DAYS, datetime.now(UTC).date().isoformat())
             await self.bus.r.sadd(MANAGED, a.symbol)
             await self.bus.r.hset(PROTECT, a.symbol, f"{stop or ''}|{take or ''}")
+        await self.journal(a, row)
+
+    async def journal(self, a: Action, row: PositionRow | None) -> None:
+        """Keep the prop's own trade list: which main position (and decision) each one follows."""
+        if a.kind == "open":
+            t = {"symbol": a.symbol, "side": "buy" if a.side == "Buy" else "sell", "qty": str(a.qty),
+                 "entry": str(row.avg_entry) if row else None, "opened_at": datetime.now(UTC).isoformat(),
+                 "position_id": str(row.id) if row else None,
+                 "decision_id": str(row.decision_id) if row and getattr(row, "decision_id", None) else None,
+                 "strategy": getattr(row, "source", None) if row else None}
+            await self.bus.r.hset(OPEN_TRADES, a.symbol, S.dumps(t))
+        elif a.kind == "add":
+            raw = await self.bus.r.hget(OPEN_TRADES, a.symbol)
+            if raw:
+                t = S.loads(raw)
+                t["qty"] = str(Decimal(t["qty"]) + a.qty)
+                await self.bus.r.hset(OPEN_TRADES, a.symbol, S.dumps(t))
+
+    async def settle(self, prop: dict[str, dict], now: datetime) -> None:
+        """A journaled trade whose prop position is gone is closed: result after fees from Bybit's records."""
+        assert self.client
+        for k, v in (await self.bus.r.hgetall(OPEN_TRADES)).items():
+            sym = k.decode()
+            if sym in prop:
+                continue
+            t = S.loads(v)
+            gone = datetime.fromisoformat(t.get("gone_at") or now.isoformat())
+            since = datetime.fromisoformat(t["opened_at"]).timestamp() * 1000 - 2000
+            try:
+                recs = [r for r in await self.client.closed_pnl(sym, 50) if int(r.get("createdTime") or 0) >= since]
+            except Exception as e:  # try again next pass
+                log.warning("hyro_closed_pnl_failed", symbol=sym, error=str(e))
+                recs = []
+            size = sum((_d(r.get("closedSize")) for r in recs), Decimal(0))
+            if size < Decimal(t["qty"]) and (now - gone).total_seconds() < SETTLE_S:
+                if "gone_at" not in t:
+                    t["gone_at"] = now.isoformat()
+                    await self.bus.r.hset(OPEN_TRADES, sym, S.dumps(t))
+                continue
+            sign = 1 if t["side"] == "buy" else -1
+            if size > 0:
+                t["pnl"] = str(sum((sign * (_d(r.get("cumExitValue")) - _d(r.get("cumEntryValue")))
+                                    - _d(r.get("openFee")) - _d(r.get("closeFee")) for r in recs), Decimal(0)))
+                t["exit_price"] = str(sum((_d(r.get("cumExitValue")) for r in recs), Decimal(0)) / size)
+            else:
+                t["pnl"] = t["exit_price"] = None
+            t.pop("gone_at", None)
+            t["closed_at"] = now.isoformat()
+            await self.bus.r.lpush(CLOSED, S.dumps(t))
+            await self.bus.r.ltrim(CLOSED, 0, CLOSED_KEEP - 1)
+            await self.bus.r.hdel(OPEN_TRADES, sym)
 
     async def protect(self, sym: str, row: PositionRow | None) -> None:
         """Copy the main position's SL/TP (trailing moves, edits on the chart) to the prop position."""
@@ -328,10 +457,9 @@ class HyroFollower:
         if c.live_trading_enabled:
             raise SystemExit("LIVE_TRADING_ENABLED must stay false")
         try:
-            self.rules = make_rules(c.hyro_program, c.hyro_initial_balance, c.hyro_daily_dd, c.hyro_max_dd,
-                                    daily_mode=c.hyro_daily_mode, reset_hour_utc=c.hyro_reset_hour_utc,
-                                    safety=c.hyro_safety, flatten=c.hyro_flatten, risk_cap=c.hyro_risk_cap,
-                                    leverage=c.hyro_leverage)
+            await self.load_config(asyncio.get_running_loop().time())
+            if self.challenge is None:
+                raise ValueError(self.last_error or "настройки челленджа не заданы")
             self.client = BybitDemoClient(c.hyro_api_key or "", c.hyro_api_secret or "")
         except ValueError as e:
             await self.idle(str(e))

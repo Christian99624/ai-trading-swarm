@@ -1,25 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
 import { useIsMobile } from "@/lib/useIsMobile";
+import { GAP, GRIDS, PANE_MIN, PHONE_MIN, even, isCustom, moveBorder, useLayout } from "@/lib/layout";
+import { Splitter } from "./Splitter";
 import { ChartPane, DEFAULT_PANES, type PaneConfig } from "./ChartPane";
 
-const LAYOUTS: Record<number, string> = {
-  1: "grid-cols-1 grid-rows-1",
-  2: "grid-cols-2 grid-rows-1",
-  4: "grid-cols-2 grid-rows-2",
-  6: "grid-cols-3 grid-rows-2",
-  8: "grid-cols-4 grid-rows-2",
-};
-/** Phones: panes stack vertically, at most 4, each tall enough to read. */
-const MOBILE_LAYOUTS: Record<number, string> = {
-  1: "grid-cols-1 grid-rows-1 h-[58dvh]",
-  2: "grid-cols-1 grid-rows-2 h-[100dvh]",
-  4: "grid-cols-1 grid-rows-4 h-[180dvh]",
-};
+/** Phones: panes stack vertically, at most 4, each tall enough to read (default height by count). */
+const PHONE_HEIGHTS: Record<number, string> = { 1: "58dvh", 2: "50dvh", 4: "45dvh" };
 const KEY = "swarm.panes.v2";
 const MOBILE_KEY = "swarm.panes.mobile.v1";
+
+/** CSS start and length of window i on an axis split into `shares`, with GAP px between windows. */
+const free = (shares: number[]) => `(100% - ${GAP * (shares.length - 1)}px)`;
+const at = (shares: number[], i: number) =>
+  `calc(${free(shares)} * ${shares.slice(0, i).reduce((a, b) => a + b, 0)} + ${GAP * i}px)`;
+const size = (shares: number[], i: number) => `calc(${free(shares)} * ${shares[i]})`;
 
 export function ChartGrid() {
   const [count, setCount] = useState(4);
@@ -56,13 +53,30 @@ export function ChartGrid() {
   useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ panes, count, seen })); }, [panes, count, seen]);
   useEffect(() => {
     const n = Number(localStorage.getItem(MOBILE_KEY));
-    if (MOBILE_LAYOUTS[n]) setMCount(n);
+    if (PHONE_HEIGHTS[n]) setMCount(n);
   }, []);
   useEffect(() => { localStorage.setItem(MOBILE_KEY, String(mCount)); }, [mCount]);
 
-  const layouts = mobile ? MOBILE_LAYOUTS : LAYOUTS;
+  const layouts = mobile ? PHONE_HEIGHTS : GRIDS;
   const n = mobile ? mCount : count;
   const pick = mobile ? setMCount : setCount;
+
+  // window sizes: shares of the chart area on a computer, own heights on a phone
+  const area = useRef<HTMLDivElement>(null);
+  const layout = useLayout();
+  const [nRows, nCols] = GRIDS[n];
+  const rows = layout.rows[n] ?? even(nRows);
+  const cols = layout.cols[n] ?? Array.from({ length: nRows }, () => even(nCols));
+  const phone = layout.phonePanes[n] ?? [];
+  const setCols = (r: number, v: number[]) =>
+    layout.set({ cols: { ...useLayout.getState().cols, [n]: cols.map((x, j) => (j === r ? v : x)) } });
+  const setPhone = (i: number, h: number | null) =>
+    layout.set({ phonePanes: { ...layout.phonePanes, [n]: Array.from({ length: n }, (_, j) => (j === i ? h : phone[j] ?? null)) } });
+  const box = (i: number): React.CSSProperties => {
+    if (mobile) return { height: phone[i] ?? PHONE_HEIGHTS[n] };
+    const r = Math.floor(i / nCols), c = i % nCols;
+    return { position: "absolute", left: at(cols[r], c), width: size(cols[r], c), top: at(rows, r), height: size(rows, r) };
+  };
 
   return (
     <div className="flex flex-col min-h-0 h-full gap-2 max-md:h-auto">
@@ -77,13 +91,46 @@ export function ChartGrid() {
             </button>
           ))}
         </div>
-        <span className="ml-auto max-md:hidden">клик по графику выбирает монету для стакана и ордеров</span>
+        {isCustom(layout, mobile) && (
+          <button className="text-accent hover:underline whitespace-nowrap" onClick={() => layout.reset(mobile)}>Сбросить размеры</button>
+        )}
+        <span className="ml-auto min-w-0 truncate max-md:hidden">клик по графику выбирает монету для стакана и ордеров</span>
       </div>
-      <div className={`grid gap-3 flex-1 min-h-0 max-md:flex-none ${layouts[n]}`}>
+      <div ref={area} className="relative flex-1 min-h-0 max-md:flex-none">
         {panes.slice(0, n).map((p, i) => (
-          <ChartPane key={i} cfg={p} active={i === active}
-            onActivate={() => { setActive(i); select({ venue: p.venue, symbol: p.symbol }); }}
-            onChange={(c) => setPanes((ps) => ps.map((x, j) => (j === i ? c : x)))} />
+          <Fragment key={i}>
+            <div className="grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]" style={box(i)}>
+              <ChartPane cfg={p} active={i === active}
+                onActivate={() => { setActive(i); select({ venue: p.venue, symbol: p.symbol }); }}
+                onChange={(c) => setPanes((ps) => ps.map((x, j) => (j === i ? c : x)))} />
+            </div>
+            {mobile && (
+              <Splitter dir="y" label="Высота графика" className="h-6" onEnd={layout.save}
+                onReset={() => { setPhone(i, null); layout.save(); }}
+                onStart={() => {
+                  const h = area.current!.querySelectorAll<HTMLElement>(":scope > .grid")[i].offsetHeight;
+                  return (d) => setPhone(i, Math.max(PHONE_MIN.pane, h + d));
+                }} />
+            )}
+          </Fragment>
+        ))}
+        {!mobile && cols.map((shares, r) => shares.slice(1).map((_, c) => (
+          <Splitter key={`c${r}:${c}`} dir="x" label="Ширина графиков" className="absolute" onEnd={layout.save}
+            style={{ left: `calc(${at(shares, c + 1)} - ${GAP}px)`, width: GAP, top: at(rows, r), height: size(rows, r) }}
+            onReset={() => { setCols(r, even(nCols)); layout.save(); }}
+            onStart={() => {
+              const w = area.current!.clientWidth - GAP * (nCols - 1);
+              return (d) => setCols(r, moveBorder(shares, c, d / w, PANE_MIN.w / w));
+            }} />
+        )))}
+        {!mobile && rows.slice(1).map((_, r) => (
+          <Splitter key={`r${r}`} dir="y" label="Высота графиков" className="absolute inset-x-0" onEnd={layout.save}
+            style={{ top: `calc(${at(rows, r + 1)} - ${GAP}px)`, height: GAP }}
+            onReset={() => { layout.set({ rows: { ...layout.rows, [n]: even(nRows) } }); layout.save(); }}
+            onStart={() => {
+              const h = area.current!.clientHeight - GAP * (nRows - 1);
+              return (d) => layout.set({ rows: { ...layout.rows, [n]: moveBorder(rows, r, d / h, PANE_MIN.h / h) } });
+            }} />
         ))}
       </div>
     </div>

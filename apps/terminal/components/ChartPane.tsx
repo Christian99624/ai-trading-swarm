@@ -223,9 +223,10 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
 
   return (
     <div className={`panel flex flex-col min-h-0 ${active ? "!border-accent/50" : ""}`} onMouseDown={onActivate}>
-      <div className="flex items-center gap-2 px-2.5 py-1.5 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
+      {/* narrow window: timeframes fold into a list, then the exchange, the change and the price give way */}
+      <div className="@container flex items-center gap-2 px-2.5 py-1.5 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <span className={`w-1.5 h-1.5 rounded-full ${status === "ok" ? "bg-up live-dot" : "bg-dim"}`} />
-        <select className="bg-transparent text-dim text-[10.5px] tracking-[.06em]" value={cfg.venue}
+        <select className="min-w-0 bg-transparent text-dim text-[10.5px] tracking-[.06em] md:@max-[330px]:hidden" value={cfg.venue}
           onChange={(e) => onChange({ ...cfg, venue: e.target.value as Venue })}>
           <option value="binance">BINANCE</option>
           <option value="bybit">BYBIT</option>
@@ -234,7 +235,11 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
           onChange={(e) => onChange({ ...cfg, symbol: e.target.value })}>
           {(symbols.includes(cfg.symbol) ? symbols : [cfg.symbol, ...symbols]).map((s) => <option key={s} value={s}>{s.replace(/USDT$/, "")}</option>)}
         </select>
-        <div className="flex gap-0.5 bg-soft rounded-[8px] p-[2px]">
+        <select className="hidden md:@max-[370px]:block bg-transparent" aria-label="Таймфрейм" value={cfg.tf}
+          onChange={(e) => onChange({ ...cfg, tf: e.target.value as Timeframe })}>
+          {TIMEFRAMES.map((tf) => <option key={tf} value={tf}>{tf}</option>)}
+        </select>
+        <div className="flex gap-0.5 bg-soft rounded-[8px] p-[2px] md:@max-[370px]:hidden">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
               className={`px-1.5 rounded-[6px] max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "seg-on" : "text-dim hover:text-text"}`}>
@@ -242,8 +247,8 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
             </button>
           ))}
         </div>
-        <span className="ml-auto tabular-nums">{last ? fmtPrice(last.close) : "—"}</span>
-        {change !== null && <span className={`tabular-nums ${pnlClass(change)}`}>{signed(change)}%</span>}
+        <span className="ml-auto tabular-nums md:@max-[180px]:hidden">{last ? fmtPrice(last.close) : "—"}</span>
+        {change !== null && <span className={`tabular-nums md:@max-[230px]:hidden ${pnlClass(change)}`}>{signed(change)}%</span>}
       </div>
       <div className="relative flex-1 min-h-0">
         <div ref={box} className="absolute inset-0" />

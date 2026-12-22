@@ -124,6 +124,21 @@ class Settings(BaseSettings):
     llm_effort: str = "low"
     llm_daily_budget_usd: Decimal = Decimal("2")
 
+    # public site accounts (docs/accounts.md). Sign-up stays closed until it is opened AND e-mail can be sent.
+    signup_open: bool = False
+    login_config: str | None = None  # JSON file with the dashboard owner's login (infra/login)
+    smtp_host: str | None = None
+    smtp_port: int = 587  # 587 = STARTTLS, 465 = TLS from the start
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None  # defaults to smtp_user
+
+    # users' own Bybit demo keys: sealed with this public key (accounts/keybox.py). Empty = connecting is off.
+    site_keys_public: str | None = None
+    site_trading: bool = False  # services/site_trader repeats the main account's trades on users' demo accounts
+    site_keys_private_file: str | None = None  # site_trader only; never give it to `accounts`
+    site_server_ip: str | None = None  # shown to users so they can bind their key to this server
+
     # gateway
     gateway_host: str = "0.0.0.0"
     gateway_port: int = 8000
