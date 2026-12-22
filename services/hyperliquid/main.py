@@ -59,8 +59,6 @@ PAUSED = "hl:paused"
 MIN_NOTIONAL = Decimal("10.5")  # exchange minimum 10 USDC, with room for price moves
 ROUND_TRIP_COST = Decimal("0.0015")  # 2 x 0.045% taker fee + slippage
 COMMANDS = "hl:commands"  # list: {"id", "op", "symbol", "ts", ...} pushed by the gateway, answered on hl:cmd:<id>
-# hash "<venue>:<symbol>" -> {"at", ...}: the person closed (part of) the main position by hand
-MANUAL_EXITS = "positions:manual_exit"
 COMMAND_STALE_S = 15
 ERROR_BACKOFF_S = 60
 ASSETS_EVERY_S = 3600
@@ -419,7 +417,7 @@ class HyperliquidFollower:
     async def closed_by_hand(self, t: dict[str, Any]) -> bool:
         """The person closed the main position, or part of it, after this trade was copied. A strategy's own exit,
         a stop or a take leaves no mark."""
-        raw = await self.bus.r.hget(MANUAL_EXITS, f"{t.get('venue', 'bybit')}:{t['symbol']}")
+        raw = await self.bus.r.hget(S.MANUAL_EXITS, f"{t.get('venue', 'bybit')}:{t['symbol']}")
         return bool(raw) and datetime.fromisoformat(S.loads(raw)["at"]) > datetime.fromisoformat(t["opened_at"])
 
     @staticmethod

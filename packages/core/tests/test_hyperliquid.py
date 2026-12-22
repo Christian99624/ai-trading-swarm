@@ -389,7 +389,7 @@ async def test_manual_close_on_demo_keeps_the_trade(svc):
     svc.set_main(r)
     await svc.sync()
     mark = {"at": (datetime.now(UTC) + timedelta(seconds=1)).isoformat(), "source": "manual:close", "fraction": None}
-    await svc.bus.r.hset(M.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps(mark))
+    await svc.bus.r.hset(S.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps(mark))
     svc.set_main(None)
     await svc.sync()
     await svc.sync()
@@ -406,7 +406,7 @@ async def test_manual_close_on_demo_keeps_the_trade(svc):
 
 async def test_older_manual_mark_does_not_count(svc):
     mark = {"at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(), "source": "manual:close", "fraction": None}
-    await svc.bus.r.hset(M.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps(mark))
+    await svc.bus.r.hset(S.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps(mark))
     svc.set_main(row())
     await svc.sync()
     svc.set_main(None)
