@@ -39,6 +39,7 @@ from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.demo.follower import paper_net_by_symbol
 from swarm_core.log import setup_logging
 from swarm_core.notify.store import get_state
+from swarm_core.risk.manual_pause import HYPERLIQUID, pause_reason, start_pause
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("hyperliquid")
@@ -339,7 +340,9 @@ class HyperliquidFollower:
         mid, asset = mids.get(coin), self.client.assets.get(coin)
         stop, take = row.stop_loss, row.take_profit
         qty, why, lev = D0, "", 1
-        if asset is None or not mid:
+        if pause := await pause_reason(self.bus, HYPERLIQUID, sym):
+            why = pause
+        elif asset is None or not mid:
             why = "этой монеты нет на Hyperliquid"
         elif coin in pos:
             why = "по этой монете уже есть позиция, открытая вручную"
@@ -592,6 +595,8 @@ class HyperliquidFollower:
             if fraction < 1 and min(part, abs(size) - part) * mid < MIN_NOTIONAL:
                 return no("слишком маленькая часть: и она, и остаток должны быть не меньше 10 USDC")
             await self.close(sym, coin, size, mid, part, "вручную")
+            if fraction >= 1 and t.get("strategy") != "manual":
+                await start_pause(self.bus, HYPERLIQUID, sym)
         else:
             return no(f"неизвестная команда {op}")
         await self.bus.r.hset(TRADES, sym, S.dumps(t | {"manual": True}))

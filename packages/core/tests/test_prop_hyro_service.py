@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from swarm_core.bus import streams as S
 from swarm_core.prop.hyro import Challenge, make_rules
+from swarm_core.risk.manual_pause import HYRO, pause_key, pause_reason
 
 from services.prop_hyro import main as M
 
@@ -505,8 +506,46 @@ async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch)
     await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
     f.main["positions"], f.rows = {}, {}
     await f.sync()
+    await f.bus.r.delete(pause_key(HYRO, "SOLUSDT"))  # as if the 4 h pause after the manual close were over
     await open_sol(f)  # next trade on the same coin within the window: follows the main account normally
     assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None
     f.main["positions"], f.rows = {}, {}
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def test_coin_closed_by_hand_on_prop_is_not_opened_for_4h(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "0.5"})
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT") is None  # a part is not the whole trade
+    await f.command({"id": "2", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    n = len(f.client.orders)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "-50"}}
+    f.rows = {"bybit:SOLUSDT": row(side="sell", sl="102", tp="94")}
+    await f.sync()
+    await f.sync()
+    assert len(f.client.orders) == n  # the other side waits too
+    skips = [a for a in map(M.S.loads, await f.bus.r.lrange(M.ACTIONS, 0, 19)) if a["kind"] == "skip"]
+    assert len(skips) == 1 and "закрыли вручную" in skips[0]["detail"]
+    later = datetime.now(UTC) + timedelta(hours=4, seconds=1)
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT", later) is None
+
+
+async def test_closing_own_manual_prop_trade_starts_no_pause(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT")) | {"strategy": "manual"}
+    await f.bus.r.hset(M.OPEN_TRADES, "SOLUSDT", M.S.dumps(t))
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT") is None
+
+
+async def test_strategy_exit_on_prop_starts_no_pause(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == 0 and await pause_reason(f.bus, HYRO, "SOLUSDT") is None
