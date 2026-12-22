@@ -12,6 +12,9 @@ const PHONE_HEIGHTS: Record<number, string> = { 1: "58dvh", 2: "50dvh", 4: "45dv
 const KEY = "swarm.panes.v2";
 const MOBILE_KEY = "swarm.panes.mobile.v1";
 
+/** The swarm reads Bybit only: a window saved on Binance, or a coin of an old Binance trade, opens on Bybit. */
+const onBybit = (p: PaneConfig): PaneConfig => ({ ...p, venue: "bybit" });
+
 /** CSS start and length of window i on an axis split into `shares`, with GAP px between windows. */
 const free = (shares: number[]) => `(100% - ${GAP * (shares.length - 1)}px)`;
 const at = (shares: number[], i: number) =>
@@ -31,17 +34,17 @@ export function ChartGrid() {
   const [seen, setSeen] = useState(0);
   const focus = useStore((s) => s.chartFocus);
   function show(ps: PaneConfig[], n: number, f: NonNullable<typeof focus>): PaneConfig[] {
-    const at = ps.findIndex((p, i) => i < n && p.symbol === f.symbol && p.venue === f.venue);
+    const at = ps.findIndex((p, i) => i < n && p.symbol === f.symbol);
     setActive(at >= 0 ? at : 0);
     setSeen(f.n);
-    select({ venue: f.venue, symbol: f.symbol });
-    return at >= 0 ? ps : ps.map((x, j) => (j === 0 ? { ...x, venue: f.venue, symbol: f.symbol } : x));
+    select({ venue: "bybit", symbol: f.symbol });
+    return at >= 0 ? ps : ps.map((x, j) => (j === 0 ? { ...x, symbol: f.symbol } : x));
   }
   useEffect(() => {
     let ps = panes, c = count, s = 0;
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-      if (saved?.panes?.length === 8) { ps = saved.panes; c = saved.count ?? 4; s = saved.seen ?? 0; }
+      if (saved?.panes?.length === 8) { ps = saved.panes.map(onBybit); c = saved.count ?? 4; s = saved.seen ?? 0; }
     } catch { /* ignore */ }
     const f = useStore.getState().chartFocus;
     if (f && f.n > s) ps = show(ps, mobile ? 1 : c, f); else setSeen(s);

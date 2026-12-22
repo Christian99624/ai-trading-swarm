@@ -226,11 +226,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
       {/* narrow window: timeframes fold into a list, then the exchange, the change and the price give way */}
       <div className="@container flex items-center gap-2 px-2.5 py-1.5 border-b border-line text-[11px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <span className={`w-1.5 h-1.5 rounded-full ${status === "ok" ? "bg-up live-dot" : "bg-dim"}`} />
-        <select className="min-w-0 bg-transparent text-dim text-[10.5px] tracking-[.06em] md:@max-[330px]:hidden" value={cfg.venue}
-          onChange={(e) => onChange({ ...cfg, venue: e.target.value as Venue })}>
-          <option value="binance">BINANCE</option>
-          <option value="bybit">BYBIT</option>
-        </select>
+        <span className="min-w-0 text-dim text-[10.5px] tracking-[.06em] md:@max-[330px]:hidden">{cfg.venue.toUpperCase()}</span>
         <select className="bg-transparent font-medium" value={cfg.symbol}
           onChange={(e) => onChange({ ...cfg, symbol: e.target.value })}>
           {(symbols.includes(cfg.symbol) ? symbols : [cfg.symbol, ...symbols]).map((s) => <option key={s} value={s}>{s.replace(/USDT$/, "")}</option>)}
