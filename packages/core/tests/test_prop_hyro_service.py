@@ -486,34 +486,6 @@ async def test_main_cut_by_hand_is_not_repeated_on_prop(monkeypatch):
     assert f.client.pos["SOLUSDT"]["size"] == D("10.00")
 
 
-async def test_strategy_exit_and_old_marks_still_close_prop(monkeypatch):
-    f = follower(monkeypatch)
-    await open_sol(f)
-    # an old mark (a manual close of an earlier trade) does not count
-    await f.bus.r.hset(M.S.MANUAL_EXITS, "bybit:SOLUSDT", manual_exit(age_s=M.MANUAL_EXIT_WINDOW_S + 60))
-    f.main["positions"], f.rows = {}, {}  # the swarm's own exit
-    await f.sync()
-    assert f.client.pos["SOLUSDT"]["size"] == 0
-
-
-async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch):
-    f = follower(monkeypatch)
-    await open_sol(f)
-    mark = manual_exit()
-    await f.bus.r.hset(M.S.MANUAL_EXITS, "bybit:SOLUSDT", mark)
-    await f.sync()
-    assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is not None
-    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
-    f.main["positions"], f.rows = {}, {}
-    await f.sync()
-    await f.bus.r.delete(pause_key(HYRO, "SOLUSDT"))  # as if the 4 h pause after the manual close were over
-    await open_sol(f)  # next trade on the same coin within the window: follows the main account normally
-    assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None
-    f.main["positions"], f.rows = {}, {}
-    await f.sync()
-    assert f.client.pos["SOLUSDT"]["size"] == 0
-
-
 async def test_coin_closed_by_hand_on_prop_is_not_opened_for_4h(monkeypatch):
     f = follower(monkeypatch)
     await open_sol(f)
@@ -549,3 +521,31 @@ async def test_strategy_exit_on_prop_starts_no_pause(monkeypatch):
     f.main["positions"], f.rows = {}, {}
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == 0 and await pause_reason(f.bus, HYRO, "SOLUSDT") is None
+
+
+async def test_strategy_exit_and_old_marks_still_close_prop(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    # an old mark (a manual close of an earlier trade) does not count
+    await f.bus.r.hset(M.S.MANUAL_EXITS, "bybit:SOLUSDT", manual_exit(age_s=M.MANUAL_EXIT_WINDOW_S + 60))
+    f.main["positions"], f.rows = {}, {}  # the swarm's own exit
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    mark = manual_exit()
+    await f.bus.r.hset(M.S.MANUAL_EXITS, "bybit:SOLUSDT", mark)
+    await f.sync()
+    assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is not None
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    await f.bus.r.delete(pause_key(HYRO, "SOLUSDT"))  # as if the 4 h pause after the manual close were over
+    await open_sol(f)  # next trade on the same coin within the window: follows the main account normally
+    assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == 0
