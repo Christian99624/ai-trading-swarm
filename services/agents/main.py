@@ -210,10 +210,11 @@ class AgentsService:
         return [{"symbol": p.symbol, "side": "long" if p.side == "buy" else "short",
                  "age_s": (now - p.closed_at).total_seconds()} for p in rows]
 
-    async def last_entries(self, s, now: datetime) -> dict[str, float]:
-        """Seconds since the swarm's latest entry per side within the pause of the Portfolio Agent."""
+    async def last_entries(self, s, now: datetime, account_id: str) -> dict[str, float]:
+        """Seconds since the swarm's latest entry on this account per side, within the pause of the Portfolio Agent."""
         rows = (await s.execute(select(PositionRow.side, func.max(PositionRow.opened_at)).where(
-            PositionRow.venue == self.venue, PositionRow.source.like("agent:%"),
+            PositionRow.account_id == uuid.UUID(account_id), PositionRow.venue == self.venue,
+            PositionRow.source.like("agent:%"),
             PositionRow.opened_at >= now - timedelta(seconds=SAME_SIDE_GAP_S)).group_by(PositionRow.side))).all()
         return {"long" if side == "buy" else "short": (now - at).total_seconds() for side, at in rows}
 
@@ -261,7 +262,7 @@ class AgentsService:
                     peers[psym] = [b.close for b in await self.bars(s, psym, "1h", 101)]
             stats = await self.strategy_stats(s)
             stops = await self.recent_stops(s, now)
-            entries = await self.last_entries(s, now)
+            entries = await self.last_entries(s, now, pf["account_id"]) if pf else {}
             positioning = await self.positioning(s, symbol, now)
         book_raw = await self.bus.get_json(S.book_key(self.venue, symbol))
         book = OrderBook.model_validate(book_raw) if book_raw else None
