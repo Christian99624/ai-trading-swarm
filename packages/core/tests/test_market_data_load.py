@@ -3,7 +3,10 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import pytest
 from swarm_core.adapters.bybit.client import EventQueue
 from swarm_core.bus import streams as S
 from swarm_core.domain.models import BookLevel, Candle, OrderBook, Side, Trade, Venue
@@ -118,6 +121,38 @@ async def test_a_long_backlog_is_sent_in_parts(monkeypatch):
     await m.out.flush()
     assert r.trips == 3
     assert [v["trade_id"] for k, v in r.sent if k == S.MD_TRADES] == [str(i) for i in range(4500)]
+
+
+async def test_a_failed_round_trip_keeps_what_was_not_sent(monkeypatch):
+    m, r = service(monkeypatch)
+    r.open.set()
+    for i in range(4500):
+        m.on_event(trade(i))
+    ok, r.open = r.open, SimpleNamespace(wait=AsyncMock(side_effect=ConnectionError))
+    with pytest.raises(ConnectionError):
+        await m.out.flush()
+    r.open = ok
+    m.on_event(trade(4500))
+    await m.out.flush()
+    assert [v["trade_id"] for k, v in r.sent if k == S.MD_TRADES] == [str(i) for i in range(2000, 4501)]
+
+
+async def test_a_waiting_heartbeat_does_not_outlive_its_venue(monkeypatch):
+    m, r = service(monkeypatch)
+    r.open.set()
+    r.delete = AsyncMock()
+
+    async def fails(name):
+        m.out.set(S.heartbeat_key(name), "1", ex=30)
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(m, "_run_venue_once", fails)
+    task = asyncio.create_task(m.run_venue("bybit"))
+    while not r.delete.await_count:  # noqa: ASYNC110
+        await asyncio.sleep(0)
+    task.cancel()
+    await m.out.flush()
+    assert not r.sent
 
 
 async def test_quotes_do_not_wait_for_the_database(monkeypatch):

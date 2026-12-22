@@ -44,7 +44,11 @@ class Outbox:
         """Stream entry that is always sent, in order."""
         self._all.append((stream, payload, kind, maxlen))
 
+    def unset(self, key: str) -> None:
+        self._keys.pop(key, None)
+
     async def flush(self) -> None:
+        """A round trip that fails is not repeated (Redis may have taken part of it); what was not sent yet stays."""
         keys, self._keys = self._keys, {}
         entries, self._latest = list(self._latest.values()), {}
         entries += self._all
@@ -56,7 +60,11 @@ class Outbox:
             for stream, payload, kind, maxlen in entries[:CHUNK]:
                 pipe.xadd(stream, {"kind": kind, "data": dumps(payload)}, maxlen=maxlen, approximate=True)
             keys, entries = {}, entries[CHUNK:]
-            await pipe.execute()
+            try:
+                await pipe.execute()
+            except Exception:
+                self._all = entries + self._all
+                raise
 
     async def run(self) -> None:
         while True:

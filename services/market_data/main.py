@@ -258,6 +258,7 @@ class MarketDataService:
                 raise
             except Exception as e:
                 log.error("venue_down", venue=name, error=str(e)[:300], retry_in_s=delay)
+                self.out.unset(S.heartbeat_key(name))  # a waiting one would bring it back
                 await self.bus.r.delete(S.heartbeat_key(name))
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 300)
