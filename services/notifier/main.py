@@ -264,7 +264,7 @@ class Notifier:
     async def outbox_loop(self) -> None:
         while True:
             try:
-                got = await self.bus.r.blpop([store.OUTBOX], timeout=5)
+                got = await self.bus.r.blpop([store.OUTBOX], timeout=3)  # redis-py read timeout is 5 s
                 if not got:
                     continue
                 req = json.loads(got[1])
