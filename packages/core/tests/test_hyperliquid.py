@@ -218,7 +218,7 @@ async def svc(monkeypatch):
                             hl_daily_loss_pct=D(5), hl_max_loss_pct=D(20), hl_entry_window_s=120,
                             symbols=["SOLUSDT", "TAOUSDT"])
     f.bus, f.client = FakeBus(), FakeExchange()
-    f.address, f.public = ADDR, "pub"
+    f.address, f.public, f.switch = ADDR, "pub", {}
     f.leverage_set, f.backoff, f.last_error, f.assets_at, f.agent_until = set(), {}, None, -1e9, None
     f.main, f.rows, f.kill = {"positions": {}}, {}, False
 
@@ -372,6 +372,7 @@ def saved(svc, tmp_path, monkeypatch):
     assert M.seal_pair(tmp_path / "seal.key") == (f.private, f.public)  # kept across restarts
     assert (tmp_path / "seal.key").stat().st_mode & 0o777 == 0o600
     f.client, f.account_raw, f.account_at, f.state = None, "unread", -1e9, {}
+    f.live_state = {}
 
     class NoDb:
         async def __aenter__(self):
@@ -381,7 +382,7 @@ def saved(svc, tmp_path, monkeypatch):
             return None
 
     async def get_state(s, key):
-        return f.state
+        return f.state if key == M.ACCOUNT else f.live_state
 
     async def load():
         f.account_at = -1e9
@@ -419,6 +420,73 @@ async def test_live_needs_a_wallet_and_a_broken_seal_is_reported(saved):
     assert not await saved.load() and "подключите кошелёк" in saved.last_error
     saved.state = sealed(saved) | {"sealed": "v1.AAAA"}
     assert not await saved.load() and "введите его ещё раз" in saved.last_error
+
+
+async def test_switch_in_the_profile_is_for_one_wallet(saved):
+    f = saved
+    f.cfg.hl_live_orders = False
+    f.live_state = {"on": True, "address": ADDR}
+    assert await f.load() and not f.live  # no wallet yet
+    f.state = sealed(f)
+    assert await f.load() and f.live
+    f.live_state = {"on": False, "address": ADDR}
+    assert await f.load() and not f.live
+    f.live_state, f.state = {"on": True, "address": ADDR}, sealed(f, address="0x" + "cd" * 20)
+    assert await f.load() and not f.live  # another wallet: switch it on again
+
+
+async def test_switched_off_still_closes_open_trades(svc):
+    svc.set_main(row())
+    await svc.sync()
+    assert svc.client.pos["SOL"] > 0
+    svc.cfg.hl_live_orders = False
+    svc.set_main(None)
+    await svc.sync()
+    assert svc.client.pos["SOL"] == 0 and svc.client.orders[-1][2]
+
+
+@pytest.mark.parametrize("st,body,code", [
+    ({"ok": True, "address": ADDR, "agent": "0xa"}, {"live": True}, None),
+    ({"ok": True, "address": None, "agent": None}, {"live": True}, 409),
+    ({"ok": False, "address": ADDR, "agent": "0xa", "error": "нет связи"}, {"live": True}, 409),
+    ({"ok": True, "address": ADDR, "agent": "0xa"}, {"live": "yes"}, 422),
+    ({}, {"live": False}, None)])
+async def test_gateway_live_switch(monkeypatch, st, body, code):
+    from fastapi import HTTPException
+
+    from services.gateway import main as G
+
+    stored = {}
+
+    class Db:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        def add(self, row):
+            stored["audit"] = row
+
+        async def commit(self):
+            pass
+
+    async def put_state(s, k, v):
+        stored[k] = v
+
+    async def status(k):
+        return st
+
+    monkeypatch.setattr(G, "Session", Db)
+    monkeypatch.setattr(G, "put_state", put_state)
+    monkeypatch.setattr(G, "bus", SimpleNamespace(get_json=status))
+    if code:
+        with pytest.raises(HTTPException) as e:
+            await G.hyperliquid_live(body)
+        assert e.value.status_code == code and not stored
+    else:
+        assert await G.hyperliquid_live(body) == {"live": body["live"]}
+        assert stored["hl:live"] == {"on": body["live"], "address": st.get("address")} and stored["audit"]
 
 
 async def test_gateway_seals_the_key(monkeypatch):

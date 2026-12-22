@@ -2,7 +2,8 @@
 
 The `hyperliquid` service repeats the swarm's trades on the owner's Hyperliquid perpetuals account. This is the only
 part of the platform that can touch real money. It is **off** by default (`HL_ENABLED=false`), and even when it is on
-it sends no orders until `HL_LIVE_ORDERS=true`. `LIVE_TRADING_ENABLED` (main account) stays `false`.
+it sends no orders until the owner turns on
+«Реальные ордера» in «Настройки профиля». `LIVE_TRADING_ENABLED` (main account) stays `false`.
 
 ## How it trades
 
@@ -40,8 +41,9 @@ is never shown again. Without a saved account the service falls back to `HL_ADDR
 2. app.hyperliquid.xyz/API: create and authorize an API wallet, and copy its private key.
 3. Terminal → «Настройки профиля» → Hyperliquid: wallet address and API-wallet key. Real orders stay off.
 4. Watch the Hyperliquid entry in the account menu: it lists what would be traded and what is skipped.
-5. Real orders: `HL_LIVE_ORDERS=true` in `.env.hyperliquid`, then
-   `docker compose -p ai-trading-swarm up -d --no-deps hyperliquid`.
+5. Real orders: the owner turns on «Реальные ордера» in the same block and confirms. The switch (`system_state`
+   `hl:live`) counts only for the wallet it was turned on for. Off: no new trades, open ones are followed until they
+   close. `HL_LIVE_ORDERS=true` in `.env.hyperliquid` forces it on and the switch can't undo that: leave it `false`.
 
 Before any wallet exists, `HL_ENABLED=true` alone runs the check on an assumed `HL_TEST_DEPOSIT` (100 USDC).
 

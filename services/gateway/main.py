@@ -185,6 +185,24 @@ async def hyperliquid_account_delete() -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post(f"{api}/hyperliquid/live")
+async def hyperliquid_live(body: dict[str, Any]) -> dict[str, Any]:
+    """Real orders on Hyperliquid on / off, by the person in «Настройки профиля». Bound to the connected wallet.
+    Switching off stops new trades; open ones still follow the main account."""
+    on = body.get("live")
+    if not isinstance(on, bool):
+        raise HTTPException(422, "live: true или false")
+    st = await bus.get_json("hl:status") or {}
+    if on and not (st.get("ok") and st.get("address") and st.get("agent")):
+        raise HTTPException(409, st.get("error") or "сначала подключите кошелёк и ключ")
+    async with Session() as s:
+        await put_state(s, "hl:live", {"on": on, "address": st.get("address")})
+        s.add(AuditLogRow(actor="user", action="hyperliquid_live", target=st.get("address") or "hyperliquid",
+                          before={"live": bool(st.get("live"))}, after={"live": on}))
+        await s.commit()
+    return {"live": on}
+
+
 @app.post(f"{api}/hyperliquid/pause")
 async def hyperliquid_pause(body: dict[str, Any]) -> dict[str, Any]:
     """Switch new trades on Hyperliquid off / on. Open positions still follow the main ones."""

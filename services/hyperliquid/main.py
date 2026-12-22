@@ -43,6 +43,7 @@ log = structlog.get_logger("hyperliquid")
 
 STATUS = "hl:status"
 ACCOUNT = "hl:account"  # system_state: {"address", "agent", "sealed"} saved in «Настройки профиля»
+LIVE = "hl:live"  # system_state: {"on", "address"}: real orders, switched by the person in the profile
 SEAL_OWNER = "hyperliquid"  # bound to the sealed key, see accounts/keybox.py
 FOR = "hl:for"  # address the limits below were counted for ("" = the assumed deposit)
 SINCE = "hl:since"
@@ -102,6 +103,7 @@ class HyperliquidFollower:
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.client: HyperliquidClient | None = None
         self.address: str | None = None
+        self.switch: dict[str, Any] = {}
         self.private = self.public = ""
         self.account_raw: Any = "unread"
         self.account_at = -1e9
@@ -113,7 +115,9 @@ class HyperliquidFollower:
 
     @property
     def live(self) -> bool:
-        return self.cfg.hl_live_orders
+        """Real orders. The profile's switch counts only for the wallet it was turned on for."""
+        on = self.switch.get("on") is True and bool(self.address) and self.switch.get("address") == self.address
+        return self.cfg.hl_live_orders or on
 
     async def load_account(self) -> bool:
         """Address and API-wallet key from «Настройки профиля», else from .env. False: nothing to run with."""
@@ -123,6 +127,7 @@ class HyperliquidFollower:
         self.account_at = t
         async with self.Session() as s:
             raw = await get_state(s, ACCOUNT) or {}
+            self.switch = await get_state(s, LIVE) or {}
         if raw == self.account_raw:
             return self.client is not None
         old, self.client, c = self.client, None, self.cfg
@@ -132,7 +137,7 @@ class HyperliquidFollower:
         try:
             if raw.get("address"):
                 address, key = raw["address"], keybox.unseal(self.private, SEAL_OWNER, raw["sealed"])["key"]
-            if self.live and not (address and key):
+            if c.hl_live_orders and not (address and key):
                 raise ValueError("для реальных ордеров подключите кошелёк в настройках профиля")
             client = HyperliquidClient(address or "0x" + "0" * 40, key, c.hl_testnet)
         except Exception as e:  # never show the key: eth-account puts it into some error texts
@@ -157,7 +162,7 @@ class HyperliquidFollower:
     async def status(self, **kw: Any) -> None:
         c = self.cfg
         await self.bus.set_json(STATUS, {
-            "enabled": c.hl_enabled, "live": c.hl_live_orders, "testnet": c.hl_testnet, "address": self.address or None,
+            "enabled": c.hl_enabled, "live": self.live, "testnet": c.hl_testnet, "address": self.address or None,
             "seal_key": self.public or None,
             "risk_pct": str(c.hl_risk_pct), "updated": datetime.now(UTC).isoformat()} | kw)
 
@@ -342,7 +347,7 @@ class HyperliquidFollower:
                      now: datetime) -> None:
         """One trade this service opened: close, reduce or move its stop / take after the main account."""
         assert self.client
-        if not self.live:
+        if not self.client.agent:  # with real orders switched off, trades already open are still looked after
             return
         coin = coin_of(sym)
         size = _d(pos[coin]["szi"]) if coin in pos else D0

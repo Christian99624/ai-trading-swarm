@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ConfirmDialog } from "@/components/ConfirmChange";
 import { api } from "@/lib/api";
 import { num } from "@/lib/format";
 import type { HlStatus } from "@/lib/types";
@@ -14,6 +15,7 @@ export function HyperliquidSettings() {
   const [key, setKey] = useState("");
   const [edit, setEdit] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     const load = () => api.hyperliquid().then(setSt).catch(() => {});
@@ -22,6 +24,7 @@ export function HyperliquidSettings() {
     return () => clearInterval(t);
   }, []);
   const connected = !!st?.address;
+  const live = !!st?.live;
   const form = edit || !connected;
 
   async function run(f: () => Promise<string>) {
@@ -34,6 +37,12 @@ export function HyperliquidSettings() {
     return "Сохранено. Через несколько секунд здесь появится баланс.";
   });
   const remove = () => run(async () => { await api.hyperliquidDisconnect(); return "Ключ удалён с сервера."; });
+
+  async function setLive(on: boolean) {
+    await api.hyperliquidLive(on);
+    setSt((s) => (s ? { ...s, live: on } : s));
+    setAsk(false);
+  }
 
   return (
     <section className="panel p-5">
@@ -49,6 +58,35 @@ export function HyperliquidSettings() {
           {st.agent_until && <Line label="Ключ действует до">{new Date(st.agent_until).toLocaleDateString("ru-RU")}</Line>}
         </div>
       )}
+      {connected && st && (
+        <div className="flex items-center justify-between gap-4 py-2.5 border-t border-line text-[13px]">
+          <div>
+            <div className="text-muted">Реальные ордера</div>
+            <div className="text-[11.5px] text-dim leading-snug">{live
+              ? "Рой сам открывает и закрывает сделки на этом счёте."
+              : "Выключены: рой только показывает, что открыл бы."}</div>
+          </div>
+          <button type="button" role="switch" aria-checked={live} aria-label="Реальные ордера на Hyperliquid"
+            disabled={!live && !st.ok} onClick={() => setAsk(true)}
+            className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors disabled:opacity-50 ${live ? "bg-up" : "bg-edge"}`}>
+            <span className={`block w-5 h-5 rounded-full bg-white transition-transform ${live ? "translate-x-5" : ""}`} />
+          </button>
+        </div>
+      )}
+      {ask && st && (live ? (
+        <ConfirmDialog title="Выключить реальные ордера?" okText="Выключить" note="Включить снова можно здесь же."
+          onOk={() => setLive(false)} onCancel={() => setAsk(false)}>
+          <p>Новых сделок на Hyperliquid не будет. Уже открытые рой доведёт до закрытия.</p>
+        </ConfirmDialog>
+      ) : (
+        <ConfirmDialog title="Включить реальные ордера?" okText="Включить" danger
+          note="Сработает через несколько секунд, со следующей новой сделки роя."
+          onOk={() => setLive(true)} onCancel={() => setAsk(false)}>
+          <p>Рой будет сам открывать и закрывать сделки на ваши деньги{st.equity ? `: на счёте ${num(st.equity)} USDC` : ""}.</p>
+          <p className="text-muted">Риск {num(st.risk_pct ?? 0, 1)}% на сделку. Новых сделок не будет ниже {num(st.day?.floor ?? 0)} USDC
+            за день, а ниже {num(st.floor ?? 0)} USDC рой закроет свои сделки и остановится. При резком движении цены убыток может быть больше.</p>
+        </ConfirmDialog>
+      ))}
       {st?.enabled && st.error && <div className="text-warn text-[12px] py-2 break-words">{st.error}</div>}
       {form && (
         <form className="grid gap-3 pt-2" onSubmit={(e) => { e.preventDefault(); void save(); }}>

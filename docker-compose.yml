@@ -53,7 +53,7 @@ services:
     <<: *backend
     command: ["python", "-m", "services.prop_hyro.main"]
 
-  # Hyperliquid, real money (off until HL_ENABLED=true, no orders until HL_LIVE_ORDERS=true). docs/hyperliquid.md
+  # Hyperliquid, real money (off until HL_ENABLED=true, no orders until switched on in the profile). docs/hyperliquid.md
   hyperliquid:
     <<: *backend
     env_file: [.env, { path: .env.hyperliquid, required: false }]  # its key stays out of the other services
