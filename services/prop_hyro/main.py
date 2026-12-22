@@ -406,6 +406,8 @@ class HyroFollower:
             return {"ok": False, "error": "проп-счёт в режиме проверки: ордера не отправляются"}
         sym, op = str(cmd["symbol"]), cmd["op"]
         prop = {p["symbol"]: p for p in await self.client.positions()}
+        if op == "open":
+            return await self.open_manual(cmd, prop)
         p = prop.get(sym)
         if p is None:
             return {"ok": False, "error": "на проп-счёте нет такой позиции"}
@@ -444,6 +446,69 @@ class HyroFollower:
             return {"ok": False, "error": f"неизвестная команда {op}"}
         await self.refresh_positions()
         return {"ok": True, "status": "filled"}
+
+    async def open_manual(self, cmd: dict[str, Any], prop: dict[str, dict]) -> dict[str, Any]:
+        """A trade opened by hand on the prop account only: market, with its stop, through the drawdown guard.
+
+        It is "manual" from the start, so the main account never resizes, moves or closes it."""
+        assert self.client and self.rules
+        r, sym = self.rules, str(cmd["symbol"])
+        side = "Buy" if cmd.get("side") == "buy" else "Sell"
+        qty, stop = Decimal(str(cmd["qty"])), Decimal(str(cmd["stop_loss"]))
+        take = Decimal(str(cmd["take_profit"])) if cmd.get("take_profit") else None
+        if sym not in self.cfg.symbols:
+            return {"ok": False, "error": "этой монеты нет в списке торговли"}
+        if sym in prop:
+            return {"ok": False, "error": "по этой монете на пропе уже есть позиция"}
+        if (await get_kill_switch(self.bus))["on"]:
+            return {"ok": False, "error": "включён «Стоп всё»: новые сделки не открываются"}
+        halt = await self.halt()
+        if halt:
+            return {"ok": False, "error": f"проп остановлен защитой просадки: {halt.get('reason', '')}"}
+        mk = await self.bus.get_json(S.mark_key("bybit", sym))
+        mark = _d(mk.get("mark_price")) if mk else Decimal(0)
+        if mark <= 0:
+            return {"ok": False, "error": "нет текущей цены"}
+        long = side == "Buy"
+        if stop >= mark if long else stop <= mark:
+            return {"ok": False, "error": "стоп должен быть на убыточной стороне от текущей цены"}
+        if take is not None and (take <= mark if long else take >= mark):
+            return {"ok": False, "error": "тейк должен быть на прибыльной стороне от текущей цены"}
+        inst = await self.instrument(sym)
+        if inst is None:
+            return {"ok": False, "error": "монета неизвестна"}
+        loop_t = asyncio.get_running_loop().time()
+        wallet = await self.client.wallet()
+        equity = wallet["equity"]
+        d_start, d_peak, _ = await self.day_figures(equity, datetime.now(UTC))
+        fl = floors(r, d_start, d_peak)
+        open_risk = gross = lowcap_val = Decimal(0)
+        for s2, q in prop.items():
+            val = _d(q.get("positionValue"))
+            open_risk += position_risk(q["side"] == "Buy", _d(q["size"]), _d(q.get("markPrice")),
+                                       _d(q.get("stopLoss")) or None)
+            gross += val
+            if await self.is_lowcap(s2, loop_t):
+                lowcap_val += val
+        acc = check_account(r, equity, fl, open_risk)
+        dec = size_entry(r, acc, qty, mark, stop, gross, await self.is_lowcap(sym, loop_t), lowcap_val,
+                         inst["lot"], inst["min"])
+        if dec.qty <= 0:
+            return {"ok": False, "error": dec.reason or "объём меньше минимального"}
+        if sym not in self.leverage_set:
+            await self.client.set_leverage(sym, self.cfg.hyro_leverage)
+            self.leverage_set.add(sym)
+        oid = await self.client.market(sym, side, dec.qty, False, f"ats-hyro-hand-{uuid.uuid4().hex[:16]}",
+                                       stop_loss=stop, take_profit=take)
+        await self.record("open", sym, side, dec.qty, True, f"ордер {oid} вручную")
+        await self.set_manual(sym, stop_loss=stop, take_profit=take)
+        t = {"symbol": sym, "side": "buy" if long else "sell", "qty": str(dec.qty), "entry": str(mark),
+             "opened_at": datetime.now(UTC).isoformat(), "position_id": None, "decision_id": None,
+             "strategy": "manual"}
+        await self.bus.r.hset(OPEN_TRADES, sym, S.dumps(t))
+        await self.refresh_positions()
+        return {"ok": True, "status": "filled", "filled_qty": str(dec.qty), "avg_price": str(mark),
+                "reduced": dec.reason or None}
 
     async def refresh_positions(self) -> None:
         """Show the result in the terminal right away instead of after the next pass."""

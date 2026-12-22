@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useAccount } from "@/lib/account";
+import { hyroPosition, refreshHyro, useAccount } from "@/lib/account";
 import { api, type OrderInput } from "@/lib/api";
 import { num, price as fmtPrice } from "@/lib/format";
 import { money } from "@/lib/levels";
@@ -13,15 +13,19 @@ const RISKS = [0.25, 0.5, 1];
 const VALID = [[15, "15 мин"], [60, "1 час"], [240, "4 часа"], [1440, "сутки"]] as const;
 const STOP_PCT = 1, TAKE_PCT = 2; // suggested levels until the person types their own
 
-interface Draft { order: OrderInput; plan: TicketPlan; validLabel: string | null }
+interface Draft { order: OrderInput; plan: TicketPlan; validLabel: string | null; prop: boolean }
 
-/** Manual order on the main account. The size comes from the chosen risk and the stop; nothing is sent before «Отправить». */
+/** Manual order on the account picked in the header: the main one, or the HyroTrader prop only (market, through its
+ *  drawdown guard). The size comes from the chosen risk and the stop; nothing is sent before «Отправить». */
 export function OrderTicket({ pick }: { pick: { price: string; side: Side } | null }) {
   const { venue, symbol } = useStore((s) => s.selection);
   const instruments = useStore((s) => s.instruments);
   const portfolio = useStore((s) => s.portfolio);
   const kill = useStore((s) => s.kill);
-  const position = useStore((s) => s.positions.find((p) => p.symbol === symbol));
+  const hyro = useAccount((s) => s.hyro);
+  const onHyro = useAccount((s) => s.view === "hyro" && !!s.hyro?.enabled);
+  const mainPosition = useStore((s) => s.positions.find((p) => p.symbol === symbol));
+  const position = onHyro ? hyroPosition(hyro, symbol) : mainPosition;
   const resting = useStore((s) => s.limits.find((o) => o.symbol === symbol));
   const tradeVenue = useStore((s) => s.agentSettings?.venue);
   const refresh = useStore((s) => s.refresh);
@@ -57,6 +61,12 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
     }).catch(() => {});
   }, []);
 
+  // the prop account: its own equity, only market orders, its notional cap and per-trade risk cap
+  const propEq = Number(hyro?.equity ?? 0);
+  const propLev = onHyro && propEq > 0 ? Number(hyro?.rules?.max_notional ?? 0) / propEq : null;
+  const propRisk = onHyro ? Number(hyro?.rules?.risk_cap ?? 0.01) * 100 : null;
+  useEffect(() => { if (onHyro) setType("market"); }, [onHyro]);
+
   const coin = symbol.replace(/USDT$/, "");
   const long = side === "buy";
   const tick = inst?.tick_size ?? "0.01";
@@ -64,13 +74,20 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
   const sl = stop ?? (base ? offset(base, long ? -STOP_PCT : STOP_PCT, tick) : "");
   const tp = take ?? (base ? offset(base, long ? TAKE_PCT : -TAKE_PCT, tick) : "");
   const p = plan({
-    side, type, price: px, stop: sl, take: tp, riskPct: risk, mark, equity: Number(portfolio?.equity ?? 0),
-    maxLeverage: limits?.leverage ?? 1, lot: inst?.lot_size ?? "0", minQty: Number(inst?.min_qty ?? 0),
+    side, type, price: px, stop: sl, take: tp, riskPct: risk, mark, equity: onHyro ? propEq : Number(portfolio?.equity ?? 0),
+    maxLeverage: propLev != null ? Math.min(propLev, limits?.leverage ?? propLev) : limits?.leverage ?? 1, lot: inst?.lot_size ?? "0", minQty: Number(inst?.min_qty ?? 0),
     feeTaker: Number(inst?.fee_taker ?? 0), feeMaker: Number(inst?.fee_maker ?? 0),
   });
-  const risks = limits ? [...RISKS.filter((r) => r < limits.risk), Math.min(limits.risk, 1)] : RISKS;
+  const cap = propRisk ?? limits?.risk ?? null;
+  const risks = cap != null ? [...RISKS.filter((r) => r < cap), Math.min(cap, 1)] : RISKS;
+  useEffect(() => { if (cap != null) setRisk((r) => Math.min(r, cap)); }, [cap]);
 
   const blocked = kill?.on ? "Торговля остановлена. Сначала нажмите «Возобновить» вверху."
+    : onHyro && venue !== "bybit" ? "Проп-счёт HyroTrader на Bybit: выберите Bybit на графике."
+    : onHyro && hyro?.dry_run ? "Проп-счёт в режиме проверки: ордера на него не отправляются."
+    : onHyro && hyro?.halt ? `Проп остановлен защитой просадки: ${hyro.halt.reason}.`
+    : onHyro && position ? `На пропе по ${coin} уже открыта позиция. Стоп, тейк и закрытие: вкладка «Позиции» внизу.`
+    : onHyro ? (!inst || !limits || !propEq ? "Загружаю проп-счёт…" : null)
     : tradeVenue && venue !== tradeVenue ? `Ордера идут на ${tradeVenue === "bybit" ? "Bybit" : "Binance"}: выберите эту биржу на графике.`
     : position ? `По ${coin} уже открыта позиция ${position.side === "buy" ? "LONG" : "SHORT"}. Стоп, тейк и закрытие: вкладка «Позиции» внизу.`
     : !inst || !portfolio || !limits ? "Загружаю счёт и лимиты риска…" : null;
@@ -80,7 +97,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
 
   function review() {
     setResult(null);
-    setDraft({
+    setDraft({ prop: onHyro,
       plan: p, validLabel: type === "limit" ? VALID.find(([m]) => m === valid)![1] : null,
       order: { venue, symbol, side, type, qty: p.qty, price: type === "limit" ? plain(px) : undefined, stop_loss: plain(sl),
         take_profit: tp.trim() ? plain(tp) : undefined, valid_minutes: type === "limit" ? valid : undefined },
@@ -98,7 +115,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
     } else {
       setResult({ tone: "text-warn", text: "Ордер принят. Статус виден внизу во вкладке «Ордера»." });
     }
-    void refresh();
+    void (onHyro ? refreshHyro() : refresh());
   }
 
   const seg = (on: boolean) => `flex-1 py-1 text-[11.5px] ${on ? "seg-on" : "text-muted"}`;
@@ -117,7 +134,9 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
           <button className={`btn ${long ? "bg-up text-white" : "bg-soft text-dim"}`} aria-pressed={long} onClick={() => flip("buy")}>LONG</button>
           <button className={`btn ${long ? "bg-soft text-dim" : "bg-down text-white"}`} aria-pressed={!long} onClick={() => flip("sell")}>SHORT</button>
         </div>
-        <div className="flex p-0.5 rounded-lg bg-soft">
+        {onHyro && <div className="rounded-lg bg-tint text-accent p-2 text-[11px]">Счёт HyroTrader: сделка откроется только на пропе,
+          по рынку. Демо её не повторяет и не закрывает, защита просадки может уменьшить объём.</div>}
+        <div className={`flex p-0.5 rounded-lg bg-soft ${onHyro ? "hidden" : ""}`}>
           <button className={seg(type === "market")} aria-pressed={type === "market"} onClick={() => setType("market")}>Рынок</button>
           <button className={seg(type === "limit")} aria-pressed={type === "limit"}
             onClick={() => { setType("limit"); if (!px && mark) setPx(offset(mark, 0, tick)); }}>Лимит</button>
@@ -158,19 +177,20 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
           {type === "limit" ? "Поставить лимит" : "Открыть"} {long ? "LONG" : "SHORT"}
         </button>
         {result && <div className={result.tone} role="status">{result.text}</div>}
-        <div className="text-[10.5px] text-dim leading-snug">Суммы с комиссиями. Перед отправкой будет подтверждение, затем ордер проверит Risk Engine: он может уменьшить объём или отказать.</div>
+        <div className="text-[10.5px] text-dim leading-snug">Суммы с комиссиями. Перед отправкой будет подтверждение, затем ордер проверит {onHyro
+          ? "защита просадки HyroTrader" : "Risk Engine"}: он может уменьшить объём или отказать.</div>
       </div>
       {draft && <ConfirmOrder draft={draft} coin={coin} replaces={type === "limit" && !!resting} onCancel={() => setDraft(null)} onDone={done} />}
     </div>
   );
 }
 
-function ConfirmOrder({ draft: { order: o, plan: p, validLabel }, coin, replaces, onCancel, onDone }: {
+function ConfirmOrder({ draft: { order: o, plan: p, validLabel, prop }, coin, replaces, onCancel, onDone }: {
   draft: Draft; coin: string; replaces: boolean; onCancel: () => void; onDone: (r: OrderEvent | null, error?: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const hyro = useAccount((s) => s.hyro);
-  const copied = !!hyro?.enabled && !hyro.paused && !hyro.dry_run && !hyro.halt;
+  const copied = !prop && !!hyro?.enabled && !hyro.paused && !hyro.dry_run && !hyro.halt;
   const mode = useStore((s) => s.portfolio?.mode);
   const long = o.side === "buy";
   useEffect(() => {
@@ -181,7 +201,15 @@ function ConfirmOrder({ draft: { order: o, plan: p, validLabel }, coin, replaces
 
   async function send() {
     setBusy(true);
-    try { onDone(await api.placeOrder(o)); } catch (e) { onDone(null, (e as Error).message); }
+    try {
+      if (!prop) { onDone(await api.placeOrder(o)); return; }
+      const r = await api.hyroOrder({ symbol: o.symbol, side: o.side, qty: o.qty, stop_loss: o.stop_loss!, take_profit: o.take_profit });
+      onDone({ status: "filled", filled_qty: r.filled_qty, avg_price: r.avg_price, reason: r.reduced ?? null } as OrderEvent);
+    } catch (e) {
+      const msg = (e as Error).message;
+      // the prop service refused it (guard, stop side…): nothing was sent
+      onDone(prop && /^4\d\d/.test(msg) ? ({ status: "rejected", reason: msg.replace(/^\d+\s*/, "") } as OrderEvent) : null, msg);
+    }
   }
   const row = (k: string, v: string, cls = "") => (
     <div className="flex justify-between gap-3"><span className="text-dim">{k}</span><span className={`tabular-nums text-right ${cls}`}>{v}</span></div>
@@ -193,7 +221,8 @@ function ConfirmOrder({ draft: { order: o, plan: p, validLabel }, coin, replaces
         <div>
           <div className="text-[18px] font-extrabold tracking-[-0.02em]">{o.type === "limit" ? "Поставить лимит" : "Открыть"}{" "}
             <span className={long ? "text-up" : "text-down"}>{long ? "LONG" : "SHORT"}</span> {coin}?</div>
-          <div className="text-[12px] text-dim mt-0.5">Основной счёт · {mode === "paper" ? "бумажная торговля" : "Bybit demo"}</div>
+          <div className={`text-[12px] mt-0.5 ${prop ? "text-accent font-semibold" : "text-dim"}`}>{prop ? "Только проп HyroTrader · по рынку"
+            : `Основной счёт · ${mode === "paper" ? "бумажная торговля" : "Bybit demo"}`}</div>
         </div>
         <div className="text-[13px] space-y-1.5">
           {row(o.type === "limit" ? "Цена лимита" : "Цена сейчас", fmtPrice(p.entry))}
@@ -203,6 +232,7 @@ function ConfirmOrder({ draft: { order: o, plan: p, validLabel }, coin, replaces
           {validLabel && row("Ждать исполнения", validLabel)}
         </div>
         {copied && <div className="text-[12px] text-warn">Когда позиция откроется, проп-счёт HyroTrader повторит её по своим лимитам.</div>}
+        {prop && <div className="text-[12px] text-dim">Демо-счёт не затрагивается. Защита просадки может уменьшить объём или отказать.</div>}
         {replaces && <div className="text-[12px] text-warn">По {coin} уже ждёт лимитный ордер. На счёте Bybit новый его заменит.</div>}
         <div className="grid grid-cols-2 gap-2">
           <button className="btn border border-line bg-panel py-2" disabled={busy} onClick={onCancel}>Отмена</button>

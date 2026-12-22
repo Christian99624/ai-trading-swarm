@@ -64,5 +64,17 @@ async def test_prop_buttons_reach_the_prop_service(stack):
 
         none = await client.post("/api/v1/prop/hyro/positions/BTCUSDT/close")
         assert none.status_code == 400
+
+        # the prop-only order: never without a stop, refused on a coin that already has a position or a wrong stop
+        from swarm_core.prop.hyro import make_rules
+        f.rules = make_rules("two_step", D("5000"))
+        order = {"symbol": "SOLUSDT", "side": "buy", "qty": "1", "stop_loss": "95"}
+        assert (await client.post("/api/v1/prop/hyro/orders", json=order | {"stop_loss": None})).status_code == 422
+        held = await client.post("/api/v1/prop/hyro/orders", json=order)
+        assert held.status_code == 400 and "уже есть позиция" in held.json()["detail"]
+        await bus.set_json(S.mark_key("bybit", "BTCUSDT"), {"mark_price": "100"})
+        wrong = await client.post("/api/v1/prop/hyro/orders", json=order | {"symbol": "BTCUSDT", "stop_loss": "101"})
+        assert wrong.status_code == 400 and "стоп" in wrong.json()["detail"]
+        assert len(f.client.orders) == 1  # only the earlier half close reached Bybit
     finally:
         task.cancel()
