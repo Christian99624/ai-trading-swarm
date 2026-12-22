@@ -66,7 +66,7 @@ export function StopAll() {
                   <li className="flex gap-2"><span className="text-down font-bold">1</span>
                     Закрыть по рынку позиции на Bybit: <b className="tabular-nums">{preview ? preview.positions : "…"}</b></li>
                   {!!preview?.hyperliquid && <li className="flex gap-2"><span className="text-down font-bold">+</span>
-                    Закрыть все сделки роя на Hyperliquid, реальные деньги: <b className="tabular-nums">{preview.hyperliquid}</b></li>}
+                    <span>Закрыть все сделки роя на Hyperliquid, реальные деньги: <b className="tabular-nums">{preview.hyperliquid}</b></span></li>}
                   <li className="flex gap-2"><span className="text-down font-bold">2</span>
                     Снять лимитные ордера: <b className="tabular-nums">{preview ? preview.orders : "…"}</b></li>
                   <li className="flex gap-2"><span className="text-down font-bold">3</span>
