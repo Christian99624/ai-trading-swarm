@@ -52,7 +52,7 @@ export function LevelOverlay({ position: p, mark, feeTaker, dragView, pending, c
     <>
       <div className="absolute left-2 top-2 z-10 text-[10px] leading-[1.35] bg-panel/85 px-1.5 py-0.5 rounded border border-line pointer-events-auto"
         title={readOnly ? "Только просмотр" : prop
-          ? "Проп-счёт: стоп и тейк можно тянуть, после подтверждения они уйдут на проп-счёт и дальше не будут копироваться с основного"
+          ? "Проп-счёт: после первого изменения позиция живёт отдельно от демо, демо её больше не двигает и не закрывает"
           : "Линии стопа и тейка на графике можно тянуть мышкой или пальцем: после подтверждения новый уровень уходит на Bybit"}>
         <div>
           {prop && <span className="text-accent font-semibold">ПРОП </span>}

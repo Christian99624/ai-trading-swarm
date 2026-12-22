@@ -12,9 +12,9 @@
 * Only trades the main account opened less than ``HYRO_ENTRY_WINDOW_S`` ago are copied: no late entries.
   Only positions this service opened are ever touched.
 * Manual control from the terminal (``hyro:commands``, queued by the gateway): stop / take, partial or full close
-  by market, auto-breakeven (``hyro:auto_be``). A coin changed by hand is "manual" (``hyro:manual``): its stop /
-  take set by hand are kept instead of the main account's and the main account's adds / partial closes are no
-  longer repeated; it is still closed when the main position closes (and by the drawdown guard).
+  by market, auto-breakeven (``hyro:auto_be``). A coin changed by hand is "manual" (``hyro:manual``): from then on
+  it lives on its own, the main account no longer moves its stop / take, resizes or closes it. Only the drawdown
+  guard still closes it near a floor. When the prop position is gone, the coin follows the main account again.
 * Only ``api-demo.bybit.com`` is reachable (``BybitDemoClient``). Status: Redis key ``hyro:status``.
 
 Run: python -m services.prop_hyro.main
@@ -238,7 +238,7 @@ class HyroFollower:
             until = None if for_good else (d0 + timedelta(days=1)).isoformat()
             halt = {"until": until, "reason": acc.reason, "at": now.isoformat()}
             await self.bus.set_json(HALT, halt)
-            for sym in sorted(managed & set(prop)):
+            for sym in sorted((managed | set(manual)) & set(prop)):
                 p = prop[sym]
                 await self.execute(Action("close", sym, "Sell" if p["side"] == "Buy" else "Buy", _d(p["size"]), True),
                                    detail="защита просадки")
@@ -262,7 +262,7 @@ class HyroFollower:
         allow_open = not kill and not paused and halt is None and acc.state == "ok" and guard_mult > 0
 
         for sym in sorted((set(main_net) & set(self.cfg.symbols)) | managed):
-            if self.backoff.get(sym, 0) > loop_t:
+            if self.backoff.get(sym, 0) > loop_t or sym in manual:  # manual: lives on its own
                 continue
             p = prop.get(sym)
             size = _d(p["size"]) * (1 if p and p["side"] == "Buy" else -1) if p else Decimal(0)
@@ -275,8 +275,6 @@ class HyroFollower:
             sym_ratio = await self.symbol_ratio(sym, net, size, row, equity, ratio, guard_mult)
             actions = plan(sym, net, last_main.get(sym), size, sym in managed, sym_ratio, inst["lot"], inst["min"],
                            allow_open and (fresh or size != 0))
-            if sym in manual:  # changed by hand: only the main account's close (or flip) is still repeated
-                actions = [a for a in actions if a.kind == "close"]
             try:
                 opened = False
                 for a in actions:
@@ -301,7 +299,7 @@ class HyroFollower:
                     if opened:
                         await self.bus.r.hset(RATIO, sym, str(sym_ratio))
                     if size != 0 or opened:
-                        await self.protect(sym, row, manual.get(sym))
+                        await self.protect(sym, row)
             except Exception as e:  # keep following the other coins
                 self.backoff[sym] = loop_t + ERROR_BACKOFF_S
                 self.last_error = f"{sym}: {e}"
@@ -572,16 +570,12 @@ class HyroFollower:
             await self.bus.r.ltrim(CLOSED, 0, CLOSED_KEEP - 1)
             await self.bus.r.hdel(OPEN_TRADES, sym)
 
-    async def protect(self, sym: str, row: PositionRow | None, manual: dict[str, Any] | None = None) -> None:
-        """Copy the main position's SL/TP (trailing moves, edits on the chart) to the prop position.
-
-        A level set by hand on the prop account (``manual``) wins over the main account's."""
+    async def protect(self, sym: str, row: PositionRow | None) -> None:
+        """Copy the main position's SL/TP (trailing moves, edits on the chart) to the prop position."""
         assert self.client
         if row is None or self.cfg.hyro_dry_run:
             return
-        m = manual or {}
-        sl = Decimal(m["stop_loss"]) if m.get("stop_loss") else row.stop_loss
-        tp = Decimal(m["take_profit"]) if m.get("take_profit") else row.take_profit
+        sl, tp = row.stop_loss, row.take_profit
         want = f"{sl or ''}|{tp or ''}"
         have = await self.bus.r.hget(PROTECT, sym)
         if have is not None and have.decode() == want:

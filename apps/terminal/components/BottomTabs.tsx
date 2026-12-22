@@ -38,8 +38,8 @@ export function BottomTabs({ sized = false }: { sized?: boolean }) {
       <div className="overflow-auto flex-1 min-h-0">
         {tab === "Позиции" && onHyro && hyro && <>
           <div className="px-2 pt-2 pb-1 text-[11px] text-dim">Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки.
-            Если поменять стоп, тейк или закрыть часть здесь, эта позиция дальше ведётся вручную: её стоп и тейк больше не
-            копируются с основного счёта, но при закрытии основной позиции она закроется тоже.</div>
+            Если поменять стоп, тейк или закрыть часть здесь, позиция дальше живёт отдельно от демо: демо её больше не
+            двигает и не закрывает. Защита просадки HyroTrader продолжает работать.</div>
           <HyroPositionsTable st={hyro} actions={(p) => (
             <span className="inline-flex gap-2 items-center"><Protect p={p} /><PositionActions p={p} /></span>)} />
         </>}

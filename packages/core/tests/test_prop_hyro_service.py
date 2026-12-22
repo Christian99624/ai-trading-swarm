@@ -333,15 +333,15 @@ async def open_sol(f):
     assert f.client.pos["SOLUSDT"]["size"] == D("10.00")
 
 
-async def test_stop_set_by_hand_is_kept_when_main_stop_moves(monkeypatch):
+async def test_coin_changed_by_hand_no_longer_follows_main_levels(monkeypatch):
     f = follower(monkeypatch)
     await open_sol(f)
     res = await f.command({"id": "1", "op": "protect", "symbol": "SOLUSDT", "stop_loss": "99"})
     assert res["ok"] and f.client.pos["SOLUSDT"]["sl"] == D("99") and f.client.pos["SOLUSDT"]["tp"] == D("106")
     f.rows["bybit:SOLUSDT"] = row(sl="98.5", tp="107")  # trailing on the main account
     await f.sync()
-    # own stop stays, the take still follows the main account (it was not set by hand)
-    assert f.client.pos["SOLUSDT"]["sl"] == D("99") and f.client.pos["SOLUSDT"]["tp"] == D("107")
+    # the coin lives on its own now: neither the stop nor the take follow the main account
+    assert f.client.pos["SOLUSDT"]["sl"] == D("99") and f.client.pos["SOLUSDT"]["tp"] == D("106")
     st = await f.bus.get_json(M.STATUS)
     assert st["positions"][0]["manual"] is True
 
@@ -353,7 +353,7 @@ async def test_stop_on_wrong_side_rejected(monkeypatch):
     assert not res["ok"] and f.client.pos["SOLUSDT"]["sl"] == D("98")
 
 
-async def test_partial_close_by_hand_then_follows_only_the_close(monkeypatch):
+async def test_partial_close_by_hand_detaches_from_main(monkeypatch):
     f = follower(monkeypatch)
     await open_sol(f)
     res = await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "0.5"})
@@ -362,9 +362,24 @@ async def test_partial_close_by_hand_then_follows_only_the_close(monkeypatch):
     f.main["positions"] = {"bybit:SOLUSDT": {"qty": "25"}}  # main closes half: not repeated on a manual coin
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == D("5.00")
-    f.main["positions"], f.rows = {}, {}  # main closes: the prop follows
+    f.main["positions"], f.rows = {}, {}  # main closes: the prop position stays open
     await f.sync()
-    assert f.client.pos["SOLUSDT"]["size"] == 0 and await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None
+    assert f.client.pos["SOLUSDT"]["size"] == D("5.00") and await f.bus.r.hget(M.MANUAL, "SOLUSDT") is not None
+    # closed by hand later: back to normal, nothing reopened
+    assert (await f.command({"id": "2", "op": "close", "symbol": "SOLUSDT", "fraction": "1"}))["ok"]
+    await f.sync()
+    assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None and b"SOLUSDT" not in await f.bus.r.smembers(M.MANAGED)
+    assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def test_drawdown_guard_still_closes_coin_changed_by_hand(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    assert (await f.command({"id": "1", "op": "protect", "symbol": "SOLUSDT", "stop_loss": "99"}))["ok"]
+    await f.bus.r.srem(M.MANAGED, "SOLUSDT")  # even if the swarm no longer counts it as its own
+    f.client.equity = D("9540")
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == 0
 
 
 async def test_full_close_by_hand_is_not_reopened(monkeypatch):
