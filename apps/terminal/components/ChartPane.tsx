@@ -27,6 +27,7 @@ import { C, chartColors, useTheme } from "@/lib/theme";
 import { TradeMarkCard, type MarkInfo } from "./TradeMark";
 import { LevelOverlay } from "./LevelOverlay";
 import { useLevelDrag } from "./useLevelDrag";
+import { slide } from "@/lib/motion";
 
 const TF_SEC: Record<Timeframe, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
 
@@ -240,7 +241,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
         <div className="flex gap-0.5 bg-soft rounded-[8px] p-[2px] md:@max-[370px]:hidden">
           {TIMEFRAMES.map((tf) => (
             <button key={tf} onClick={() => onChange({ ...cfg, tf })}
-              className={`px-1.5 rounded-[6px] max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "seg-on" : "text-dim hover:text-text"}`}>
+              ref={tf === cfg.tf ? slide : undefined} className={`px-1.5 rounded-[6px] max-md:px-2 max-md:py-0.5 ${tf === cfg.tf ? "seg-on" : "text-dim hover:text-text"}`}>
               {tf}
             </button>
           ))}
@@ -249,7 +250,7 @@ export function ChartPane({ cfg, onChange, active, onActivate }: {
         {change !== null && <span className={`tabular-nums md:@max-[230px]:hidden ${pnlClass(change)}`}>{signed(change)}%</span>}
       </div>
       <div className="relative flex-1 min-h-0">
-        <div ref={box} className="absolute inset-0" />
+        <div ref={box} className={`absolute inset-0 transition-opacity duration-200 ${status === "loading" ? "opacity-30" : ""}`} />
         {card && <TradeMarkCard info={card.info} x={card.x} y={card.y} onClose={() => setCard(null)} />}
         {status !== "ok" && (
           <div className="absolute inset-0 z-10 flex items-center justify-center text-dim pointer-events-none text-[11px]">

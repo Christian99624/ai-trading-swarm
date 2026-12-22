@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMe } from "@/lib/me";
 import { site } from "@/lib/siteApi";
 import { Avatar } from "./Avatar";
+import { leaving } from "@/lib/motion";
 
 const WIDTH = 204;
 const LEAVE_MS = 250; // time to cross the gap between the icon and the panel
@@ -18,9 +19,9 @@ export function AccountMenu({ onSettings, compact = false, className = "" }: { o
   const [error, setError] = useState<string | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLButtonElement>(null);
-  const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const close = () => { clearTimeout(leaving.current); setAt(null); setPinned(false); };
-  useEffect(() => { void useMe.getState().load(); return () => clearTimeout(leaving.current); }, []);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const close = () => { clearTimeout(leaveTimer.current); setAt(null); setPinned(false); };
+  useEffect(() => { void useMe.getState().load(); return () => clearTimeout(leaveTimer.current); }, []);
   useEffect(() => {
     if (!at) return;
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { close(); if (pinned) button.current?.focus(); } };
@@ -40,11 +41,11 @@ export function AccountMenu({ onSettings, compact = false, className = "" }: { o
     setAt(r.top > window.innerHeight / 2 ? { left, bottom: window.innerHeight - r.top + 6 } : { left, top: r.bottom + 6 });
   }
   const enter = (e: React.PointerEvent) => {
-    clearTimeout(leaving.current);
+    clearTimeout(leaveTimer.current);
     if (e.pointerType === "mouse" && !at) open();
   };
   const leave = (e: React.PointerEvent) => {
-    if (e.pointerType === "mouse" && !pinned) leaving.current = setTimeout(close, LEAVE_MS);
+    if (e.pointerType === "mouse" && !pinned) leaveTimer.current = setTimeout(close, LEAVE_MS);
   };
   async function logout() {
     try { await site.logout(); window.location.assign("/welcome"); } catch (e) { setError((e as Error).message); }
@@ -67,8 +68,8 @@ export function AccountMenu({ onSettings, compact = false, className = "" }: { o
       </button>
       {at && <>
         {pinned && <div className="fixed inset-0 z-[90]" onClick={close} />}
-        <div role="menu" aria-label="Аккаунт" style={{ ...at, width: WIDTH }} onPointerEnter={enter} onPointerLeave={leave}
-          className="fixed z-[91] p-1.5 rounded-xl bg-panel border border-edge shadow-lg text-[12.5px]">
+        <div ref={leaving} role="menu" aria-label="Аккаунт" style={{ ...at, width: WIDTH }} onPointerEnter={enter} onPointerLeave={leave}
+          className="pop fixed z-[91] p-1.5 rounded-xl bg-panel border border-edge shadow-lg text-[12.5px]">
           {compact && <div className="px-2.5 pt-1.5 pb-2 leading-tight">
             <div className="font-bold truncate">{me.name}</div>
             <div className="text-[11px] text-dim font-semibold">{role}</div>

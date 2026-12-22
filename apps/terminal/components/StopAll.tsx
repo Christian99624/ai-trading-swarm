@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { notifyApi, type StopAllResult } from "@/lib/notify";
 import { useStore } from "@/lib/store";
+import { leaving } from "@/lib/motion";
 
 /** «Стоп всё»: one press closes every position at market, cancels resting limits and stops new entries.
  *  While trading is stopped the same place shows «Возобновить». */
@@ -54,7 +55,7 @@ export function StopAll() {
       </button>
 
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !busy && setOpen(false)}>
+        <div ref={leaving} className="overlay fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !busy && setOpen(false)}>
           <div className="panel w-[420px] max-w-full p-5 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal>
             {!result ? (
               <>
