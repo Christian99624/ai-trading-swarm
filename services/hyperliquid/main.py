@@ -129,6 +129,7 @@ class HyperliquidFollower:
         self.leverage: dict[str, int] = {}  # coin -> leverage set on the exchange
         self.backoff: dict[str, float] = {}
         self.last_error: str | None = None
+        self.stop_seen: datetime | None = None
         self.assets_at = -1e9
         self.agent_until: int | None = None
 
@@ -251,7 +252,9 @@ class HyperliquidFollower:
             halt = {"at": now.isoformat(),
                     "reason": f"убыток {c.hl_max_loss_pct}% от стартовых {base:.2f} USDC: торговля остановлена"}
             await self.bus.set_json(HALT, halt)
-        return {"day_start": start, "day_floor": day_floor, "base": base, "floor": floor, "halt": halt or None,
+        stop = await self.bus.r.get(S.STOP_ALL)
+        return {"stop_all": datetime.fromisoformat(stop.decode()) if stop else None,
+                "day_start": start, "day_floor": day_floor, "base": base, "floor": floor, "halt": halt or None,
                 "day_hit": start > 0 and equity <= day_floor}
 
     # ---- one pass ----------------------------------------------------------------------
@@ -279,6 +282,9 @@ class HyperliquidFollower:
         since = await self.since()
         net = paper_net_by_symbol(state.get("positions", {}), {k for k, r in rows.items() if r.opened_at >= since})
 
+        if lim["stop_all"] != self.stop_seen:  # don't wait out a pause left by an earlier error
+            self.stop_seen = lim["stop_all"]
+            self.backoff.clear()
         for sym, t in trades.items():
             if self.backoff.get(sym, 0) > loop_t:
                 continue
@@ -399,8 +405,10 @@ class HyperliquidFollower:
         long, mid = size > 0, mids[coin]
         if long != (t["side"] == "buy"):
             raise HyperliquidError("позицию перевернули вручную: сервис её не трогает")
-        if lim["halt"]:
-            await self.close(sym, coin, size, mid, abs(size), lim["halt"]["reason"])
+        stopped = lim["stop_all"] and datetime.fromisoformat(t["opened_at"]) < lim["stop_all"]
+        if lim["halt"] or stopped:  # also trades living apart from the main account
+            why = "«Стоп всё»" if stopped else lim["halt"]["reason"]
+            await self.close(sym, coin, size, mid, abs(size), why)
             pos.pop(coin)
             return
         if not t.get("manual") and await self.closed_by_hand(t):

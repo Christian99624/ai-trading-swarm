@@ -217,7 +217,7 @@ async def svc(monkeypatch):
                             hl_max_notional=D(2),
                             hl_daily_loss_pct=D(5), hl_max_loss_pct=D(20), hl_entry_window_s=120,
                             symbols=["SOLUSDT", "TAOUSDT"])
-    f.env = f.cfg
+    f.env, f.stop_seen = f.cfg, None
     f.bus, f.client = FakeBus(), FakeExchange()
     f.address, f.public, f.switch = ADDR, "pub", {}
     f.leverage, f.backoff, f.last_error, f.assets_at, f.agent_until = {}, {}, None, -1e9, None
@@ -570,6 +570,32 @@ async def test_gateway_live_switch(monkeypatch, st, body, code):
     else:
         assert await G.hyperliquid_live(body) == {"live": body["live"]}
         assert stored["hl:live"] == {"on": body["live"], "address": st.get("address")} and stored["audit"]
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_stop_all_closes_every_trade_opened_before_it(svc, manual):
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    if manual:  # its pair on demo was closed by hand, so it lives apart
+        await svc.bus.r.hset(S.MANUAL_EXITS, "bybit:SOLUSDT", S.dumps({"at": datetime.now(UTC).isoformat()}))
+        svc.set_main(None)
+        await svc.sync()
+    svc.client.pos["TAO"] = D(1)  # opened on the exchange by the person: not the swarm's
+    svc.backoff["SOLUSDT"] = 1e18
+    await svc.bus.r.set(S.STOP_ALL, datetime.now(UTC).isoformat())
+    svc.client.fail = HyperliquidError("busy")
+    await svc.sync()
+    assert svc.client.pos["SOL"] != 0
+    svc.client.fail, svc.backoff = None, {}  # after the pause it is tried again
+    await svc.sync()
+    assert svc.client.pos == {"SOL": 0, "TAO": 1} and "Стоп всё" in S.loads(svc.bus.r.lists[M.ACTIONS][0])["detail"]
+    await age(svc, 120)
+    await svc.sync()
+    svc.set_main(row())  # trading resumed: a newer trade is opened and stays
+    await svc.sync()
+    await svc.sync()
+    assert svc.client.pos["SOL"] != 0
 
 
 GOOD = {"risk_pct": "4", "daily_loss_pct": 25, "max_loss_pct": "25", "max_positions": 4, "max_notional": "4"}

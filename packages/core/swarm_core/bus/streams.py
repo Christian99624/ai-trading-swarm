@@ -51,6 +51,7 @@ AUTO_BE = "positions:auto_breakeven"
 # don't write it. Followers (prop, Hyperliquid) then leave their copy alone instead of closing it too. Overwritten,
 # never deleted by readers: each follower keeps its own "seen" time.
 MANUAL_EXITS = "positions:manual_exit"
+STOP_ALL = "stop_all:at"  # when «Стоп всё» was last pressed: Hyperliquid closes every trade opened before that
 
 
 def managed_key(venue: str, symbol: str) -> str:

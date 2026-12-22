@@ -28,7 +28,10 @@ export interface Summary {
   open_positions: { symbol: string; side: string; strategy: string; entry: number; opened_at: string }[];
   trade_list: { symbol: string; side: string; strategy: string; net: number; r: number | null; reason: string; closed_at: string }[];
 }
-export interface StopAllResult { positions_before: number; orders_before: number; positions_left: number; orders_left: number }
+export interface StopAllResult { positions_before: number; orders_before: number; positions_left: number; orders_left: number;
+  hyperliquid_before: number; hyperliquid_left: number }
+/** What «Стоп всё» would close; prop_manual: prop trades changed by hand, which it leaves open. */
+export interface StopPreview { positions: number; orders: number; hyperliquid: number; prop_manual: number }
 
 export const notifyApi = {
   config: () => call<NotifyConfig>("/notify/config"),
@@ -40,7 +43,7 @@ export const notifyApi = {
   history: () => call<NotifyItem[]>("/notify/history?limit=60"),
   summary: () => call<Summary | Record<string, never>>("/notify/summary"),
   runSummary: () => call<Summary>("/notify/summary/run", { method: "POST" }),
-  stopPreview: () => call<{ positions: number; orders: number }>("/system/stop-all"),
+  stopPreview: () => call<StopPreview>("/system/stop-all"),
   stopAll: () => call<StopAllResult>("/system/stop-all", { method: "POST", body: JSON.stringify({ confirm: "STOP" }) }),
 };
 

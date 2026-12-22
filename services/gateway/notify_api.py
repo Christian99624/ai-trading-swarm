@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from swarm_core.bus import streams as S
 from swarm_core.db.models import OrderRow, PositionRow
 from swarm_core.notify import store
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
@@ -143,10 +144,17 @@ async def _open_counts() -> tuple[int, int]:
     return pos, orders
 
 
+async def _hl_open() -> int:
+    """Real trades of the swarm on Hyperliquid, as its service last saw them (positions opened there by hand: no)."""
+    st = await bus.get_json("hl:status") or {}
+    return sum(1 for p in st.get("positions") or [] if p.get("managed"))
+
+
 @router.get("/system/stop-all")
 async def stop_all_preview() -> dict[str, Any]:
     pos, orders = await _open_counts()
-    return {"positions": pos, "orders": orders, "kill_switch": await get_kill_switch(bus)}
+    return {"positions": pos, "orders": orders, "hyperliquid": await _hl_open(),
+            "prop_manual": await bus.r.hlen("hyro:manual"), "kill_switch": await get_kill_switch(bus)}
 
 
 class StopAllIn(BaseModel):
@@ -156,18 +164,22 @@ class StopAllIn(BaseModel):
 @router.post("/system/stop-all")
 async def stop_all(body: StopAllIn) -> dict[str, Any]:
     """One press: stop new trades (kill switch), cancel every resting limit, close every position at market.
+    Hyperliquid closes all of the swarm's trades, also those living apart after a manual close on the main account.
     Trading stays stopped until «Возобновить»."""
     if body.confirm != "STOP":
         raise HTTPException(400, "нужно подтверждение")
     pos0, orders0 = await _open_counts()
+    hl = hl0 = await _hl_open()
     state = await set_kill_switch(bus, Session, True, "«Стоп всё» из терминала", actor="user")
+    await bus.r.set(S.STOP_ALL, datetime.now(UTC).isoformat())
     await bus.publish("orders.control", {"reason": "stop_all"}, kind="cancel_all")
     await bus.publish("orders.control", {"reason": "stop_all"}, kind="flatten")
     pos, orders = pos0, orders0
     for _ in range(30):  # the execution service closes them one by one; Bybit answers in about a second each
         await asyncio.sleep(0.5)
         pos, orders = await _open_counts()
-        if pos == 0 and orders == 0:
+        hl = await _hl_open()
+        if pos == 0 and orders == 0 and hl == 0:
             break
     return {"kill_switch": state, "positions_before": pos0, "orders_before": orders0,
-            "positions_left": pos, "orders_left": orders}
+            "positions_left": pos, "orders_left": orders, "hyperliquid_before": hl0, "hyperliquid_left": hl}

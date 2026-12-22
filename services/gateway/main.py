@@ -850,6 +850,7 @@ async def kill(body: KillIn) -> dict[str, Any]:
     state = await set_kill_switch(bus, Session, True, body.reason, actor="user")
     await bus.publish("orders.control", {"reason": "kill switch"}, kind="cancel_all")
     if body.flatten:
+        await bus.r.set(S.STOP_ALL, datetime.now(UTC).isoformat())
         await bus.publish("orders.control", {"reason": "kill switch flatten"}, kind="flatten")
     return state
 
