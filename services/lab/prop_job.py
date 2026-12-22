@@ -113,17 +113,16 @@ async def lot_sizes(symbols: list[str]) -> dict[str, float]:
 def lab_trades(e: dict[str, Any], frames: dict[str, pd.DataFrame], risk: float) -> list[S.SimTrade]:
     strat = REGISTRY[e["code"]]()
     strat.timeframe = e["timeframe"]
-    out = []
+    recs: list[TradeRec] = []
     for sym in e["symbols"]:
         if sym not in frames:
             continue
         data = Data(frames[sym], "5m")
-        recs = simulate(strat.frame(data), strat.plan(data), strat.exits, strat.timeframe, sym, S.COSTS,
-                        start=R.OOS_START)
-        mult = filter_mult(e["code"], recs, strat.timeframe, frames)
-        out += [t for r, m in zip(recs, mult, strict=True) if m > 0
-                and (t := S.to_sim(r, e["code"], strat.timeframe, frames[sym], risk * m))]
-    return out
+        recs += simulate(strat.frame(data), strat.plan(data), strat.exits, strat.timeframe, sym, S.COSTS,
+                         start=R.OOS_START)
+    mult = filter_mult(e["code"], recs, strat.timeframe, frames)
+    return [t for r, m in zip(recs, mult, strict=True) if m > 0
+            and (t := S.to_sim(r, e["code"], strat.timeframe, frames[r.symbol], risk * m))]
 
 
 def filter_mult(code: str, recs: list[TradeRec], tf: str, frames: dict[str, pd.DataFrame]) -> list[float]:

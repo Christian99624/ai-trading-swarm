@@ -14,8 +14,8 @@ from swarm_core.agents.registry import build_agents
 from swarm_core.agents.session import SessionAgent
 
 LV = Levels(entry=D("100"), stop_loss=D("98"), take_profit=D("104"))
-DOC = {"rules": {"positioning.crowd": {"x": "block"}, "portfolio.btc_against": {"ag_breakout": "half"},
-                 "portfolio.btc_day": {"y": "block"}, "session.weekend": {"ag_breakout": "half"}},
+DOC = {"rules": {"positioning.crowd": {"x": "block"}, "portfolio.btc_against": {"ag_breakout": "half", "w": "block"},
+                 "portfolio.btc_day": {"y": "block", "w": "half"}, "session.weekend": {"ag_breakout": "half"}},
        "session_blocks": {"x": {"blocks": [3], "action": "block"}}, "block_hours": 4,
        "params": {"crowd_z": 2.0, "oi_z": 2.5}}
 
@@ -104,6 +104,14 @@ async def test_portfolio_btc_daily_trend_alone(btc, now, rules):
         assert op.stance is Stance.INFO and op.data["size_mult"] == 1
     assert (await PortfolioAgent().run(ctx(btc, now, strategy="lab:z", btc_trend=down))).data["size_mult"] == 1
     assert (await PortfolioAgent().run(ctx(btc, now, strategy="lab:y", btc_trend=None))).data["size_mult"] == 1
+
+
+async def test_portfolio_stricter_btc_rule_wins(btc, now, rules):
+    both = {"day_close": 90.0, "day_sma100": 100.0, "h4_close": 90.0, "h4_ema55": 100.0}
+    op = await PortfolioAgent().run(ctx(btc, now, strategy="lab:w", btc_trend=both))
+    assert op.stance is Stance.BLOCK and op.data["size_mult"] == 0
+    op = await PortfolioAgent().run(ctx(btc, now, strategy="lab:w", btc_trend=both | {"h4_close": 110.0}))
+    assert op.stance is Stance.INFO and op.data["size_mult"] == 0.5
 
 
 def test_btc_day_rule_matches_the_live_agent():

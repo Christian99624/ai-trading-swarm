@@ -159,7 +159,10 @@ class EntryAgent(BaseAgent):
         entry = ctx.bars[ctx.timeframe][-1].close
         dist = max(abs(entry - stop), WIDE_STOP_ATR_1H * ctx.states["1h"].atr)
         s = 1 if side is Stance.LONG else -1
-        return self._make(ctx, side, entry - s * dist, conf, strategy, why, tp=entry + s * WIDE_TARGET_R * dist)
+        tp = entry + s * WIDE_TARGET_R * dist
+        if side is Stance.SHORT:
+            tp = max(tp, entry * MIN_SHORT_TARGET)  # a wild 1h bar would put the target at or below zero
+        return self._make(ctx, side, entry - s * dist, conf, strategy, why, tp=tp)
 
     def _trend_pullback(self, ctx, bars: list[Bar], a: float, e21: float, regime: Regime) -> AgentOpinion | None:
         last, prev = bars[-1], bars[-2]

@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
@@ -147,6 +148,15 @@ async def test_entry_breakout_has_a_wide_stop_and_a_far_target(btc, now):
         c.opinions["entry"] = o
         rm = await RiskManagerAgent().run(c)
         assert next(x for x in rm.data["checks"] if x["rule"] == "stop_distance")["passed"]
+
+
+async def test_entry_wide_short_keeps_its_target_above_zero(btc, now):
+    bars = bars_from([100 + 0.1 * math.sin(i) for i in range(70)], spread=0.1)
+    bars.append(Bar(ts=70 * 300, open=99.9, high=100.0, low=99.1, close=99.2, volume=40))
+    c = ctx_for(btc, now, bars)
+    c.states["1h"] = replace(state(Regime.RANGE, [Level(99.5, "support", 3)]), atr=12)  # a crash: 2 ATR is a quarter of the price, five times that is more than all of it
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.SHORT and o.levels.take_profit == pytest.approx(D("14.88"), abs=D("0.1"))
 
 
 async def test_entry_range_reversion_short(btc, now):
