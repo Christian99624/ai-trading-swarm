@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { type DailyLossPct, type Demo, type RiskPct, site, type Trading, type TradingSettings } from "@/lib/siteApi";
 import { Message, useAction } from "./Form";
+import { slide } from "@/lib/motion";
 
 export const money = (v: string | number, signed = false) => Number(v).toLocaleString("ru-RU", {
   minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: signed ? "exceptZero" : "auto",
@@ -103,7 +104,7 @@ function Choice<T extends string>({ label, hint, value, options, disabled, onPic
       <div role="group" aria-label={label} className="flex shrink-0 bg-soft rounded-[9px] p-[3px] text-[13.5px] font-bold">
         {options.map((o) => (
           <button key={o} disabled={disabled} aria-pressed={o === value} onClick={() => o !== value && onPick(o)}
-            className={`px-3 py-1.5 rounded-[7px] cursor-pointer ${o === value ? "seg-on" : "text-muted hover:text-text"}`}>{pct(o)}</button>
+            ref={o === value ? slide : undefined} className={`px-3 py-1.5 rounded-[7px] cursor-pointer ${o === value ? "seg-on" : "text-muted hover:text-text"}`}>{pct(o)}</button>
         ))}
       </div>
     </div>
