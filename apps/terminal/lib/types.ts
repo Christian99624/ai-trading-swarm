@@ -239,6 +239,13 @@ export interface HyroStatus extends BybitDemoStatus {
   challenge?: HyroConfig | null; progress?: HyroProgress | null;
 }
 
+/** A trade on the prop account (/prop/hyro/trades) and the main position / decision it follows. */
+export interface HyroTrade {
+  symbol: string; side: "buy" | "sell"; qty: string; entry: string | null; opened_at: string;
+  position_id: string | null; decision_id: string | null; strategy: string | null;
+  closed_at?: string; pnl?: string | null; exit_price?: string | null;
+}
+
 /** Challenge settings from «Настройки профиля» (/prop/hyro/config); shares of the initial balance. */
 export interface HyroConfig {
   program: string; phase: "1" | "2" | "funded"; initial: string; target_pct: string; daily_pct: string; max_pct: string;

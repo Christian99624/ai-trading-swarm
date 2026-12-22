@@ -63,6 +63,10 @@ ACTIONS = "hyro:actions"  # list, newest first
 DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
 DAYS = "hyro:days"  # set of UTC dates with an order the swarm really sent to the prop account
+OPEN_TRADES = "hyro:open_trades"  # hash symbol -> JSON of the prop trade in progress (for «Главная»)
+CLOSED = "hyro:closed"  # list of finished prop trades, newest first (JSON)
+CLOSED_KEEP = 500
+SETTLE_S = 600  # Bybit's closed-pnl records can lag; after this a trade is closed without them
 RATIO = "hyro:ratio"  # hash symbol -> prop/main qty fixed at the open when the prop has its own risk
 EOD = "hyro:eod"  # hash UTC date -> last equity of that day (best-day / consistency check)
 CONFIG_EVERY_S = 30
@@ -201,6 +205,7 @@ class HyroFollower:
         d_start, d_peak, d0 = await self.day_figures(equity, now)
         fl = floors(r, d_start, d_peak)
         prop = {p["symbol"]: p for p in await self.client.positions()}
+        await self.settle(prop, now)
 
         open_risk = gross = lowcap_val = Decimal(0)
         for sym, p in prop.items():
@@ -265,7 +270,7 @@ class HyroFollower:
                         gross += a.qty * (row.avg_entry if row else Decimal(0))
                         opened = opened or a.kind == "open"
                     await self.execute(a, stop=row.stop_loss if row else None,
-                                       take=row.take_profit if row else None)
+                                       take=row.take_profit if row else None, row=row)
                 if net == 0:
                     self.skipped.pop(sym, None)
                     await self.bus.r.srem(MANAGED, sym)
@@ -345,7 +350,7 @@ class HyroFollower:
         return Action(a.kind, a.symbol, a.side, dec.qty, a.reduce_only)
 
     async def execute(self, a: Action, stop: Decimal | None = None, take: Decimal | None = None,
-                      detail: str = "") -> None:
+                      detail: str = "", row: PositionRow | None = None) -> None:
         assert self.client
         if self.cfg.hyro_dry_run:
             key = f"{a.kind}:{a.side}:{a.qty}"
@@ -367,9 +372,59 @@ class HyroFollower:
         await self.record(a.kind, a.symbol, a.side, a.qty, True, f"ордер {oid} {detail}".strip())
         if a.kind == "open":
             await self.bus.r.sadd(DAYS, datetime.now(UTC).date().isoformat())
-        if a.kind == "open":
             await self.bus.r.sadd(MANAGED, a.symbol)
             await self.bus.r.hset(PROTECT, a.symbol, f"{stop or ''}|{take or ''}")
+        await self.journal(a, row)
+
+    async def journal(self, a: Action, row: PositionRow | None) -> None:
+        """Keep the prop's own trade list: which main position (and decision) each one follows."""
+        if a.kind == "open":
+            t = {"symbol": a.symbol, "side": "buy" if a.side == "Buy" else "sell", "qty": str(a.qty),
+                 "entry": str(row.avg_entry) if row else None, "opened_at": datetime.now(UTC).isoformat(),
+                 "position_id": str(row.id) if row else None,
+                 "decision_id": str(row.decision_id) if row and getattr(row, "decision_id", None) else None,
+                 "strategy": getattr(row, "source", None) if row else None}
+            await self.bus.r.hset(OPEN_TRADES, a.symbol, S.dumps(t))
+        elif a.kind == "add":
+            raw = await self.bus.r.hget(OPEN_TRADES, a.symbol)
+            if raw:
+                t = S.loads(raw)
+                t["qty"] = str(Decimal(t["qty"]) + a.qty)
+                await self.bus.r.hset(OPEN_TRADES, a.symbol, S.dumps(t))
+
+    async def settle(self, prop: dict[str, dict], now: datetime) -> None:
+        """A journaled trade whose prop position is gone is closed: result after fees from Bybit's records."""
+        assert self.client
+        for k, v in (await self.bus.r.hgetall(OPEN_TRADES)).items():
+            sym = k.decode()
+            if sym in prop:
+                continue
+            t = S.loads(v)
+            gone = datetime.fromisoformat(t.get("gone_at") or now.isoformat())
+            since = datetime.fromisoformat(t["opened_at"]).timestamp() * 1000 - 2000
+            try:
+                recs = [r for r in await self.client.closed_pnl(sym, 50) if int(r.get("createdTime") or 0) >= since]
+            except Exception as e:  # try again next pass
+                log.warning("hyro_closed_pnl_failed", symbol=sym, error=str(e))
+                recs = []
+            size = sum((_d(r.get("closedSize")) for r in recs), Decimal(0))
+            if size < Decimal(t["qty"]) and (now - gone).total_seconds() < SETTLE_S:
+                if "gone_at" not in t:
+                    t["gone_at"] = now.isoformat()
+                    await self.bus.r.hset(OPEN_TRADES, sym, S.dumps(t))
+                continue
+            sign = 1 if t["side"] == "buy" else -1
+            if size > 0:
+                t["pnl"] = str(sum((sign * (_d(r.get("cumExitValue")) - _d(r.get("cumEntryValue")))
+                                    - _d(r.get("openFee")) - _d(r.get("closeFee")) for r in recs), Decimal(0)))
+                t["exit_price"] = str(sum((_d(r.get("cumExitValue")) for r in recs), Decimal(0)) / size)
+            else:
+                t["pnl"] = t["exit_price"] = None
+            t.pop("gone_at", None)
+            t["closed_at"] = now.isoformat()
+            await self.bus.r.lpush(CLOSED, S.dumps(t))
+            await self.bus.r.ltrim(CLOSED, 0, CLOSED_KEEP - 1)
+            await self.bus.r.hdel(OPEN_TRADES, sym)
 
     async def protect(self, sym: str, row: PositionRow | None) -> None:
         """Copy the main position's SL/TP (trailing moves, edits on the chart) to the prop position."""

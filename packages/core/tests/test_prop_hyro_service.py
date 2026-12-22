@@ -47,7 +47,7 @@ class FakeRedis:
         return v.encode() if v is not None else None
 
     async def hset(self, k, f, v):
-        self.hashes.setdefault(k, {})[f] = str(v)
+        self.hashes.setdefault(k, {})[f] = v.decode() if isinstance(v, bytes) else str(v)
 
     async def hdel(self, k, f):
         self.hashes.get(k, {}).pop(f, None)
@@ -109,6 +109,9 @@ class FakeProp:
             self.pos[sym] = {"side": side, "size": (p["size"] if p else D(0)) + qty, "sl": stop_loss,
                              "tp": take_profit}
         return "oid"
+
+    async def closed_pnl(self, sym, limit=10):
+        return [r for r in getattr(self, "closed", []) if r["symbol"] == sym]
 
     async def trading_stop(self, sym, sl, tp):
         self.pos[sym]["sl"], self.pos[sym]["tp"] = sl, tp
@@ -297,3 +300,26 @@ async def test_main_share_when_risk_not_set(monkeypatch):
     f.rows = {"bybit:SOLUSDT": row()}
     await f.sync()
     assert f.client.orders[0][2] == D("10.00")
+
+
+async def test_journal_links_decision_and_books_result(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    r = row()
+    r.decision_id, r.source = uuid.uuid4(), "trend_pullback"
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": r}
+    await f.sync()
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT"))
+    assert t["decision_id"] == str(r.decision_id) and D(t["qty"]) == 10 and t["strategy"] == "trend_pullback"
+    # the prop stop fired on Bybit; its record arrives a pass later
+    f.client.pos["SOLUSDT"]["size"] = D(0)
+    await f.sync()
+    assert await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT") is not None
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    f.client.closed = [{"symbol": "SOLUSDT", "closedSize": "10", "cumEntryValue": "1000", "cumExitValue": "980",
+                        "openFee": "0.55", "closeFee": "0.54", "createdTime": str(now_ms)}]
+    await f.sync()
+    assert await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT") is None
+    done = M.S.loads((await f.bus.r.lrange(M.CLOSED, 0, 0))[0])
+    assert D(done["pnl"]) == D("-21.09") and D(done["exit_price"]) == D("98") and done["decision_id"]

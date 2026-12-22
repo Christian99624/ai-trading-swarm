@@ -79,6 +79,16 @@ async def prop_hyro_status() -> dict[str, Any]:
     return st or {"enabled": False, "ok": False, "error": "prop-hyro service is not running"}
 
 
+@app.get(f"{api}/prop/hyro/trades")
+async def prop_hyro_trades(limit: int = 200) -> dict[str, Any]:
+    """Trades on the prop account (services/prop_hyro journal): open ones and the latest closed, newest first.
+
+    Each carries the main position and decision it follows, so «Главная» can show its decision path."""
+    opened = [S.loads(v) for v in (await bus.r.hgetall("hyro:open_trades")).values()]
+    closed = [S.loads(v) for v in await bus.r.lrange("hyro:closed", 0, max(1, min(limit, 500)) - 1)]
+    return {"open": sorted(opened, key=lambda t: t["opened_at"], reverse=True), "closed": closed}
+
+
 @app.post(f"{api}/prop/hyro/pause")
 async def prop_hyro_pause(body: dict[str, Any]) -> dict[str, Any]:
     """Switch new trades on the HyroTrader account off / on. Open prop positions still follow the main ones."""
