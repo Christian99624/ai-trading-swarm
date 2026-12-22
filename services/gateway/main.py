@@ -492,6 +492,23 @@ async def hyro_protect(symbol: str, body: ProtectIn) -> dict[str, Any]:
     return await _hyro_command("protect", symbol, **kw)
 
 
+class HyroOrderIn(BaseModel):
+    symbol: str
+    side: Side
+    qty: Decimal = Field(gt=0)
+    stop_loss: Decimal = Field(gt=0)  # the prop account never opens without a stop
+    take_profit: Decimal | None = None
+
+
+@app.post(f"{api}/prop/hyro/orders")
+async def hyro_order(body: HyroOrderIn) -> dict[str, Any]:
+    """Market order on the prop account only (manual), sized in the terminal; the drawdown guard may shrink it."""
+    kw: dict[str, Any] = {"side": body.side.value, "qty": str(body.qty), "stop_loss": str(body.stop_loss)}
+    if body.take_profit is not None:
+        kw["take_profit"] = str(body.take_profit)
+    return await _hyro_command("open", body.symbol, **kw)
+
+
 @app.post(f"{api}/prop/hyro/positions/{{symbol}}/close")
 async def hyro_close(symbol: str, share: float = Query(1.0, alias="fraction", gt=0, le=1)) -> dict[str, Any]:
     """Close a prop position (or 25/50/75% of it) by market."""

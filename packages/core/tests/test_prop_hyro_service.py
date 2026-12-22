@@ -427,3 +427,27 @@ async def test_auto_breakeven_on_prop(monkeypatch):
     assert f.client.pos["SOLUSDT"]["sl"] == D("99.5") and await f.bus.r.hget(M.AUTO_BE, "SOLUSDT") is None
     await f.sync()  # the main account's stop (98) does not undo it
     assert f.client.pos["SOLUSDT"]["sl"] == D("99.5")
+
+
+async def test_order_by_hand_on_prop_only(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    await f.bus.set_json(M.S.mark_key("bybit", "BTCUSDT"), {"mark_price": "100"})
+    cmd = {"id": "1", "op": "open", "symbol": "BTCUSDT", "side": "buy", "qty": "5", "stop_loss": "98",
+           "take_profit": "106"}
+    res = await f.command(cmd)
+    assert res["ok"] and f.client.orders == [("BTCUSDT", "Buy", D("5"), False, D("98"), D("106"))]
+    assert await f.bus.r.hget(M.MANUAL, "BTCUSDT") is not None
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "BTCUSDT"))
+    assert t["strategy"] == "manual" and t["qty"] == "5"
+    # the main account knows nothing about it: a sync pass leaves it alone
+    await f.sync()
+    assert len(f.client.orders) == 1 and f.client.pos["BTCUSDT"]["size"] == D("5")
+    # a second order on the same coin, a stop on the wrong side, or too much risk are refused / shrunk
+    assert not (await f.command(cmd))["ok"]
+    bad = cmd | {"symbol": "SOLUSDT", "stop_loss": "101"}
+    await f.bus.set_json(M.S.mark_key("bybit", "SOLUSDT"), {"mark_price": "100"})
+    assert "стоп" in (await f.command(bad))["error"]
+    big = cmd | {"symbol": "SOLUSDT", "qty": "1000"}  # 2,000 USDT at the stop: capped at 1% = 100 USDT
+    res = await f.command(big)
+    assert res["ok"] and D(res["filled_qty"]) <= D("50") and res["reduced"]

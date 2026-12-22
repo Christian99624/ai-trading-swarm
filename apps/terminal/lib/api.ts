@@ -53,6 +53,10 @@ export const api = {
   hyroConfig: () => req<HyroConfig>("/prop/hyro/config"),
   hyroConfigSave: (c: Partial<HyroConfig>) => req<HyroConfig>("/prop/hyro/config", { method: "POST", body: JSON.stringify(c) }),
   hyroTrades: (limit = 200) => req<{ open: HyroTrade[]; closed: HyroTrade[] }>(`/prop/hyro/trades?limit=${limit}`),
+  /** Market order on the prop account only; the prop service sizes it down to its drawdown limits if needed. */
+  hyroOrder: (o: { symbol: string; side: string; qty: string; stop_loss: string; take_profit?: string }) =>
+    req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
+      "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
   hyroPause: (paused: boolean) => req<HyroStatus>("/prop/hyro/pause", { method: "POST", body: JSON.stringify({ paused }) }),
   portfolio: () => req<Portfolio>("/portfolio/summary"),
   equity: (hours = 168) => req<{ time: number; equity: number; balance: number }[]>(`/portfolio/equity?hours=${hours}`),
