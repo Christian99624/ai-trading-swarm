@@ -271,10 +271,14 @@ export interface PropVariant {
   reasons: { daily: number; max: number; stopped: number; inactive: number }; failed_phase1: number;
   days: { p25: number | null; median: number | null; p75: number | null }; phase1_median: number | null;
   by_day: { days: number; passed: number; failed: number }[];
+  /** share of starts passed in each order of simultaneous signals, lowest first; absent in reports before 23.12.2026 */
+  spread?: number[];
 }
 export interface PropMonth { month: string; passed: number; failed: number; slow: number; open: number }
 export interface PropReport {
   generated_at: string; start: string; end: string; source: string; trades: number; lots: boolean; size_mult: number;
+  /** replays the counts below are summed over; absent = 1 */
+  orders?: number;
   rules: { initial: number; daily_pct: number; max_pct: number; daily_mode: string; targets: number[]; min_days: number;
     day_cap: number; risk_cap: number; target_guard: boolean; own_risk: number | null };
   variants: PropVariant[]; months: PropMonth[];

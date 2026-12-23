@@ -19,3 +19,7 @@ export function plural(n: number, one: string, few: string, many: string): strin
 }
 
 export const daysText = (n: number | null | undefined) => (n == null ? "—" : `${n} ${plural(n, "день", "дня", "дней")}`);
+
+/** Lowest and highest share of a variant's replays, as «7% до 42%». */
+export const spreadText = (each: number[], sep = " до ") =>
+  `${share(Math.min(...each) * 1e4, 1e4)}${sep}${share(Math.max(...each) * 1e4, 1e4)}`;
