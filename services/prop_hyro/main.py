@@ -55,6 +55,7 @@ from swarm_core.prop.hyro import (
     size_entry,
     trading_day,
 )
+from swarm_core.risk.manual_pause import HYRO, pause_reason, start_pause
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("prop_hyro")
@@ -286,8 +287,14 @@ class HyroFollower:
             row = self._main_row(sym, net, rows)
             fresh = row is not None and (now - row.opened_at).total_seconds() <= self.cfg.hyro_entry_window_s
             sym_ratio = await self.symbol_ratio(sym, net, size, row, equity, ratio, guard_mult)
+            may_open = allow_open and (fresh or size != 0)
+            if may_open and size == 0 and net != 0 and (pause := await pause_reason(self.bus, HYRO, sym)):
+                may_open = False
+                if sym not in managed and self.skipped.get(sym) != str(net):
+                    self.skipped[sym] = str(net)
+                    await self.record("skip", sym, "Buy" if net > 0 else "Sell", Decimal(0), True, pause)
             actions = plan(sym, net, last_main.get(sym), size, sym in managed, sym_ratio, inst["lot"], inst["min"],
-                           allow_open and (fresh or size != 0))
+                           may_open)
             try:
                 opened = False
                 for a in actions:
@@ -502,6 +509,12 @@ class HyroFollower:
                               f"ордер {oid} вручную{pct}")
             if fraction < 1:
                 await self.set_manual(sym)
+            else:
+                raw = await self.bus.r.hget(OPEN_TRADES, sym)
+                managed = {m.decode() for m in await self.bus.r.smembers(MANAGED)}
+                # the swarm's trade, not one opened by hand (no journal entry: a restart right after the open)
+                if S.loads(raw).get("strategy") != "manual" if raw else sym in managed:
+                    await start_pause(self.bus, HYRO, sym)
         else:
             return {"ok": False, "error": f"неизвестная команда {op}"}
         await self.refresh_positions()

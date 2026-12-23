@@ -13,6 +13,7 @@ import pytest
 from swarm_core.adapters.hyperliquid.client import HyperliquidClient, HyperliquidError, coin_of, round_price, round_size
 from swarm_core.adapters.hyperliquid.signing import address_of, sign_action
 from swarm_core.bus import streams as S
+from swarm_core.risk.manual_pause import HYPERLIQUID, pause_key
 
 from services.hyperliquid import main as M
 
@@ -137,7 +138,7 @@ class FakeBus:
     def __init__(self):
         self.r = FakeRedis()
 
-    async def set_json(self, k, v):
+    async def set_json(self, k, v, ex=None):
         await self.r.set(k, S.dumps(v))
 
     async def get_json(self, k):
@@ -436,6 +437,22 @@ async def test_commands_from_the_terminal(svc):
     svc.client.pos["SOL"] = D(1)
     await svc.bus.r.hdel(M.TRADES, "SOLUSDT")
     assert "не рой" in (await svc.command(cmd | {"op": "close"}))["error"]
+
+
+async def test_coin_closed_by_hand_is_not_opened_for_4h(svc):
+    svc.set_main(row())
+    await svc.sync()
+    assert (await svc.command({"symbol": "SOLUSDT", "op": "close"}))["ok"]
+    await svc.bus.r.hdel(M.TRADES, "SOLUSDT")
+    n = len(svc.client.orders)
+    svc.set_main(row())  # a new demo trade on the same coin
+    await svc.sync()
+    st = await svc.bus.get_json(M.STATUS)
+    assert len(svc.client.orders) == n and "закрыли вручную" in st["actions"][0]["detail"]
+    await svc.bus.r.delete(pause_key(HYPERLIQUID, "SOLUSDT"))  # 4 h later
+    svc.set_main(row())
+    await svc.sync()
+    assert len(svc.client.orders) > n
 
 
 async def test_refused_stop_leaves_the_old_one(svc):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal as D
 
@@ -15,7 +16,8 @@ import httpx
 import pytest
 from sqlalchemy import select
 from swarm_core.bus import streams as S
-from swarm_core.db.models import FillRow, OrderRow, PositionRow
+from swarm_core.db.models import DecisionRow, FillRow, OrderRow, PositionRow
+from swarm_core.risk.manual_pause import MAIN, pause_reason
 
 from tests.integration.conftest import TEST_DB, _reachable
 
@@ -272,3 +274,30 @@ async def test_exchange_close_waits_for_execution_listing(demo_stack):
             break
         await asyncio.sleep(0.2)
     assert p.exit_price == D("102050") and p.close_reason == "stop_loss"
+
+
+@pytest.mark.parametrize(("kind", "paused"), [("", True), ("StopLoss", False)])
+async def test_swarm_trade_closed_in_the_bybit_app_pauses_the_coin(demo_stack, kind, paused):
+    bus, client, exe, fake, eng = demo_stack
+    r = await client.post("/api/v1/orders", json={"venue": "bybit", "symbol": "BTCUSDT", "side": "buy",
+                                                   "qty": "0.1", "stop_loss": "98000"})
+    assert r.json()["status"] == "filled"
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    Session = async_sessionmaker(eng)
+    async with Session() as s:  # as if a strategy had opened it
+        d = DecisionRow(id=uuid.uuid4(), venue="bybit", symbol="BTCUSDT", timeframe="5m", trigger_type="t",
+                        status="executed", strategy_code="breakout")
+        s.add(d)
+        await s.flush()
+        (await s.scalar(select(PositionRow))).decision_id = d.id
+        await s.commit()
+    fake.hit_stop("BTCUSDT", D("100500"))
+    fake.execs[0]["stopOrderType"] = kind
+    for _ in range(40):
+        async with Session() as s:
+            p = await s.scalar(select(PositionRow))
+        if p.closed_at is not None:
+            break
+        await asyncio.sleep(0.2)
+    assert p.close_reason == ("stop_loss" if kind else "exchange")
+    assert bool(await pause_reason(bus, MAIN, "BTCUSDT")) is paused
