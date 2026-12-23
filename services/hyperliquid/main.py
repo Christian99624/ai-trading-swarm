@@ -41,6 +41,7 @@ from swarm_core.demo.follower import paper_net_by_symbol
 from swarm_core.log import setup_logging
 from swarm_core.notify.store import get_state
 from swarm_core.risk.manual_pause import HYPERLIQUID, pause_reason, start_pause
+from swarm_core.risk.share import decision_share
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("hyperliquid")
@@ -221,16 +222,18 @@ class HyperliquidFollower:
         return state, {f"{r.venue}:{r.symbol}": r for r in rows}
 
     async def risk_share(self, row: PositionRow) -> Decimal:
-        """Share of HL_RISK_PCT for the strategy behind this trade: ``hl_risk_mult`` in its params, otherwise all of it.
-        It can only lower the risk set in the profile."""
+        """Share of HL_RISK_PCT for this trade: the share the main account's decision was sized with (trial, weak test,
+        agent setups, similar open trades), and at most ``hl_risk_mult`` in the strategy's params. It can only lower
+        the risk set in the profile."""
         if row.decision_id is None:
             return Decimal(1)
         async with self.Session() as s:
+            decided = await decision_share(s, row.decision_id)
             params = await s.scalar(select(StrategyRow.params)
                                     .join(DecisionRow, DecisionRow.strategy_code == StrategyRow.code)
                                     .where(DecisionRow.id == row.decision_id))
         share = (params or {}).get("hl_risk_mult")
-        return Decimal(1) if share is None else min(max(_d(share), D0), Decimal(1))
+        return decided if share is None else min(max(_d(share), D0), decided)
 
     async def account(self) -> dict[str, Any]:
         assert self.client

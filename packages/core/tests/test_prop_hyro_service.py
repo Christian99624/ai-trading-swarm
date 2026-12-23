@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
@@ -122,7 +123,7 @@ class FakeProp:
 
 
 def row(sym="SOLUSDT", side="buy", entry="100", sl="98", tp="106", age_s=5):
-    return SimpleNamespace(symbol=sym, side=side, venue="bybit", avg_entry=D(entry), stop_loss=D(sl),
+    return SimpleNamespace(decision_id=None, symbol=sym, side=side, venue="bybit", avg_entry=D(entry), stop_loss=D(sl),
                            take_profit=D(tp), opened_at=datetime.now(UTC) - timedelta(seconds=age_s),
                            id=uuid.uuid4())
 
@@ -149,6 +150,11 @@ def follower(monkeypatch, dry=False, **cfg):
     async def no_kill(bus):
         return {"on": False}
 
+    async def share(s, decision_id):
+        return f.share
+
+    f.share, f.Session = D(1), contextlib.nullcontext
+    monkeypatch.setattr(M, "decision_share", share)
     monkeypatch.setattr(f, "main_account", main_account)
     monkeypatch.setattr(M, "get_kill_switch", no_kill)
     return f
@@ -311,6 +317,16 @@ async def test_own_risk_sizes_from_stop_and_keeps_share(monkeypatch):
     f.main["positions"] = {"bybit:SOLUSDT": {"qty": "25"}}
     await f.sync()
     assert f.client.orders[1][3] is True and f.client.pos["SOLUSDT"]["size"] == D("11.84")
+
+
+async def test_own_risk_is_cut_by_the_share_of_the_decision(monkeypatch):
+    f = follower(monkeypatch)
+    f.challenge, f.share = Challenge(initial=D("10000"), risk_pct=D("0.5")), D("0.25")  # a strategy on trial
+    await start(f)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "50"}}
+    f.rows = {"bybit:SOLUSDT": row()}
+    await f.sync()
+    assert f.client.orders[0][2] == D("5.92")
 
 
 async def test_main_share_when_risk_not_set(monkeypatch):

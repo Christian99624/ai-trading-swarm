@@ -207,3 +207,20 @@ async def test_rejected_strategy_trades_and_one_without_stop_trades_with_its_sto
     assert "js_rsi2_stop" in live and "js_rsi2" not in live
     blocked = (await client.get("/api/v1/lab/results")).json()["live"]["blocked"]
     assert "js_rsi2" not in blocked and "ft_supertrend" in blocked  # trailing stop: still not tradable
+
+
+async def test_new_strategy_starts_on_trial_and_the_owner_can_lift_it(svc):
+    _, _, client = svc
+    async def risk(code):
+        return next(r["risk"] for r in (await client.get("/api/v1/strategies")).json() if r["code"] == code)
+
+    added = await client.post("/api/v1/lab/live", json={"code": "ft_binhv45", "symbols": ["BTCUSDT"]})
+    assert added.status_code == 201
+    r = await risk("lab:ft_binhv45")
+    assert (r["status"], r["share"], r["n"], r["need"]) == ("trial", 0.25, 0, 30)
+    assert (await client.put("/api/v1/lab/live/ft_binhv45/risk", json={"full": True})).status_code == 200
+    r = await risk("lab:ft_binhv45")
+    assert (r["status"], r["share"]) == ("owner", 1.0)
+    await client.put("/api/v1/lab/live/ft_binhv45/risk", json={"full": False})
+    assert (await risk("lab:ft_binhv45"))["status"] == "trial"
+    assert (await client.put("/api/v1/lab/live/nope/risk", json={"full": True})).status_code == 409

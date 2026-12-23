@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { AutoAddSwitch, LAB_COINS, LabLiveDialog, RemoveLabDialog } from "@/components/LabLive";
 import { verdictPill } from "@/components/Lab";
+import { RiskCell, RiskDialog } from "@/components/StrategyRisk";
 import { api } from "@/lib/api";
 import { ago, num, pnlClass, price as fmtPrice, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -318,6 +319,7 @@ export function StrategiesTable() {
   const [rows, setRows] = useState<StrategyInfo[]>([]);
   const [edit, setEdit] = useState<StrategyInfo | null>(null);
   const [removing, setRemoving] = useState<StrategyInfo | null>(null);
+  const [risk, setRisk] = useState<StrategyInfo | null>(null);
   const [auto, setAuto] = useState<boolean | null>(null);
   // Coins the lab tests (LAB_SYMBOLS on the server); the built-in list is only a fallback while it loads.
   const [labCoins, setLabCoins] = useState<string[]>(LAB_COINS);
@@ -343,13 +345,16 @@ export function StrategiesTable() {
     {edit && <LabLiveDialog code={lab(edit)} name={edit.name} verdict={edit.verdict} reasons={[]} editing
       timeframe={edit.timeframe ?? ""} all={[...new Set([...labCoins, ...(edit.symbols ?? [])])]} initial={edit.symbols ?? []} onClose={() => setEdit(null)}
       onSave={(s) => api.labSymbols(lab(edit), s)} onDone={load} />}
+    {risk && <RiskDialog s={risk} onClose={() => setRisk(null)} onDone={load} />}
     {removing && <RemoveLabDialog code={lab(removing)} name={removing.name} onClose={() => setRemoving(null)} onDone={load} />}
     <table className="grid-table text-[11px]">
-      <thead><tr><th>Стратегия</th><th>Источник</th><th>Вердикт</th><th>TF</th><th>Монеты</th><th>Статус</th><th>Сделок</th><th>Винрейт</th><th>Ожидание</th><th>PnL</th><th></th></tr></thead>
+      <thead><tr><th>Стратегия</th><th className="max-md:hidden">Риск на сделку</th><th>Источник</th><th>Вердикт</th><th>TF</th><th>Монеты</th><th>Статус</th><th>Сделок</th><th>Винрейт</th><th>Ожидание</th><th>PnL</th><th></th></tr></thead>
       <tbody>
         {rows.map((r) => (
           <tr key={r.code}>
-            <td>{r.name} <span className="text-dim">{lab(r)}</span></td>
+            <td>{r.name} <span className="text-dim">{lab(r)}</span>
+              <div className="md:hidden"><RiskCell r={r.risk} onOpen={() => setRisk(r)} /></div></td>
+            <td className="max-md:hidden"><RiskCell r={r.risk} onOpen={() => setRisk(r)} /></td>
             <td className={r.source === "lab" ? "text-accent" : "text-dim"}>{r.source === "lab" ? "Лаборатория" : "Агенты"}
               {r.added_by === "agent:lab" && <span className="text-dim"> · авто</span>}</td>
             <td>{r.verdict ? <span className={verdictPill(r.verdict)}>{r.verdict}</span> : <span className="text-dim">—</span>}</td>

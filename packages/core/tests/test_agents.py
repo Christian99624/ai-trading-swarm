@@ -211,10 +211,22 @@ async def test_hedge_blocks_same_instrument_and_halves_correlated(btc, now):
     assert (await HedgeAgent().run(c)).stance is Stance.BLOCK  # an agent setup never doubles a correlated bet
     c.opinions["entry"] = op("entry", Stance.LONG, levels=LV, strategy="lab:js_donchian_stop")
     o = await HedgeAgent().run(c)
-    assert o.data["size_mult"] == 0.5
+    assert 0.7 < o.data["size_mult"] < 0.72  # as much risk open in the same move: 1 / sqrt(1 + 1)
+    c.positions = [{"key": "binance:ETHUSDT", "qty": "1", "risk": 0.25}]
+    assert 0.89 < (await HedgeAgent().run(c)).data["size_mult"] < 0.9
+    c.positions = [{"key": "binance:ETHUSDT", "qty": "1", "risk": 0.0}]  # its stop is at breakeven
+    assert (await HedgeAgent().run(c)).data["size_mult"] == 1.0
     c.positions = [{"key": "binance:ETHUSDT", "qty": "-1"}]
     o = await HedgeAgent().run(c)
     assert o.data["size_mult"] == 1.0 and o.data["hedges_existing"]
+
+
+async def test_strategy_agent_leaves_lab_strategies_to_their_test(btc, now):
+    c = ctx_for(btc, now)
+    c.opinions["entry"] = op("entry", Stance.LONG, levels=LV, strategy="lab:js_donchian_stop")
+    c.strategy_stats = {"lab:js_donchian_stop": {"enabled": True, "trades": 25, "avg_r": -0.3, "winrate": 0.2}}
+    o = await StrategyAgent().run(c)
+    assert o.stance is Stance.INFO and o.data["size_mult"] == 1.0 and "disable" not in o.data
 
 
 async def test_strategy_agent_blocks_losing(btc, now):
@@ -586,7 +598,7 @@ async def test_reconcile_books_missed_closes_adopts_fills_and_expires_limits():
            PositionRow(decision_id=filled.id, venue="bybit", symbol="ETHUSDT", side="sell", qty=D("1"),
                        avg_entry=D("50"), stop_loss=D("52"), take_profit=D("44"), realized_pnl=D("0"), fees=D("0"),
                        opened_at=now - timedelta(hours=2))]
-    orders = [OrderRow(client_order_id="c1", stop_loss=D("95"), status="filled"),
+    orders = [OrderRow(client_order_id="c1", stop_loss=D("95"), status="filled", filled_qty=D("4")),
               OrderRow(client_order_id="c2", stop_loss=D("52"), status="filled"),
               OrderRow(client_order_id="c3", stop_loss=D("10"), status="canceled")]
     svc = AgentsService.__new__(AgentsService)
@@ -603,8 +615,9 @@ async def test_reconcile_books_missed_closes_adopts_fills_and_expires_limits():
     svc.bus = Bus()
     done = await svc.reconcile_decisions(now)
     assert done == {"closed": 1, "adopted": 1, "expired": 1} and sess.committed
-    # BTC: closed while the managed key held another decision -> booked from the position, R on the first stop
-    assert closed.status == "closed" and closed.realized_pnl == D("10") and closed.r_multiple == D("1")
+    # BTC: closed while the managed key held another decision -> booked from the position; half was closed before,
+    # so R counts the 4 it was opened with, on the first stop
+    assert closed.status == "closed" and closed.realized_pnl == D("10") and closed.r_multiple == D("0.5")
     m = store["agents:managed:bybit:ETHUSDT"]  # ETH: filled after the pending key expired -> managed now
     assert filled.status == "executed" and m["decision_id"] == str(filled.id) and m["initial_stop"] == "52"
     assert unfilled.status == "expired"  # SOL: the limit ended without a fill

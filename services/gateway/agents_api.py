@@ -21,10 +21,11 @@ from swarm_core.db.models import (
     DecisionStepRow,
     OrderRow,
     PositionRow,
+    RiskLimitsRow,
     StrategyRow,
     TradeProposalRow,
 )
-from swarm_core.lab import live_set
+from swarm_core.lab import live_set, quality
 
 from services.gateway.deps import Session, _d, api, bus, cfg
 from services.gateway.lab_api import result_of
@@ -258,12 +259,23 @@ async def reject(proposal_id: UUID, body: RejectIn) -> dict[str, Any]:
 # ---- strategies & news --------------------------------------------------------------
 
 
+def setup_share(code: str) -> dict[str, Any]:
+    """The fixed share of an Entry Agent setup (SETUP_RISK, SETUP_RISK_MULT), in the shape of quality.share."""
+    v = float(cfg.setup_risk.get(code, cfg.setup_risk_mult))
+    return {"share": v, "base": v, "status": "setup", "reason": "постоянная доля сетапа агентов", "n": 0, "need": 0,
+            "avg_r": None, "pass_r": 0.0, "test_r": None}
+
+
 @router.get("/strategies")
 async def strategies() -> list[dict[str, Any]]:
     async with Session() as s:
         rows = (await s.scalars(select(StrategyRow).order_by(StrategyRow.code))).all()
         done = (await s.scalars(select(DecisionRow).where(DecisionRow.r_multiple.is_not(None)))).all()
         live = await live_set.entries(s, cfg)
+        shares = await quality.shares(s, cfg)
+        raw = await bus.r.get(S.DEFAULT_ACCOUNT)
+        limits = await s.get(RiskLimitsRow, UUID(raw.decode())) if raw else None
+    per_trade = float(limits.risk_per_trade if limits else cfg.risk_per_trade)
     out = []
     for r in rows:
         lab = live.get(r.code.removeprefix("lab:")) if r.code.startswith("lab:") else None
@@ -272,7 +284,9 @@ async def strategies() -> list[dict[str, Any]]:
         report = result_of(lab["code"], lab["timeframe"]) if lab else None
         rs = [d for d in done if d.strategy_code == r.code]
         n = len(rs)
-        out.append({"code": r.code, "name": r.name, "enabled": r.is_enabled, "disabled_reason": r.disabled_reason,
+        risk = shares[lab["code"]] if lab else setup_share(r.code)
+        out.append({"risk": risk | {"account_pct": round(per_trade * risk["share"] * 100, 4)},
+                    "code": r.code, "name": r.name, "enabled": r.is_enabled, "disabled_reason": r.disabled_reason,
                     "source": "lab" if lab else "agents", "symbols": lab["symbols"] if lab else None,
                     "timeframe": lab["timeframe"] if lab else None, "added_by": lab["added_by"] if lab else None,
                     "verdict": report["verdict"] if report else None,

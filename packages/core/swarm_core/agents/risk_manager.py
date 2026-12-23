@@ -78,16 +78,22 @@ class RiskManagerAgent(BaseAgent):
                         f"комиссии и проскальзывание {share:.0%} от риска (допустимо до {cap:.0%})")
         worst = lv.stop_loss - cost if long else lv.stop_loss + cost
         risk = ctx.risk_per_trade
+        quality = ctx.risk_shares.get((entry.strategy or "").removeprefix("lab:"))
         if entry.strategy and not entry.strategy.startswith("lab:"):
             risk *= ctx.setup_risk.get(entry.strategy, ctx.setup_risk_mult)
+        elif quality:
+            risk *= Decimal(str(quality["share"]))
         elif lab_sig.get("risk_mult"):
             risk *= Decimal(str(lab_sig["risk_mult"]))
         qty = position_size_for_risk(ctx.equity, risk, lv.entry, worst, ctx.instrument)
         ok &= check("size", qty >= ctx.instrument.min_qty,
-                    f"размер {qty} при риске {risk * 100:.2f}% от {ctx.equity:.2f}")
+                    f"размер {qty} при риске {risk * 100:.2f}% от {ctx.equity:.2f}"
+                    + (f" ({quality['reason']})" if quality else ""))
         data = {"checks": checks, "qty": str(qty), "risk_usd": str((ctx.equity * risk).quantize(
-            Decimal("0.01")))}
+            Decimal("0.01"))), "share": str(risk / ctx.risk_per_trade if ctx.risk_per_trade else Decimal(1))}
         if not ok:
             failed = ", ".join(c["detail"] for c in checks if not c["passed"])
             return self.opinion(Stance.BLOCK, 1, f"вето: {failed}", data=data)
-        return self.opinion(Stance.INFO, 1, f"проверки пройдены, размер {qty}", data=data)
+        return self.opinion(Stance.INFO, 1, f"проверки пройдены, размер {qty}"
+                            + (f"; {quality['reason']}" if quality and quality["share"] < quality["base"] else ""),
+                            data=data)

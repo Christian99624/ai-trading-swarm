@@ -56,6 +56,7 @@ from swarm_core.prop.hyro import (
     trading_day,
 )
 from swarm_core.risk.manual_pause import HYRO, pause_reason, start_pause
+from swarm_core.risk.share import decision_share
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("prop_hyro")
@@ -606,7 +607,11 @@ class HyroFollower:
         if risk is None or net == 0:
             return ratio
         if size == 0 or (size > 0) != (net > 0):
-            own = risk_ratio(equity, risk, row.avg_entry, row.stop_loss, net) if row else None
+            own = None
+            if row:
+                async with self.Session() as s:
+                    share = await decision_share(s, row.decision_id)  # trial, weak test, similar open trades
+                own = risk_ratio(equity, risk * share, row.avg_entry, row.stop_loss, net) if share > 0 else None
             return own * guard_mult if own is not None else ratio
         saved = await self.bus.r.hget(RATIO, sym)
         return Decimal(saved.decode()) if saved else ratio

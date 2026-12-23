@@ -50,7 +50,13 @@ export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, in
       {verdict === "REJECT" && !editing && (
         <div className="border border-down/50 bg-down/10 text-down rounded p-2">
           Стратегия не прошла отбор лаборатории{reasons.length ? `: ${reasons.join("; ")}` : ""}. Высок риск, что она будет терять
-          деньги. Включить можно: она будет торговать как остальные.
+          деньги. Включить можно.
+        </div>
+      )}
+      {!editing && (
+        <div className="border border-accent/40 bg-accent/5 rounded p-2">
+          <b>Испытательный срок.</b> Первые 30 сделок пройдут с четвертью риска. Полный риск стратегия получит, если в среднем
+          покажет хотя бы половину результата теста. Включить его раньше можно во вкладке «Стратегии».
         </div>
       )}
       {noStop && !editing && (

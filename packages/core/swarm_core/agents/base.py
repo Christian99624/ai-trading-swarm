@@ -90,6 +90,7 @@ class AgentContext:
     # latest positioning z-scores (Positioning Agent): crowd_z, top_z, oi_z, taker_1h, rows
     positioning: dict[str, Any] | None = None
     strategy_stats: dict[str, dict[str, Any]] = field(default_factory=dict)  # per strategy code
+    risk_shares: dict[str, dict[str, Any]] = field(default_factory=dict)  # lab strategies: lab/quality.py, by code
     managed: dict[str, Any] | None = None  # agent-opened position metadata (Exit Agent)
     memory: list[tuple[dict[str, Any], float]] = field(default_factory=list)  # (features, R) of past trades
     # losing stops of the last hours, newest first: {"symbol", "side" (long|short), "age_s"}

@@ -102,6 +102,10 @@ class LivePatch(BaseModel):
     symbols: list[str]
 
 
+class LiveRisk(BaseModel):
+    full: bool
+
+
 class LabSettings(BaseModel):
     auto_add: bool
 
@@ -155,6 +159,19 @@ async def live_patch(code: str, body: LivePatch) -> dict[str, Any]:
         raise HTTPException(409, str(err)) from None
     await _announce("symbols", code, {"symbols": body.symbols})
     return {"code": code, "symbols": body.symbols}
+
+
+@router.put("/live/{code}/risk")
+async def live_risk(code: str, body: LiveRisk) -> dict[str, Any]:
+    """The strategy's full risk now, or the automatic share: trial and test quality (lab/quality.py)."""
+    try:
+        async with Session() as s:
+            await live_set.set_full_risk(s, get_settings(), code, body.full, actor="user")
+            await s.commit()
+    except live_set.LiveSetError as err:
+        raise HTTPException(409, str(err)) from None
+    await _announce("risk", code, {"full": body.full})
+    return {"code": code, "full": body.full}
 
 
 @router.delete("/live/{code}")

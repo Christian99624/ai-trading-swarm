@@ -153,7 +153,8 @@ async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timef
         raise LiveSetError("стратегия уже в торговле")
     before = {"params": row.params, "enabled": row.is_enabled}
     row.params = {"live": True, "symbols": syms, "timeframe": tf, "added_by": actor,
-                  "added_at": datetime.now(UTC).isoformat()}
+                  "added_at": datetime.now(UTC).isoformat(),
+                  "trial": True}  # lab/quality.py: a quarter of the risk first
     if risk_mult is not None:
         row.params["risk_mult"] = risk_mult  # share of the account's risk per trade, e.g. 0.25 for a trial run
     row.is_enabled, row.disabled_reason = True, None
@@ -177,6 +178,17 @@ async def update_live(s: Any, cfg: Settings, code: str, *, actor: str, symbols: 
     row.params = p
     s.add(AuditLogRow(actor=actor, action="lab_strategy_remove" if remove else "lab_strategy_symbols",
                       target=row.code, before=before, after={"params": p}))
+
+
+async def set_full_risk(s: Any, cfg: Settings, code: str, full: bool, *, actor: str) -> None:
+    """The owner's choice: the strategy's full risk now, or the automatic share (lab/quality.py)."""
+    row = await s.get(StrategyRow, PREFIX + code, with_for_update=True, populate_existing=True)
+    if row is None or _entry(row, cfg) is None:
+        raise LiveSetError("стратегии нет в торговле")
+    before = {"params": row.params}
+    row.params = {**(row.params or {}), "risk_full": full}
+    s.add(AuditLogRow(actor=actor, action="lab_strategy_risk", target=row.code, before=before,
+                      after={"params": row.params}))
 
 
 async def get_state(s: Any, key: str) -> dict[str, Any] | None:

@@ -8,7 +8,8 @@ it sends no orders until the owner turns on
 ## How it trades
 
 * **Own risk.** Each trade is sized from the distance to its stop so that it loses `HL_RISK_PCT` (1%) of this account,
-  costs included, whatever the main account risks. `hl_risk_mult` in a strategy's `params` (table `strategies`) lowers
+  costs included, whatever the main account risks. The share the main decision was sized with
+  (trial, weak test, agent setups, similar trades; see strategy-lab.md) applies here too, and `hl_risk_mult` in a strategy's `params` (table `strategies`) lowers
   it for that strategy, e.g. 0.25 for a trial; it can never raise it. All positions together: at most `HL_MAX_NOTIONAL` (2x) of equity
   and `HL_MAX_POSITIONS` (3). Isolated margin, leverage at most `HL_LEVERAGE` (3):
   lowered per trade until liquidation is 1.5 times further away than the stop. The size also has to fit the free margin.
