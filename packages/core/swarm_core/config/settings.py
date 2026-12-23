@@ -117,6 +117,11 @@ class Settings(BaseSettings):
     # breakout on a stop so tight that fees and slippage eat over a quarter of the risk loses -0.62R a trade in
     # the 2024-26 test; with the cap it loses -0.18R (16% of the trades are left). Checked before entry.
     setup_max_cost_r: dict[str, Decimal] = Field(default={"breakout": Decimal("0.25")})
+    # early take of new trades: this share of a new position is closed at early_take_r times its risk, the rest
+    # runs to the strategy's own target or exit. 0 = off, 1 = the whole position (the target itself moves there)
+    early_take_part: Decimal = Decimal(0)
+    early_take_r: Decimal = Decimal(2)
+    early_take_scope: str = "all"  # all | setups (only trend_pullback, breakout and session_breakout)
     consensus_threshold: float = 0.45
     proposal_ttl_s: int = 120
     news_poll_s: int = 120

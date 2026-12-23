@@ -7,7 +7,7 @@ import pytest
 from swarm_core.agents.base import AgentContext, AgentOpinion, Levels, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
 from swarm_core.agents.entry import EntryAgent
-from swarm_core.agents.exit import ExitAgent
+from swarm_core.agents.exit import ExitAgent, near_target
 from swarm_core.agents.hedge import HedgeAgent
 from swarm_core.agents.llm import LLMClient, cost_usd
 from swarm_core.agents.news import NewsAgent, keyword_relevance
@@ -331,10 +331,44 @@ async def test_exit_holds_a_breakout_only_when_it_was_opened_with_the_far_target
         assert (await ExitAgent().run(c)).data["action"] == action, tp
 
 
+@pytest.mark.parametrize("strategy", ["trend_pullback", "lab:donchian_breakout", "range_reversion"])
+async def test_exit_takes_part_early_once(btc, now, strategy):
+    early = {"early_take": {"r": "2", "part": "0.5"}, "strategy": strategy, "take_profit": "110"}
+    flat = [100 + i * 0.01 for i in range(59)]
+    c = ctx_for(btc, now, bars_from(flat + [104.1], spread=0.2), managed=managed(now, **early))
+    o = await ExitAgent().run(c)
+    assert (o.data["action"], o.data["part"]) == ("reduce", "0.5")
+    # already sent; opened before the rule; its own target is as close
+    for kw in ({"early_done": True}, {"early_take": None}, {"take_profit": "104.1"}):
+        c.managed = managed(now, **early | kw)
+        assert (await ExitAgent().run(c)).data["action"] != "reduce", kw
+    c.managed = managed(now, **early)
+    c.bars["5m"] = bars_from(flat + [103.9], spread=0.2)
+    assert (await ExitAgent().run(c)).data["action"] != "reduce"
+
+
+async def test_lab_exit_signal_wins_over_the_early_take(btc, now):
+    c = ctx_for(btc, now, bars_from([100.0] * 59 + [105.0], spread=0.2), managed=managed(
+        now, strategy="lab:turtle", take_profit="120", early_take={"r": "2", "part": "0.5"}))
+    c.lab = {"exit": {"action": "close", "reason": "сигнал выхода стратегии"}}
+    assert (await ExitAgent().run(c)).data["action"] == "close"
+
+
+def test_near_target_moves_only_farther_targets():
+    lv = Levels(entry=D("100"), stop_loss=D("98.03"), take_profit=D("110"))
+    assert near_target(lv, D(2), D("0.1")).take_profit == D("103.9")
+    short = Levels(entry=D("100"), stop_loss=D("102"), take_profit=D("80"))
+    assert near_target(short, D(2), D("0.1")).take_profit == D("96.0")
+    close = Levels(entry=D("100"), stop_loss=D("98"), take_profit=D("103"))
+    assert near_target(close, D(2), D("0.1")) == close
+
+
 async def test_exit_lets_trend_setups_run(btc, now):
     bars = bars_from([100 + i * 0.01 for i in range(59)] + [104.0], spread=0.2)
     c = ctx_for(btc, now, bars, managed=managed(now, strategy="trend_pullback", take_profit="110"))
     assert (await ExitAgent().run(c)).data["action"] == "hold"  # tested with stop and 5R target only
+    c.managed = managed(now, strategy="trend_pullback", take_profit="104.5", fixed_target=True)
+    assert (await ExitAgent().run(c)).data["action"] == "hold"  # 2R for the whole trade is the plan
     c.managed = managed(now, strategy="trend_pullback", take_profit="104.5")  # opened under the old rules
     assert (await ExitAgent().run(c)).data["action"] == "move_stop"
 
