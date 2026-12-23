@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { useAccount } from "@/lib/account";
+import { noLink, useAccount } from "@/lib/account";
 import { num } from "@/lib/format";
 import type { HyroConfig } from "@/lib/types";
 import { ChallengeProgress } from "./Hyro";
@@ -77,8 +77,8 @@ export function PropSettings() {
     <section className="panel p-5">
       <div className="flex items-center justify-between mb-2 gap-2">
         <h2 className="font-extrabold text-[15px]">Проп-челлендж HyroTrader</h2>
-        <span className={`text-[11.5px] font-semibold ${hyro?.enabled ? "text-up" : "text-dim"}`}>
-          {hyro?.enabled ? (hyro.dry_run ? "подключён · проверка без ордеров" : "подключён · торгует") : "ключи не введены"}</span>
+        <span className={`text-[11.5px] font-semibold ${noLink("hyro", hyro) ? "text-warn" : hyro?.enabled ? "text-up" : "text-dim"}`}>
+          {hyro?.enabled ? noLink("hyro", hyro) ?? (hyro.dry_run ? "подключён · проверка без ордеров" : "подключён · торгует") : "ключи не введены"}</span>
       </div>
       {hyro?.enabled && hyro.progress && <div className="rounded-[10px] bg-soft p-3 mb-3"><ChallengeProgress st={hyro} /></div>}
 

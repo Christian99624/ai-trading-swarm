@@ -1,7 +1,7 @@
 "use client";
 
 import { CoinLink } from "@/components/CoinLink";
-import { refreshFor, useAccount, useShown } from "@/lib/account";
+import { noLink, refreshFor, useAccount, useShown } from "@/lib/account";
 import { FollowerPositionsTable } from "./Hyro";
 import { useEffect, useState } from "react";
 import { ConfirmDialog, LevelChanges, PositionLine, type LevelChange } from "./ConfirmChange";
@@ -42,7 +42,7 @@ export function BottomTabs({ sized = false }: { sized?: boolean }) {
             : "Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки."}
             Если поменять стоп, тейк или закрыть часть здесь, позиция дальше живёт отдельно от демо: демо её больше не
             двигает и не закрывает. {shown === "hl" ? "Общий лимит убытка" : "Защита просадки HyroTrader"} продолжает работать.</div>
-          <FollowerPositionsTable account={shown} rows={own.positions ?? []} actions={(p) => (
+          <FollowerPositionsTable account={shown} rows={own.positions ?? []} lost={noLink(shown, own)} actions={(p) => (
             <span className="inline-flex gap-2 items-center"><Protect p={p} /><PositionActions p={p} /></span>)} />
         </>}
         {tab === "Позиции" && !own && <>

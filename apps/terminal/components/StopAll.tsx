@@ -2,8 +2,11 @@
 
 import { useState } from "react";
 import { api } from "@/lib/api";
-import { notifyApi, type StopAllResult, type StopPreview } from "@/lib/notify";
+import { notifyApi, type OfflineAccount, type StopAllResult, type StopPreview } from "@/lib/notify";
 import { useStore } from "@/lib/store";
+
+const EXCHANGE = { demo: "Bybit (демо)", prop: "Bybit (проп)", hyperliquid: "Hyperliquid" };
+const names = (offline: OfflineAccount[]) => offline.map((a) => EXCHANGE[a]).join(", ");
 
 /** «Стоп всё»: one press closes every position at market, cancels resting limits and stops new entries.
  *  While trading is stopped the same place shows «Возобновить». */
@@ -74,6 +77,8 @@ export function StopAll() {
                 </ul>
                 {!!preview?.prop_manual && <div className="text-[12px] text-warn">На пропе останутся сделки, которые вы меняли вручную или чью пару
                   на демо закрыли сами: {preview.prop_manual}. Их закрывайте на счёте HyroTrader.</div>}
+                {!!preview?.offline.length && <div className="text-[12px] text-down">Нет связи с {names(preview.offline)}: что там открыто
+                  сейчас, не видно, и закрыть сразу не получится. Стопы остаются на бирже.</div>}
                 {error && <div className="text-[12px] text-down">{error}</div>}
                 <div className="space-y-2">
                   <button className="btn bg-down text-white w-full py-2.5" disabled={!!busy} onClick={stopAll}>
@@ -87,13 +92,15 @@ export function StopAll() {
               </>
             ) : (
               <>
-                <div className="text-[18px] font-extrabold tracking-[-0.02em]">{left ? "Остановлено, но не всё закрылось" : "Всё остановлено"}</div>
+                <div className="text-[18px] font-extrabold tracking-[-0.02em]">{left || result.offline.length ? "Остановлено, но не всё закрылось" : "Всё остановлено"}</div>
                 <ul className="text-[13px] space-y-1.5 tabular-nums">
                   <li>Позиции: закрыто {result.positions_before - result.positions_left} из {result.positions_before}</li>
                   {result.hyperliquid_before > 0 && <li>Hyperliquid: закрыто {result.hyperliquid_before - result.hyperliquid_left} из {result.hyperliquid_before}</li>}
                   <li>Лимитки: снято {result.orders_before - result.orders_left} из {result.orders_before}</li>
                   <li>Новые входы запрещены</li>
                 </ul>
+                {!!result.offline.length && <div className="text-[12px] text-down">Нет связи с {names(result.offline)}: закрылись ли там позиции,
+                  не видно. Когда связь вернётся, проверьте их и при необходимости нажмите «Стоп всё» ещё раз.</div>}
                 {left > 0 && <div className="text-[12px] text-warn">
                   Остальное ещё закрывается или биржа не ответила. Проверьте вкладку «Позиции» через минуту; при необходимости нажмите «Стоп всё» ещё раз.
                 </div>}
