@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -18,6 +18,7 @@ from swarm_core.risk.state import get_kill_switch, set_kill_switch
 from services.gateway.deps import Session, api, bus, default_account
 
 router = APIRouter(prefix=api)
+DEMO_STALE_S = 60
 
 
 # ---- notifications ---------------------------------------------------------------------
@@ -133,6 +134,19 @@ async def run_summary(push: bool = False) -> dict[str, Any]:
 # ---- «Стоп всё» ------------------------------------------------------------------------
 
 
+def _lost(st: dict[str, Any]) -> bool:
+    return bool(st.get("enabled")) and not st.get("ok")
+
+
+async def _offline() -> list[str]:
+    """Accounts whose exchange does not answer: what is open there is unknown and cannot be closed now. The main one
+    publishes its state every few seconds, only after Bybit has answered."""
+    main = await bus.get_json(S.portfolio_key(str(await default_account()))) or {}
+    old = "ts" in main and datetime.now(UTC) - datetime.fromisoformat(main["ts"]) > timedelta(seconds=DEMO_STALE_S)
+    return ["demo"] * old + [name for name, key in (("prop", "hyro:status"), ("hyperliquid", "hl:status"))
+            if _lost(await bus.get_json(key) or {})]
+
+
 async def _open_counts() -> tuple[int, int]:
     acc = await default_account()
     async with Session() as s:
@@ -145,8 +159,11 @@ async def _open_counts() -> tuple[int, int]:
 
 
 async def _hl_open() -> int:
-    """Real trades of the swarm on Hyperliquid, as its service last saw them (positions opened there by hand: no)."""
+    """Real trades of the swarm on Hyperliquid, as its service last saw them (positions opened there by hand: no).
+    Without a link to the exchange its status has no positions: then the ones it opened and has not seen closed."""
     st = await bus.get_json("hl:status") or {}
+    if _lost(st):
+        return await bus.r.hlen("hl:open_trades")
     return sum(1 for p in st.get("positions") or [] if p.get("managed"))
 
 
@@ -155,6 +172,8 @@ async def _prop_open() -> int:
     st = await bus.get_json("hyro:status") or {}
     if st.get("dry_run"):
         return 0
+    if _lost(st):
+        return await bus.r.hlen("hyro:open_trades")
     return sum(1 for p in st.get("positions") or [] if p.get("managed") or p.get("manual"))
 
 
@@ -162,7 +181,7 @@ async def _prop_open() -> int:
 async def stop_all_preview() -> dict[str, Any]:
     pos, orders = await _open_counts()
     return {"positions": pos, "orders": orders, "hyperliquid": await _hl_open(),
-            "prop": await _prop_open(), "kill_switch": await get_kill_switch(bus)}
+            "prop": await _prop_open(), "offline": await _offline(), "kill_switch": await get_kill_switch(bus)}
 
 
 class StopAllIn(BaseModel):
@@ -192,4 +211,5 @@ async def stop_all(body: StopAllIn) -> dict[str, Any]:
             break
     return {"kill_switch": state, "positions_before": pos0, "orders_before": orders0,
             "positions_left": pos, "orders_left": orders, "prop_before": prop0, "prop_left": prop,
-            "hyperliquid_before": hl0, "hyperliquid_left": hl}
+            "hyperliquid_before": hl0, "hyperliquid_left": hl,
+            "offline": await _offline()}

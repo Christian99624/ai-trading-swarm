@@ -109,31 +109,6 @@ def test_bybit_book_and_ticker_are_thinned_but_deltas_applied(monkeypatch):
     assert str(t.mark_price) == "101" and str(t.funding_rate) == "0.0001"
 
 
-async def test_market_data_batches_trades(monkeypatch):
-    from swarm_core.bus import streams as S
-
-    from services.market_data.main import MarketDataService
-
-    sent = []
-
-    class Pipe:
-        def xadd(self, stream, fields, **kw):
-            sent.append((stream, fields["kind"]))
-
-        async def execute(self):
-            return None
-
-    class R:
-        def pipeline(self, transaction=False):
-            return Pipe()
-
-    svc = MarketDataService.__new__(MarketDataService)
-    svc._trades = [{"kind": "trade", "data": b"{}"}] * 3
-    svc.bus = type("B", (), {"r": R()})()
-    await svc.flush_trades()
-    assert sent == [(S.MD_TRADES, "trade")] * 3 and svc._trades == []
-
-
 async def test_market_data_streams_while_backfilling(monkeypatch):
     import asyncio
 
@@ -154,17 +129,13 @@ async def test_market_data_streams_while_backfilling(monkeypatch):
         await asyncio.sleep(5)
         filled.append(1)
 
-    async def on_event(ev):
+    def on_event(ev):
         seen.append(ev)
 
     svc = M.MarketDataService.__new__(M.MarketDataService)
     svc.cfg = type("C", (), {"symbols": ["BTCUSDT"], "timeframes": ["1m"]})()
 
-    class R:
-        async def set(self, *a, **k):
-            return None
-
-    svc.bus = type("B", (), {"r": R()})()
+    svc.out = M.Outbox(None)
     monkeypatch.setitem(M.ADAPTERS, "fake", Fake)
     monkeypatch.setattr(svc, "bootstrap", bootstrap)
     monkeypatch.setattr(svc, "backfill", backfill)

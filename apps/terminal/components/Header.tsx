@@ -10,7 +10,7 @@ import { useStore } from "@/lib/store";
 import type { RiskOverview } from "@/lib/types";
 import { BybitDemoBadge } from "./BybitDemo";
 import { AccountSwitch } from "./Hyro";
-import { hlFigures, hyroFigures, useAccount, useShown } from "@/lib/account";
+import { hlFigures, hyroFigures, noLink, useAccount, useShown } from "@/lib/account";
 import { leaving } from "@/lib/motion";
 
 
@@ -170,7 +170,7 @@ export function Header() {
               sub={`дней ${hp.days_traded}/${hp.min_days}`} cls={hp.passed ? "text-up" : "text-accent"} />}
             <Card label="Дневной лимит" value={`${(hf.dailyUsed * 100).toFixed(2)}%`} sub={`из ${(hf.dailyLimit * 100).toFixed(0)}%`} cls={hf.dailyUsed > hf.dailyLimit / 2 ? "text-warn" : ""} />
             <Card label="Общий лимит" value={`${(hf.ddUsed * 100).toFixed(2)}%`} sub={`из ${(hf.ddLimit * 100).toFixed(0)}%`} cls={hf.ddUsed > hf.ddLimit / 2 ? "text-warn" : ""} />
-            <Card label="Нереализ." value={signed(own.unrealized_pnl ?? 0)} sub={`${(own.positions ?? []).length} поз.`} cls={pnlClass(own.unrealized_pnl)} />
+            <Card label="Нереализ." value={signed(own.unrealized_pnl ?? (own.ok ? 0 : null))} sub={noLink(shown, own) ?? `${(own.positions ?? []).length} поз.`} cls={pnlClass(own.unrealized_pnl)} />
           </> : <>
           <Card label="Equity, USDT" value={pf ? num(pf.equity) : "—"} sub={pf ? `баланс ${num(pf.balance)}` : ""} />
           <Card label="PnL за день" value={dayPnl !== null ? signed(dayPnl) : "—"} sub={pct(dayPct)} cls={pnlClass(dayPnl)} />

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { num, pnlClass, signed } from "@/lib/format";
 import type { BybitDemoPosition, HyroStatus, Portfolio, Position } from "@/lib/types";
-import { followerPosition, useAccount, useAccountPoll, useShown } from "@/lib/account";
+import { followerPosition, noLink, useAccount, useAccountPoll, useShown } from "@/lib/account";
 import { useStore } from "@/lib/store";
 import { HlDetails, hlState } from "./Hyperliquid";
 import { leaving } from "@/lib/motion";
@@ -59,8 +59,8 @@ export function ChallengeProgress({ st, compact = false }: { st: HyroStatus; com
 
 /** Positions of the prop or Hyperliquid: the swarm's own ones and, dimmed, the ones opened by hand.
  *  `actions`: buttons for a row (stop / take, close, breakeven), given the row as a chart position. */
-export function FollowerPositionsTable({ account, rows, actions }: {
-  account: "hyro" | "hl"; rows: BybitDemoPosition[]; actions: (p: Position) => ReactNode;
+export function FollowerPositionsTable({ account, rows, lost, actions }: {
+  account: "hyro" | "hl"; rows: BybitDemoPosition[]; lost: string | null; actions: (p: Position) => ReactNode;
 }) {
   return (
     <table className="grid-table">
@@ -82,7 +82,8 @@ export function FollowerPositionsTable({ account, rows, actions }: {
               {p.manual && <span className="text-accent text-[10px] ml-1" title="живёт отдельно от демо: свой стоп и тейк">вручную</span>}</td>
           </tr>
         ))}
-        {!rows.length && <tr><td colSpan={9} className="text-dim py-2">На этом счёте нет открытых позиций</td></tr>}
+        {!rows.length && <tr><td colSpan={9} className={`py-2 ${lost ? "text-warn" : "text-dim"}`}>
+          {lost ? `Позиции не видны: ${lost}. Это не значит, что они закрыты, стопы остаются на бирже.` : "На этом счёте нет открытых позиций"}</td></tr>}
       </tbody>
     </table>
   );
@@ -102,7 +103,7 @@ function HyroDetails({ st }: { st: HyroStatus }) {
     <div className="space-y-2 text-[11px]">
       <div className="flex items-center justify-between gap-2">
         <span className={trading ? "text-up font-semibold" : "text-warn font-semibold"}>
-          {st.paused ? "Новые сделки выключены вами" : st.halt ? "остановлен" : GUARD[st.guard ?? ""] ?? "—"}</span>
+          {noLink("hyro", st) ?? (st.paused ? "Новые сделки выключены вами" : st.halt ? "остановлен" : GUARD[st.guard ?? ""] ?? "—")}</span>
         <button disabled={busy} onClick={toggle}
           className={`h-7 px-3 rounded-[8px] border font-semibold text-[11.5px] ${st.paused ? "border-up text-up" : "border-edge text-ink2"}`}>
           {st.paused ? "Включить торговлю" : "Пауза"}</button>
@@ -185,7 +186,7 @@ export function AccountSwitch({ pf, short = false }: { pf: Portfolio | null; sho
               value={pf ? num(pf.equity) : "—"} onClick={() => { setView("main"); setOpen(false); }} />
             <Row active={isHyro} disabled={!hyro?.enabled}
               title={`HyroTrader ${hyro?.program ? PROGRAM[hyro.program] ?? hyro.program : ""} ${hyro?.rules ? num(hyro.rules.initial, 0) : ""}`.trim()}
-              sub={hyro?.enabled ? "проп-челлендж: повторяет сделки роя с лимитами просадки" : "не подключён: нужны ключи субсчёта (scripts/hyro-keys.sh)"}
+              sub={hyro?.enabled ? noLink("hyro", hyro) ?? "проп-челлендж: повторяет сделки роя с лимитами просадки" : "не подключён: нужны ключи субсчёта (scripts/hyro-keys.sh)"}
               value={hyro?.enabled && hyro.equity ? num(hyro.equity) : "—"} onClick={() => setView("hyro")} />
             <Row active={isHl} disabled={!hl?.enabled} title={`Hyperliquid${hl?.testnet ? " · тестовая сеть" : ""}`}
               sub={hl?.enabled ? hlText : "не подключён"} value={hl?.enabled && hl.address && hl.equity ? num(hl.equity) : "—"}
