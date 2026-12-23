@@ -78,6 +78,8 @@ class AgentContext:
     liquidations: dict[str, Decimal] = field(default_factory=dict)  # notional liquidated per side, last 15m
     equity: Decimal = Decimal(0)
     positions: list[dict[str, Any]] = field(default_factory=list)  # open positions from the portfolio
+    # seconds since the swarm last opened a position per side ("long" / "short"), closed ones included
+    last_entry_s: dict[str, float] = field(default_factory=dict)
     peer_closes: dict[str, list[float]] = field(default_factory=dict)  # 1h closes for symbols held
     news: list[NewsItem] = field(default_factory=list)
     risk_per_trade: Decimal = Decimal("0.01")

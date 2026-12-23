@@ -15,7 +15,8 @@ from services.hyperliquid.main import HyperliquidFollower
 
 async def test_share_of_the_strategy_behind_the_trade(stack):
     f = HyperliquidFollower.__new__(HyperliquidFollower)
-    f.Session = make_sessionmaker(make_engine(get_settings().database_url))
+    engine = make_engine(get_settings().database_url)
+    f.Session = make_sessionmaker(engine)
     trial, plain, unknown = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     async with f.Session() as s:
         s.add(StrategyRow(code="lab:trial", name="t", params={"hl_risk_mult": 0.25, "risk_mult": 0.25}))
@@ -26,11 +27,13 @@ async def test_share_of_the_strategy_behind_the_trade(stack):
         await s.commit()
     got = [await f.risk_share(SimpleNamespace(decision_id=i)) for i in (trial, plain, unknown, None)]
     assert got == [D("0.25"), D(1), D(1), D(1)]
+    await engine.dispose()
 
 
 async def test_share_the_decision_was_sized_with(stack):
     f = HyperliquidFollower.__new__(HyperliquidFollower)
-    f.Session = make_sessionmaker(make_engine(get_settings().database_url))
+    engine = make_engine(get_settings().database_url)
+    f.Session = make_sessionmaker(engine)
     ids = {k: uuid.uuid4() for k in ("new", "capped", "old")}
     async with f.Session() as s:
         s.add(StrategyRow(code="lab:new", name="n", params={"trial": True}))
@@ -46,3 +49,4 @@ async def test_share_the_decision_was_sized_with(stack):
         await s.commit()
     got = [await f.risk_share(SimpleNamespace(decision_id=i)) for i in ids.values()]
     assert got == [D("0.1768"), D("0.1"), D(1)]
+    await engine.dispose()
