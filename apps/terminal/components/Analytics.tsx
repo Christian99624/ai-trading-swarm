@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { DemoVsTest } from "@/components/DemoVsTest";
 import { EquityDaily } from "@/components/EquityDaily";
+import { HandsOff } from "@/components/HandsOff";
 import { WeeklyReport } from "@/components/WeeklyReport";
 import { TradeJournal } from "@/components/TradeJournal";
 import { api } from "@/lib/api";
@@ -15,6 +16,7 @@ import { num, pnlClass, signed } from "@/lib/format";
 import type { AgentStat, AnalyticsSummary, EquityPoint, GroupStat, HourStat, Position } from "@/lib/types";
 import { useStore } from "@/lib/store";
 import { C, alpha, useTheme } from "@/lib/theme";
+import { slide } from "@/lib/motion";
 
 const PERIODS = [[1, "24ч"], [7, "7д"], [30, "30д"], [0, "Всё"]] as const;
 const SOURCES = [["all", "Все сделки"], ["agents", "Агенты и лаборатория"], ["manual", "Ручные"]] as const;
@@ -47,7 +49,7 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-const TABS = [["overview", "Обзор"], ["weekly", "Недельный отчёт"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
+const TABS = [["overview", "Обзор"], ["weekly", "Недельный отчёт"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["hands", "Ручные закрытия"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
   ["decisions", "Решения агентов"]] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -108,14 +110,14 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
           {err && <span className="text-down text-[11px]">{err}</span>}
           {tab !== "weekly" && <>
             <Seg items={PERIODS} value={days} onChange={setDays} />
-            <Seg items={SOURCES} value={source} onChange={setSource} />
+            {tab !== "hands" && <Seg items={SOURCES} value={source} onChange={setSource} />}
           </>}
         </div>,
       )}
       <div className="px-6 pb-6 space-y-4 max-md:px-2 max-md:space-y-3">
         <div className="panel flex px-2 overflow-x-auto no-scrollbar">
           {TABS.map(([k, label]) => (
-            <button key={k} onClick={() => setTab(k)} data-active={tab === k} className="tab whitespace-nowrap flex items-center gap-1.5">
+            <button key={k} onClick={() => setTab(k)} ref={tab === k ? slide : undefined} data-active={tab === k} className="tab whitespace-nowrap flex items-center gap-1.5">
               {label}
               {badge[k] != null && <span className={`text-[10.5px] rounded-full px-1.5 ${tab === k ? "bg-tint text-accent" : "bg-soft text-dim"}`}>{badge[k]}</span>}
             </button>
@@ -171,6 +173,8 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
 
         {tab === "weekly" && <WeeklyReport />}
 
+        {tab === "hands" && <HandsOff days={days} />}
+
         {tab === "trades" && (
           <div className="grid grid-cols-1 gap-4">
             <TradeJournal days={days} source={source} exitNames={EXIT_NAMES} />
@@ -215,7 +219,7 @@ function StrategyBars({ rows }: { rows: GroupStat[] }) {
           <span className="truncate font-semibold">{r.key.replace(/^lab:/, "")}</span>
           <div className="relative h-3.5">
             <div className="absolute left-1/2 top-0 bottom-0 w-px bg-line" />
-            <div className={`absolute top-0 bottom-0 rounded ${r.net_pnl >= 0 ? "bg-up/85 left-1/2" : "bg-down/85 right-1/2"}`}
+            <div className={`bar absolute top-0 bottom-0 rounded ${r.net_pnl >= 0 ? "bg-up/85 left-1/2" : "bg-down/85 right-1/2"}`}
               style={{ width: `${(Math.abs(r.net_pnl) / max) * 50}%` }} />
           </div>
           <span className={`mono text-right font-semibold ${pnlClass(r.net_pnl)}`}>{signed(r.net_pnl)}</span>
@@ -252,7 +256,7 @@ function Seg<T extends string | number>({ items, value, onChange }: {
     <div className="flex bg-soft rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={String(v)} onClick={() => onChange(v)}
-          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-muted hover:text-text"}`}>
+          ref={v === value ? slide : undefined} className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-muted hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -359,7 +363,7 @@ function Funnel({ sum }: { sum: AnalyticsSummary | null }) {
               <span><b className="mono text-text">{v}</b><span className="text-dim ml-1.5">{((v / total) * 100).toFixed(v / total < 0.1 ? 1 : 0)}%</span></span>
             </div>
             <div className="h-2 rounded-full bg-soft mt-1 overflow-hidden">
-              <div className="h-full rounded-full" style={{ width: `${Math.max(1.5, (v / total) * 100)}%`, background: color }} />
+              <div className="bar h-full rounded-full" style={{ width: `${Math.max(1.5, (v / total) * 100)}%`, background: color }} />
             </div>
           </div>
         ))}

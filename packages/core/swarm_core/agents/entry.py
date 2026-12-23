@@ -26,11 +26,12 @@ SESSIONS = (("Азия", 0), ("Лондон", 7 * 3600), ("Нью-Йорк", 13 
 OPENING_RANGE_S = 1800
 SESSION_WINDOW_S = 3 * 3600
 MIN_SHORT_TARGET = 0.15  # lowest take profit of a short, fraction of entry (Bybit refuses below 10% of the price)
-# Trend setups (trend_pullback, session_breakout). A stop of 1-2 ATR of a 5m bar sits inside the noise and the round
-# trip costs 0.2-0.4R; measured on Bybit 2021-2026 (docs/strategy-lab.md) only wide stops with a far target pay.
-TREND_STOP_ATR_1H = 2.0
-TREND_TARGET_R = 5.0
-TREND_SETUPS = ("trend_pullback", "session_breakout")
+# Setups with a wide stop and a far target (breakout joined them on 22.12.2026). A stop of 1-2 ATR of a 5m bar sits
+# inside the noise and the round trip costs 0.2-0.4R; measured on Bybit 2021-2026 (docs/strategy-lab.md) only wide
+# stops with a far target pay or, for breakout, stop losing.
+WIDE_STOP_ATR_1H = 2.0
+WIDE_TARGET_R = 5.0
+WIDE_SETUPS = ("trend_pullback", "session_breakout", "breakout")
 
 
 def _q(x: float, tick: Decimal) -> Decimal:
@@ -151,10 +152,17 @@ class EntryAgent(BaseAgent):
         entry = ctx.bars[ctx.timeframe][-1].close
         if trend_filter(ctx, side, entry):
             return None
-        dist = max(abs(entry - stop), TREND_STOP_ATR_1H * ctx.states["1h"].atr)
+        return self._wide_trade(ctx, side, stop, conf, strategy, why + "; тренд 15m–1d в ту же сторону")
+
+    def _wide_trade(self, ctx, side: Stance, stop: float, conf: float, strategy: str, why: str) -> AgentOpinion | None:
+        """Stop at the setup's own level but never closer than WIDE_STOP_ATR_1H, target WIDE_TARGET_R."""
+        entry = ctx.bars[ctx.timeframe][-1].close
+        dist = max(abs(entry - stop), WIDE_STOP_ATR_1H * ctx.states["1h"].atr)
         s = 1 if side is Stance.LONG else -1
-        return self._make(ctx, side, entry - s * dist, conf, strategy, why + "; тренд 15m–1d в ту же сторону",
-                          tp=entry + s * TREND_TARGET_R * dist)
+        tp = entry + s * WIDE_TARGET_R * dist
+        if side is Stance.SHORT:
+            tp = max(tp, entry * MIN_SHORT_TARGET)  # a wild 1h bar would put the target at or below zero
+        return self._make(ctx, side, entry - s * dist, conf, strategy, why, tp=tp)
 
     def _trend_pullback(self, ctx, bars: list[Bar], a: float, e21: float, regime: Regime) -> AgentOpinion | None:
         last, prev = bars[-1], bars[-2]
@@ -208,11 +216,11 @@ class EntryAgent(BaseAgent):
             if lv.touches < 2:
                 continue
             if prev.close <= lv.price < last.close and regime is not Regime.TREND_DOWN:
-                return self._make(ctx, Stance.LONG, lv.price - 0.5 * a, 0.55, "breakout",
-                                  f"пробой {lv.price:.6g} с объёмом x{last.volume / avg_vol:.1f}")
+                return self._wide_trade(ctx, Stance.LONG, lv.price - 0.5 * a, 0.55, "breakout",
+                                        f"пробой {lv.price:.6g} с объёмом x{last.volume / avg_vol:.1f}")
             if prev.close >= lv.price > last.close and regime is not Regime.TREND_UP:
-                return self._make(ctx, Stance.SHORT, lv.price + 0.5 * a, 0.55, "breakout",
-                                  f"пробой {lv.price:.6g} вниз с объёмом x{last.volume / avg_vol:.1f}")
+                return self._wide_trade(ctx, Stance.SHORT, lv.price + 0.5 * a, 0.55, "breakout",
+                                        f"пробой {lv.price:.6g} вниз с объёмом x{last.volume / avg_vol:.1f}")
         return None
 
     def _liquidation_fade(self, ctx, bars: list[Bar], a: float, e21: float, regime: Regime) -> AgentOpinion | None:

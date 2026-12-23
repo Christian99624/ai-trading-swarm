@@ -3,7 +3,8 @@
 * Off unless ``HL_ENABLED=true``. Orders are sent only with ``HL_LIVE_ORDERS=true``; until then everything is computed
   from live Hyperliquid prices and shown in the terminal. Without a wallet address a test deposit is assumed.
 * Its own risk: every trade is sized from the distance to its stop so that it loses ``HL_RISK_PCT`` % of this account,
-  whatever the main account risks. A trade under Hyperliquid's 10 USDC minimum is skipped, never rounded up.
+  whatever the main account risks. ``hl_risk_mult`` in a strategy's params trades that strategy at a share of it (e.g.
+  0.25 for a trial). A trade under Hyperliquid's 10 USDC minimum is skipped, never rounded up.
 * Only trades the main account opened less than ``HL_ENTRY_WINDOW_S`` ago are copied, and only positions this service
   opened are touched. It follows partial and full closes and stop / take moves, but not adds.
 * Every position must have its stop on the exchange: a missing one is placed again on each pass, and if that fails the
@@ -34,11 +35,12 @@ from swarm_core.adapters.hyperliquid.client import coin_of, round_price, round_s
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
-from swarm_core.db.models import PositionRow
+from swarm_core.db.models import DecisionRow, PositionRow, StrategyRow
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.demo.follower import paper_net_by_symbol
 from swarm_core.log import setup_logging
 from swarm_core.notify.store import get_state
+from swarm_core.risk.manual_pause import HYPERLIQUID, pause_reason, start_pause
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("hyperliquid")
@@ -218,6 +220,18 @@ class HyperliquidFollower:
                 PositionRow.account_id == uuid.UUID(acc.decode()), PositionRow.closed_at.is_(None)))).all()
         return state, {f"{r.venue}:{r.symbol}": r for r in rows}
 
+    async def risk_share(self, row: PositionRow) -> Decimal:
+        """Share of HL_RISK_PCT for the strategy behind this trade: ``hl_risk_mult`` in its params, otherwise all of it.
+        It can only lower the risk set in the profile."""
+        if row.decision_id is None:
+            return Decimal(1)
+        async with self.Session() as s:
+            params = await s.scalar(select(StrategyRow.params)
+                                    .join(DecisionRow, DecisionRow.strategy_code == StrategyRow.code)
+                                    .where(DecisionRow.id == row.decision_id))
+        share = (params or {}).get("hl_risk_mult")
+        return Decimal(1) if share is None else min(max(_d(share), D0), Decimal(1))
+
     async def account(self) -> dict[str, Any]:
         assert self.client
         if not self.address:
@@ -339,7 +353,9 @@ class HyperliquidFollower:
         mid, asset = mids.get(coin), self.client.assets.get(coin)
         stop, take = row.stop_loss, row.take_profit
         qty, why, lev = D0, "", 1
-        if asset is None or not mid:
+        if pause := await pause_reason(self.bus, HYPERLIQUID, sym):
+            why = pause
+        elif asset is None or not mid:
             why = "этой монеты нет на Hyperliquid"
         elif coin in pos:
             why = "по этой монете уже есть позиция, открытая вручную"
@@ -354,7 +370,8 @@ class HyperliquidFollower:
             if stop:
                 lev = safe_leverage(abs(mid - stop) / mid, c.hl_leverage, int(asset["maxLeverage"]))
             room = min(equity * c.hl_max_notional - gross, acc["available"] * MARGIN_USE * lev)
-            qty, why = entry_size(equity, c.hl_risk_pct, mid, stop, take, room, asset["szDecimals"])
+            risk = c.hl_risk_pct * await self.risk_share(row)
+            qty, why = entry_size(equity, risk, mid, stop, take, room, asset["szDecimals"])
         await self.bus.r.hset(SEEN, sym, str(row.id))  # one attempt per main trade
         if qty <= 0:
             await self.record("skip", sym, side, D0, True, why)
@@ -592,6 +609,8 @@ class HyperliquidFollower:
             if fraction < 1 and min(part, abs(size) - part) * mid < MIN_NOTIONAL:
                 return no("слишком маленькая часть: и она, и остаток должны быть не меньше 10 USDC")
             await self.close(sym, coin, size, mid, part, "вручную")
+            if fraction >= 1 and t.get("strategy") != "manual":
+                await start_pause(self.bus, HYPERLIQUID, sym)
         else:
             return no(f"неизвестная команда {op}")
         await self.bus.r.hset(TRADES, sym, S.dumps(t | {"manual": True}))

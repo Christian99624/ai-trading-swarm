@@ -382,3 +382,26 @@ export interface TradeReplay {
   excursion: { best: Excursion; worst: Excursion } | null;
 }
 export interface TradeNote { note: string; tags: string[]; updated_at: string | null }
+
+export type HandsVerdict = "helped" | "hurt" | "same";
+export interface HandsOffRow {
+  id: string; venue: Venue; symbol: string; side: "buy" | "sell"; strategy: string; entry: number;
+  opened_at: string; closed_at: string | null; touched_at: string; moved_levels: boolean; risk: number;
+  cuts: { ts: string; price: number; share: number }[];
+  actual: { net: number; r: number };
+  alt: {
+    status: "done" | "running" | "no_data"; reason: "stop" | "target" | "rule" | null; text: string; own: boolean;
+    price: number | null; at: string | null; net: number | null; r: number | null; stop: number; target: number | null;
+  };
+  diff: number | null; diff_r: number | null; verdict: HandsVerdict | null;
+  reopened: { opened_at: string; net: number } | null;
+  path: [number, number][];
+}
+export interface HandsOffSide {
+  trades: number; helped: number; hurt: number; same: number;
+  actual: number; alt: number; diff: number; actual_r: number; alt_r: number; diff_r: number;
+}
+export interface HandsOff {
+  days: number; rows: HandsOffRow[]; done: HandsOffSide; running: HandsOffSide; few: boolean; enough: number;
+  together: { trades: number; side: "buy" | "sell"; from: string; to: string } | null; reopened_net: number;
+}

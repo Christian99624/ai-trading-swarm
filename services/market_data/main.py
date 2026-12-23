@@ -19,7 +19,7 @@ from swarm_core.adapters.base import MarketDataAdapter
 from swarm_core.adapters.binance.client import BinanceFutures
 from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.bus import streams as S
-from swarm_core.bus.streams import Bus, dumps
+from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.models import (
     CandleRow,
@@ -41,9 +41,10 @@ from swarm_core.domain.models import (
 from swarm_core.indicators.flow import FlowAggregator, FlowBar
 from swarm_core.log import setup_logging
 
+from services.market_data.outbox import Outbox
+
 log = structlog.get_logger("market_data")
-TRADE_BATCH = 500
-TRADE_FLUSH_S = 0.1
+YIELD_EVERY = 200  # events in a row before the sockets get their turn
 POSITIONING_EVERY_S = 300
 POSITIONING_PAUSE_S = 0.5  # between symbols: the venues' data endpoints have their own, lower rate limits
 POSITIONING_BACKFILL = 500  # 5m periods (~41 h) on the first round
@@ -71,7 +72,7 @@ class MarketDataService:
         self._last_deriv_save: dict[str, float] = {}
         self._writes: asyncio.Queue[Write] = asyncio.Queue()  # done in order by `writer`, beside the live quotes
         self._closing: dict[tuple[str, str], datetime] = {}  # closed bars still waiting to be stored
-        self._trades: list[dict] = []  # published in batches: one Redis round trip per TRADE_FLUSH_S, not per trade
+        self.out = Outbox(self.bus)
 
     def _throttle(self, key: str, every_s: float, store: dict[str, float] | None = None) -> bool:
         store = self._last_pub if store is None else store
@@ -163,36 +164,39 @@ class MarketDataService:
             limit = 3
             await asyncio.sleep(POSITIONING_EVERY_S)
 
-    async def on_event(self, ev) -> None:
+    def on_event(self, ev) -> None:
+        """Never waits: Redis gets the result through the outbox, the database through `writer`."""
         if isinstance(ev, OrderBook):
-            await self.bus.set_json(S.book_key(ev.venue.value, ev.symbol), ev, ex=60)
+            key = S.book_key(ev.venue.value, ev.symbol)
+            self.out.set(key, ev, ex=60)
             if self._throttle(f"book:{ev.venue}:{ev.symbol}", self.cfg.book_snapshot_interval_s):
-                await self.bus.publish(S.MD_BOOK, ev, kind="book", maxlen=5000)
+                self.out.latest(key, S.MD_BOOK, ev, "book", 5000)
         elif isinstance(ev, Trade):
-            self._trades.append({"kind": "trade", "data": dumps(ev)})
-            if len(self._trades) >= TRADE_BATCH:
-                await self.flush_trades()
+            self.out.append(S.MD_TRADES, ev, "trade", 200_000)
             key = f"{ev.venue.value}:{ev.symbol}"
             agg = self.flows.setdefault(key, FlowAggregator(ev.venue.value, ev.symbol))
             finished = agg.add(ev)
             if finished:
+                self.out.drop(f"flow:{key}")  # the finished bar comes from `writer`
                 self._writes.put_nowait(partial(self.save_flow, finished))
             if agg.current and self._throttle(f"flow:{key}", 1.0):
-                await self.bus.publish(S.MD_FLOW, self._flow_dict(agg.current, closed=False), kind="flow")
+                self.out.latest(f"flow:{key}", S.MD_FLOW, self._flow_dict(agg.current, closed=False), "flow", 50_000)
         elif isinstance(ev, Candle):
+            slot = f"candle:{ev.symbol}:{ev.timeframe}"
             if ev.closed:
                 self._closing[ev.symbol, ev.timeframe] = ev.ts
+                self.out.drop(slot)  # its forming version must not arrive after the final one
                 self._writes.put_nowait(partial(self.save_candle, ev))
             elif (ev.symbol, ev.timeframe) not in self._closing:  # never ahead of the bar before it
-                await self.bus.publish(S.MD_CANDLES, ev, kind="candle", maxlen=20_000)
+                self.out.latest(slot, S.MD_CANDLES, ev, "candle", 20_000)
         elif isinstance(ev, DerivativesSnapshot):
             key = f"{ev.venue.value}:{ev.symbol}"
             if ev.mark_price is not None and self._throttle(f"mark:{key}", 1.0):
-                await self.bus.set_json(S.mark_key(ev.venue.value, ev.symbol), ev, ex=120)
+                self.out.set(S.mark_key(ev.venue.value, ev.symbol), ev, ex=120)
             if self._throttle(key, 60, self._last_deriv_save):
                 self._writes.put_nowait(partial(self.save_derivatives, ev))
             if self._throttle(f"deriv:{key}", 1.0):
-                await self.bus.publish(S.MD_DERIVS, ev, kind="derivatives", maxlen=5000)
+                self.out.latest(f"deriv:{key}", S.MD_DERIVS, ev, "derivatives", 5000)
         elif isinstance(ev, Liquidation):
             self._writes.put_nowait(partial(self.save_liquidation, ev))
 
@@ -231,23 +235,6 @@ class MarketDataService:
             if self._writes.qsize() > 500 and self._throttle("writes_backlog", 60):
                 log.warning("writes.backlog", waiting=self._writes.qsize())
 
-    async def flush_trades(self) -> None:
-        batch, self._trades = self._trades, []
-        if not batch:
-            return
-        pipe = self.bus.r.pipeline(transaction=False)
-        for fields in batch:
-            pipe.xadd(S.MD_TRADES, fields, maxlen=200_000, approximate=True)
-        await pipe.execute()
-
-    async def trade_flusher(self) -> None:
-        while True:
-            await asyncio.sleep(TRADE_FLUSH_S)
-            try:
-                await self.flush_trades()
-            except Exception as e:
-                log.error("trade_flush_failed", error=str(e))
-
     @staticmethod
     def _flow_dict(b: FlowBar, closed: bool) -> dict:
         return dict(venue=b.venue, symbol=b.symbol, ts=b.ts.isoformat(), buy_volume=b.buy_volume,
@@ -271,7 +258,11 @@ class MarketDataService:
                 raise
             except Exception as e:
                 log.error("venue_down", venue=name, error=str(e)[:300], retry_in_s=delay)
-                await self.bus.r.delete(S.heartbeat_key(name))
+                self.out.unset(S.heartbeat_key(name))  # a waiting one would bring it back
+                try:
+                    await self.bus.r.delete(S.heartbeat_key(name))
+                except Exception as gone:  # Redis is down too: the heartbeat expires by itself
+                    log.error("heartbeat_delete_failed", venue=name, error=str(gone)[:200])
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 300)
 
@@ -287,19 +278,22 @@ class MarketDataService:
             poller.cancel()
 
     async def _stream(self, name: str, adapter: MarketDataAdapter) -> None:
-        last_hb = 0.0
+        last_hb, n = 0.0, 0
         async for ev in adapter.stream(self.cfg.symbols, self.cfg.timeframes):
             try:
-                await self.on_event(ev)
+                self.on_event(ev)
             except Exception as e:
                 log.error("event_failed", venue=name, kind=type(ev).__name__, error=str(e))
             now = time.time()
             if now - last_hb >= 1:
                 last_hb = now
-                await self.bus.r.set(S.heartbeat_key(name), str(now), ex=30)
+                self.out.set(S.heartbeat_key(name), str(now), ex=30)
+            n += 1
+            if n % YIELD_EVERY == 0:
+                await asyncio.sleep(0)
 
     async def run(self, venues: list[str] | None = None) -> None:
-        await asyncio.gather(self.trade_flusher(), self.writer(),
+        await asyncio.gather(self.out.run(), self.writer(),
                              *(self.run_venue(v) for v in venues or self.cfg.venues))
 
 
