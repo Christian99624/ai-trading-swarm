@@ -12,6 +12,7 @@ from swarm_core.config.settings import get_settings
 from swarm_core.db.models import AuditLogRow
 from swarm_core.indicators.ta import Bar
 from swarm_core.lab import live_set
+from swarm_core.lab.strategies import REGISTRY
 
 SEEDED = {"js_donchian_stop", "js_turtle_trend", "js_dual_thrust"}
 
@@ -186,3 +187,40 @@ async def test_hour_history_asks_only_for_new_hours(svc, monkeypatch):
     skip.update(s._lab_hist["XRPUSDT"][1].index[-2:])  # the venue lost the bars where old and new meet
     await s.lab_history("XRPUSDT", clock[0])
     assert len(asked) == 5 and asked[4] < asked[0] + pd.Timedelta(days=1)  # everything again
+
+
+async def test_rejected_strategy_trades_and_one_without_stop_trades_with_its_stop_variant(svc):
+    s, _, client = svc
+    res = live_set.load_results(None)
+    rejected = next(x["code"] for x in res["strategies"] if x["verdict"] == "REJECT" and x["code"].startswith("ft_")
+                    and live_set.blocker(REGISTRY[x["code"]]) is None)
+    r = await client.post("/api/v1/lab/live", json={"code": rejected})
+    assert r.status_code == 201, r.text
+    assert rejected in await s.lab_set()
+
+    assert live_set.blocker(REGISTRY["js_rsi2"]) and live_set.add_blocker(REGISTRY["js_rsi2"]) is None
+    assert live_set.stop_twin("js_rsi2") == "js_rsi2_stop"
+    r = await client.post("/api/v1/lab/live", json={"code": "js_rsi2"})
+    assert r.status_code == 201, r.text
+    assert r.json()["code"] == "js_rsi2_stop" and r.json()["instead_of"] == "js_rsi2"
+    live = await s.lab_set()
+    assert "js_rsi2_stop" in live and "js_rsi2" not in live
+    blocked = (await client.get("/api/v1/lab/results")).json()["live"]["blocked"]
+    assert "js_rsi2" not in blocked and "ft_supertrend" in blocked  # trailing stop: still not tradable
+
+
+async def test_new_strategy_starts_on_trial_and_the_owner_can_lift_it(svc):
+    _, _, client = svc
+    async def risk(code):
+        return next(r["risk"] for r in (await client.get("/api/v1/strategies")).json() if r["code"] == code)
+
+    added = await client.post("/api/v1/lab/live", json={"code": "ft_binhv45", "symbols": ["BTCUSDT"]})
+    assert added.status_code == 201
+    r = await risk("lab:ft_binhv45")
+    assert (r["status"], r["share"], r["n"], r["need"]) == ("trial", 0.25, 0, 30)
+    assert (await client.put("/api/v1/lab/live/ft_binhv45/risk", json={"full": True})).status_code == 200
+    r = await risk("lab:ft_binhv45")
+    assert (r["status"], r["share"]) == ("owner", 1.0)
+    await client.put("/api/v1/lab/live/ft_binhv45/risk", json={"full": False})
+    assert (await risk("lab:ft_binhv45"))["status"] == "trial"
+    assert (await client.put("/api/v1/lab/live/nope/risk", json={"full": True})).status_code == 409

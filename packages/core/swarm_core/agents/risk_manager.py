@@ -9,14 +9,14 @@ from __future__ import annotations
 from decimal import Decimal
 
 from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Stance
-from swarm_core.agents.entry import TREND_SETUPS
+from swarm_core.agents.entry import WIDE_SETUPS
 from swarm_core.indicators.ta import atr
 from swarm_core.risk.engine import position_size_for_risk
 
 MIN_RR = Decimal("1.5")
 MIN_STOP_ATR = 0.5
 MAX_STOP_ATR = 4.0
-MAX_STOP_ATR_1H = 4.0  # trend setups put the stop in 1h ATR
+MAX_STOP_ATR_1H = 4.0  # wide-stop setups put the stop in 1h ATR
 # Strategy Lab stops are built on 4h-1d bars, so ATR of the 5m trigger bar says nothing about them: check % of price
 LAB_MIN_STOP, LAB_MAX_STOP = Decimal("0.003"), Decimal("0.30")
 SLIPPAGE = Decimal("0.0002")  # expected slippage per side, fraction of price
@@ -54,7 +54,7 @@ class RiskManagerAgent(BaseAgent):
             pct = abs(lv.entry - lv.stop_loss) / lv.entry
             ok &= check("stop_distance", LAB_MIN_STOP <= pct <= LAB_MAX_STOP,
                         f"стоп {pct * 100:.2f}% цены (допустимо {LAB_MIN_STOP * 100:.1f}–{LAB_MAX_STOP * 100:.0f}%)")
-        elif entry.strategy in TREND_SETUPS and "1h" in ctx.states:
+        elif entry.strategy in WIDE_SETUPS and "1h" in ctx.states:
             n = stop_dist / (ctx.states["1h"].atr or 1e-12)
             ok &= check("stop_distance", MIN_STOP_ATR <= n <= MAX_STOP_ATR_1H,
                         f"стоп {n:.2f} ATR 1h (допустимо {MIN_STOP_ATR}–{MAX_STOP_ATR_1H})")
@@ -78,16 +78,22 @@ class RiskManagerAgent(BaseAgent):
                         f"комиссии и проскальзывание {share:.0%} от риска (допустимо до {cap:.0%})")
         worst = lv.stop_loss - cost if long else lv.stop_loss + cost
         risk = ctx.risk_per_trade
+        quality = ctx.risk_shares.get((entry.strategy or "").removeprefix("lab:"))
         if entry.strategy and not entry.strategy.startswith("lab:"):
             risk *= ctx.setup_risk.get(entry.strategy, ctx.setup_risk_mult)
+        elif quality:
+            risk *= Decimal(str(quality["share"]))
         elif lab_sig.get("risk_mult"):
             risk *= Decimal(str(lab_sig["risk_mult"]))
         qty = position_size_for_risk(ctx.equity, risk, lv.entry, worst, ctx.instrument)
         ok &= check("size", qty >= ctx.instrument.min_qty,
-                    f"размер {qty} при риске {risk * 100:.2f}% от {ctx.equity:.2f}")
+                    f"размер {qty} при риске {risk * 100:.2f}% от {ctx.equity:.2f}"
+                    + (f" ({quality['reason']})" if quality else ""))
         data = {"checks": checks, "qty": str(qty), "risk_usd": str((ctx.equity * risk).quantize(
-            Decimal("0.01")))}
+            Decimal("0.01"))), "share": str(risk / ctx.risk_per_trade if ctx.risk_per_trade else Decimal(1))}
         if not ok:
             failed = ", ".join(c["detail"] for c in checks if not c["passed"])
             return self.opinion(Stance.BLOCK, 1, f"вето: {failed}", data=data)
-        return self.opinion(Stance.INFO, 1, f"проверки пройдены, размер {qty}", data=data)
+        return self.opinion(Stance.INFO, 1, f"проверки пройдены, размер {qty}"
+                            + (f"; {quality['reason']}" if quality and quality["share"] < quality["base"] else ""),
+                            data=data)

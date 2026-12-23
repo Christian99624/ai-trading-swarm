@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
@@ -131,6 +132,34 @@ async def test_entry_trend_pullback_long(btc, now):
         assert (await EntryAgent().run(bad)).strategy != "trend_pullback"
 
 
+async def test_entry_breakout_has_a_wide_stop_and_a_far_target(btc, now):
+    """Until 22.12.2026 the stop sat 0.5 ATR of a 5m bar behind the level and lost on every coin of the history."""
+    up = bars_from([100 + 0.1 * math.sin(i) for i in range(70)], spread=0.1)
+    up.append(Bar(ts=70 * 300, open=100.1, high=100.9, low=100.0, close=100.8, volume=40))
+    down = bars_from([100 + 0.1 * math.sin(i) for i in range(70)], spread=0.1)
+    down.append(Bar(ts=70 * 300, open=99.9, high=100.0, low=99.1, close=99.2, volume=40))
+    for bars, level, side in ((up, 100.5, 1), (down, 99.5, -1)):
+        c = ctx_for(btc, now, bars)
+        c.states["1h"] = state(Regime.RANGE, [Level(level, "resistance", 3)])
+        o = await EntryAgent().run(c)
+        assert o.strategy == "breakout" and o.stance is (Stance.LONG if side > 0 else Stance.SHORT)
+        assert side * (o.levels.entry - o.levels.stop_loss) == pytest.approx(D(2), abs=D("0.2"))  # 2 ATR of the 1h bar
+        assert 4.9 < o.levels.rr < 5.1
+        c.opinions["entry"] = o
+        rm = await RiskManagerAgent().run(c)
+        assert next(x for x in rm.data["checks"] if x["rule"] == "stop_distance")["passed"]
+
+
+async def test_entry_wide_short_keeps_its_target_above_zero(btc, now):
+    bars = bars_from([100 + 0.1 * math.sin(i) for i in range(70)], spread=0.1)
+    bars.append(Bar(ts=70 * 300, open=99.9, high=100.0, low=99.1, close=99.2, volume=40))
+    c = ctx_for(btc, now, bars)
+    # a crash: 2 ATR is a quarter of the price, five times that is more than all of it
+    c.states["1h"] = replace(state(Regime.RANGE, [Level(99.5, "support", 3)]), atr=12)
+    o = await EntryAgent().run(c)
+    assert o.stance is Stance.SHORT and o.levels.take_profit == pytest.approx(D("14.88"), abs=D("0.1"))
+
+
 async def test_entry_range_reversion_short(btc, now):
     closes = [100 + 2 * math.sin(i / 3) for i in range(70)]
     bars = bars_from(closes, spread=0.3)
@@ -182,10 +211,22 @@ async def test_hedge_blocks_same_instrument_and_halves_correlated(btc, now):
     assert (await HedgeAgent().run(c)).stance is Stance.BLOCK  # an agent setup never doubles a correlated bet
     c.opinions["entry"] = op("entry", Stance.LONG, levels=LV, strategy="lab:js_donchian_stop")
     o = await HedgeAgent().run(c)
-    assert o.data["size_mult"] == 0.5
+    assert 0.7 < o.data["size_mult"] < 0.72  # as much risk open in the same move: 1 / sqrt(1 + 1)
+    c.positions = [{"key": "binance:ETHUSDT", "qty": "1", "risk": 0.25}]
+    assert 0.89 < (await HedgeAgent().run(c)).data["size_mult"] < 0.9
+    c.positions = [{"key": "binance:ETHUSDT", "qty": "1", "risk": 0.0}]  # its stop is at breakeven
+    assert (await HedgeAgent().run(c)).data["size_mult"] == 1.0
     c.positions = [{"key": "binance:ETHUSDT", "qty": "-1"}]
     o = await HedgeAgent().run(c)
     assert o.data["size_mult"] == 1.0 and o.data["hedges_existing"]
+
+
+async def test_strategy_agent_leaves_lab_strategies_to_their_test(btc, now):
+    c = ctx_for(btc, now)
+    c.opinions["entry"] = op("entry", Stance.LONG, levels=LV, strategy="lab:js_donchian_stop")
+    c.strategy_stats = {"lab:js_donchian_stop": {"enabled": True, "trades": 25, "avg_r": -0.3, "winrate": 0.2}}
+    o = await StrategyAgent().run(c)
+    assert o.stance is Stance.INFO and o.data["size_mult"] == 1.0 and "disable" not in o.data
 
 
 async def test_strategy_agent_blocks_losing(btc, now):
@@ -293,6 +334,13 @@ async def test_exit_trail_moves_in_steps_and_never_back(btc, now):
                         (first + D("0.001"), "hold")):
         c.managed["stop_loss"] = str(cur)
         assert (await ExitAgent().run(c)).data["action"] == action, cur
+
+
+async def test_exit_holds_a_breakout_only_when_it_was_opened_with_the_far_target(btc, now):
+    bars = bars_from([100 + i * 0.01 for i in range(59)] + [104.0], spread=0.2)
+    for tp, action in (("110", "hold"), ("104.5", "move_stop")):  # the second one was opened under the old rules
+        c = ctx_for(btc, now, bars, managed=managed(now, strategy="breakout", take_profit=tp))
+        assert (await ExitAgent().run(c)).data["action"] == action, tp
 
 
 async def test_exit_lets_trend_setups_run(btc, now):
@@ -550,7 +598,7 @@ async def test_reconcile_books_missed_closes_adopts_fills_and_expires_limits():
            PositionRow(decision_id=filled.id, venue="bybit", symbol="ETHUSDT", side="sell", qty=D("1"),
                        avg_entry=D("50"), stop_loss=D("52"), take_profit=D("44"), realized_pnl=D("0"), fees=D("0"),
                        opened_at=now - timedelta(hours=2))]
-    orders = [OrderRow(client_order_id="c1", stop_loss=D("95"), status="filled"),
+    orders = [OrderRow(client_order_id="c1", stop_loss=D("95"), status="filled", filled_qty=D("4")),
               OrderRow(client_order_id="c2", stop_loss=D("52"), status="filled"),
               OrderRow(client_order_id="c3", stop_loss=D("10"), status="canceled")]
     svc = AgentsService.__new__(AgentsService)
@@ -567,8 +615,9 @@ async def test_reconcile_books_missed_closes_adopts_fills_and_expires_limits():
     svc.bus = Bus()
     done = await svc.reconcile_decisions(now)
     assert done == {"closed": 1, "adopted": 1, "expired": 1} and sess.committed
-    # BTC: closed while the managed key held another decision -> booked from the position, R on the first stop
-    assert closed.status == "closed" and closed.realized_pnl == D("10") and closed.r_multiple == D("1")
+    # BTC: closed while the managed key held another decision -> booked from the position; half was closed before,
+    # so R counts the 4 it was opened with, on the first stop
+    assert closed.status == "closed" and closed.realized_pnl == D("10") and closed.r_multiple == D("0.5")
     m = store["agents:managed:bybit:ETHUSDT"]  # ETH: filled after the pending key expired -> managed now
     assert filled.status == "executed" and m["decision_id"] == str(filled.id) and m["initial_stop"] == "52"
     assert unfilled.status == "expired"  # SOL: the limit ended without a fill

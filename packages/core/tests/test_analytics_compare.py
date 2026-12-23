@@ -47,9 +47,9 @@ def test_live_vs_lab_rows_gaps_and_waiting():
 
 
 def test_live_vs_lab_flags_strategy_clearly_below_test():
-    trades = [tr(-50, -1.0, at=i) for i in range(10)] + [tr(20, 0.4, at=10 + i) for i in range(4)]
+    trades = [tr(-50, -1.0, at=i) for i in range(24)] + [tr(20, 0.4, at=24 + i) for i in range(8)]
     (row,) = live_vs_lab(trades, [], {}, NATIVE, lab_doc)
-    assert row["check"]["n"] == 14 and row["check"]["below_test"] is True
+    assert row["check"]["n"] == 32 and row["check"]["below_test"] is True
 
 
 def test_gaps_cap_infinite_pf():

@@ -8,6 +8,7 @@ import { money } from "@/lib/levels";
 import { useStore } from "@/lib/store";
 import { offset, plain, plan, type TicketPlan } from "@/lib/ticket";
 import type { OrderEvent, Side } from "@/lib/types";
+import { leaving, slide } from "@/lib/motion";
 
 const RISKS = [0.25, 0.5, 1];
 const VALID = [[15, "15 мин"], [60, "1 час"], [240, "4 часа"], [1440, "сутки"]] as const;
@@ -119,7 +120,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
     void refreshFor({ id: onHyro ? "hyro:" : "" }, refresh);
   }
 
-  const seg = (on: boolean) => `flex-1 py-1 text-[11.5px] ${on ? "seg-on" : "text-muted"}`;
+  const seg = (on: boolean) => ({ ref: on ? slide : undefined, "aria-pressed": on, className: `flex-1 py-1 text-[11.5px] ${on ? "seg-on" : "text-muted"}` });
   const Line = ({ k, v, cls = "" }: { k: string; v: string; cls?: string }) => (
     <div className="flex justify-between gap-2"><span className="text-muted">{k}</span><b className={`tabular-nums ${cls}`}>{v}</b></div>
   );
@@ -138,8 +139,8 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
         {onHyro && <div className="rounded-lg bg-tint text-accent p-2 text-[11px]">Счёт HyroTrader: сделка откроется только на пропе,
           по рынку. Демо её не повторяет и не закрывает, защита просадки может уменьшить объём.</div>}
         <div className={`flex p-0.5 rounded-lg bg-soft ${onHyro ? "hidden" : ""}`}>
-          <button className={seg(type === "market")} aria-pressed={type === "market"} onClick={() => setType("market")}>Рынок</button>
-          <button className={seg(type === "limit")} aria-pressed={type === "limit"}
+          <button {...seg(type === "market")} onClick={() => setType("market")}>Рынок</button>
+          <button {...seg(type === "limit")}
             onClick={() => { setType("limit"); if (!px && mark) setPx(offset(mark, 0, tick)); }}>Лимит</button>
         </div>
         {type === "limit" && <>
@@ -148,7 +149,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
           <div>
             <div className="text-dim text-[11px] mb-0.5">Ждать исполнения</div>
             <div className="flex p-0.5 rounded-lg bg-soft">
-              {VALID.map(([m, l]) => <button key={m} className={seg(valid === m)} aria-pressed={valid === m} onClick={() => setValid(m)}>{l}</button>)}
+              {VALID.map(([m, l]) => <button key={m} {...seg(valid === m)} onClick={() => setValid(m)}>{l}</button>)}
             </div>
           </div>
         </>}
@@ -161,7 +162,7 @@ export function OrderTicket({ pick }: { pick: { price: string; side: Side } | nu
         <div>
           <div className="text-dim text-[11px] mb-0.5">Риск на сделку, от счёта</div>
           <div className="flex p-0.5 rounded-lg bg-soft">
-            {risks.map((r) => <button key={r} className={seg(risk === r)} aria-pressed={risk === r} onClick={() => setRisk(r)}>{r}%</button>)}
+            {risks.map((r) => <button key={r} {...seg(risk === r)} onClick={() => setRisk(r)}>{r}%</button>)}
           </div>
         </div>
         {p.error ? (!blocked && <div className="text-warn">{p.error[0].toUpperCase() + p.error.slice(1)}</div>) : (
@@ -216,7 +217,7 @@ function ConfirmOrder({ draft: { order: o, plan: p, validLabel, prop }, coin, re
     <div className="flex justify-between gap-3"><span className="text-dim">{k}</span><span className={`tabular-nums text-right ${cls}`}>{v}</span></div>
   );
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !busy && onCancel()}>
+    <div ref={leaving} className="overlay fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !busy && onCancel()}>
       <div className="w-[380px] max-w-full p-5 space-y-4 rounded-[14px] border border-line bg-panel shadow-2xl" role="dialog" aria-modal
         aria-label="Подтверждение ордера" onClick={(e) => e.stopPropagation()}>
         <div>

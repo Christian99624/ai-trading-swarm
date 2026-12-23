@@ -35,6 +35,7 @@ class Decision:
     levels: Levels | None = None
     qty: Decimal = Decimal(0)
     strategy: str | None = None
+    size_mult: Decimal = Decimal(1)  # cut by the filter agents, already in qty
     votes: dict[str, float] = field(default_factory=dict)
     opinions: list[AgentOpinion] = field(default_factory=list)
 
@@ -94,11 +95,12 @@ def consensus(opinions: list[AgentOpinion], lot_size: Decimal, threshold: float 
         o = by.get(code)
         if o is not None:
             mult *= Decimal(str(o.data.get("size_mult", 1.0)))
-    qty *= min(mult, Decimal(1))  # Risk Manager qty already uses the full risk budget: a good streak never exceeds it
+    mult = min(mult, Decimal(1))
+    qty *= mult  # Risk Manager qty already uses the full risk budget: a good streak never exceeds it
     qty = (qty / lot_size).to_integral_value(rounding=ROUND_DOWN) * lot_size
     if qty <= 0:
         return Decision("no_trade", "размер после корректировок меньше лота", opinions=opinions, votes=votes)
     side_ru = "лонг" if side is Stance.LONG else "шорт"
     return Decision("proposed", f"{side_ru} {entry.strategy}: консенсус {score:.2f}, {entry.rationale}",
                     side=side, confidence=min(1.0, score), levels=entry.levels, qty=qty, strategy=entry.strategy,
-                    votes=votes, opinions=opinions)
+                    size_mult=mult, votes=votes, opinions=opinions)

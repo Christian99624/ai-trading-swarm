@@ -20,7 +20,7 @@ from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.session import make_engine, make_sessionmaker
-from swarm_core.lab import builder, live_set, monitor, run_state
+from swarm_core.lab import builder, live_set, monitor, quality, run_state
 from swarm_core.log import setup_logging
 
 log = structlog.get_logger("lab")
@@ -72,6 +72,7 @@ class LabService:
         while True:
             try:
                 async with self.Session() as s:
+                    await quality.store_tests(s, self.cfg, self.load)  # the agents size trades by them
                     paused = await monitor.check(s, self.cfg, self.load)
                     await s.commit()
                 for p in paused:
