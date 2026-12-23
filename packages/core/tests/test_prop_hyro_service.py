@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
@@ -537,3 +538,33 @@ async def test_late_closed_pnl_record_still_gives_the_result(monkeypatch):
     await f.sync()
     sol, btc = (M.S.loads(x) for x in f.bus.r.lists[M.CLOSED])
     assert (sol["pnl"], sol["exit_price"], btc["pnl"]) == ("-12", "11", "5")
+
+
+@pytest.mark.asyncio
+async def test_a_lost_link_leaves_no_error_after_recovery(monkeypatch):
+    f = M.HyroFollower.__new__(M.HyroFollower)
+    f.cfg = SimpleNamespace(hyro_enabled=True, live_trading_enabled=False, hyro_api_key="k", hyro_api_secret="s",
+                            bybit_demo_api_key=None, hyro_program="two_step", hyro_initial_balance=D(5000),
+                            hyro_dry_run=False, hyro_poll_s=3)
+    f.challenge, f.last_error, f.lock = object(), None, asyncio.Lock()
+    seen, passes = [], []
+
+    async def nothing(*_):
+        pass
+
+    async def status(**kw):
+        seen.append(kw)
+
+    async def sync():
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("10016 Internal System Error")
+        if len(passes) == 3:
+            raise asyncio.CancelledError
+        await status(ok=True, error=f.last_error)
+
+    f.load_config, f.commands, f.status, f.sync = nothing, nothing, status, sync
+    monkeypatch.setattr(M.asyncio, "sleep", nothing)
+    with pytest.raises(asyncio.CancelledError):
+        await f.run()
+    assert seen == [{"ok": False, "error": "10016 Internal System Error"}, {"ok": True, "error": None}]
