@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -63,6 +64,7 @@ from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
 from swarm_core.log import setup_logging
 from swarm_core.ml import live_filter as ml_filter
 from swarm_core.news.feeds import FeedPoller
+from swarm_core.risk.manual_pause import MAIN, pause_reason
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("agents")
@@ -599,6 +601,8 @@ class AgentsService:
             ops = await run_pipeline(await self.enabled_agents(), ctx)
             d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold,
                           lab_standalone=self.cfg.lab_mode == "standalone")
+            if d.status == "proposed" and (pause := await pause_reason(self.bus, MAIN, symbol)):
+                d = replace(d, status="no_trade", summary=f"{pause}. Был бы {d.summary}")
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:
