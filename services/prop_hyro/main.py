@@ -811,7 +811,6 @@ class HyroFollower:
                 async with self.lock:
                     await self.sync()
             except Exception as e:
-                self.last_error = str(e)
                 log.error("hyro_loop_failed", error=str(e))
                 await self.status(ok=False, error=str(e)[:300])
                 await asyncio.sleep(10)

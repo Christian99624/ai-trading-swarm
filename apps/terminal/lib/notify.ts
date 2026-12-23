@@ -29,9 +29,11 @@ export interface Summary {
   trade_list: { symbol: string; side: string; strategy: string; net: number; r: number | null; reason: string; closed_at: string }[];
 }
 export interface StopAllResult { positions_before: number; orders_before: number; positions_left: number; orders_left: number;
-  prop_before: number; prop_left: number; hyperliquid_before: number; hyperliquid_left: number }
+  prop_before: number; prop_left: number; hyperliquid_before: number; hyperliquid_left: number; offline: OfflineAccount[] }
+/** Accounts whose exchange does not answer now: what is open there is unknown. */
+export type OfflineAccount = "demo" | "prop" | "hyperliquid";
 /** What «Стоп всё» would close. */
-export interface StopPreview { positions: number; orders: number; hyperliquid: number; prop: number }
+export interface StopPreview { positions: number; orders: number; hyperliquid: number; prop: number; offline: OfflineAccount[] }
 
 export const notifyApi = {
   config: () => call<NotifyConfig>("/notify/config"),
