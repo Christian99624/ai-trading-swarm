@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
@@ -57,6 +58,9 @@ class FakeRedis:
 
     async def ltrim(self, k, a, b):
         self.lists[k] = self.lists.get(k, [])[a:b + 1]
+
+    async def lset(self, k, i, v):
+        self.lists[k][i] = v
 
     async def lrange(self, k, a, b):
         return self.lists.get(k, [])[a:b + 1]
@@ -129,7 +133,7 @@ def follower(monkeypatch, dry=False, **cfg):
                             hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
     f.bus, f.client = FakeBus(), FakeProp()
     f.rules = make_rules("two_step", D("10000"))
-    f.challenge, f.config_at, f.days_at = Challenge(initial=D("10000")), 0.0, -1e9
+    f.challenge, f.config_at, f.days_at, f.results_at = Challenge(initial=D("10000")), 0.0, -1e9, -1e9
 
     async def no_config(loop_t):
         return None
@@ -510,3 +514,57 @@ async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch)
     f.main["positions"], f.rows = {}, {}
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def test_late_closed_pnl_record_still_gives_the_result(monkeypatch):
+    f = follower(monkeypatch)
+    now = datetime.now(UTC)
+    opened, closed = now - timedelta(hours=5), now - timedelta(hours=2)
+
+    def finished(sym, pnl=None):
+        return M.S.dumps({"symbol": sym, "side": "sell", "qty": "10", "opened_at": opened.isoformat(),
+                          "closed_at": closed.isoformat(), "pnl": pnl, "exit_price": None})
+
+    def rec(sym, created, exit_value):
+        return {"symbol": sym, "closedSize": "10", "cumEntryValue": "100", "cumExitValue": exit_value, "openFee": "1",
+                "closeFee": "1", "createdTime": str(int(created.timestamp() * 1000))}
+
+    f.bus.r.lists[M.CLOSED] = [finished("SOLUSDT"), finished("BTCUSDT", "5")]
+    await f.sync()  # Bybit has no record yet
+    assert M.S.loads(f.bus.r.lists[M.CLOSED][0])["pnl"] is None
+    f.client.closed = [rec("SOLUSDT", opened, "110"), rec("BTCUSDT", opened, "110"),
+                       rec("SOLUSDT", closed + timedelta(minutes=5), "500")]  # the next trade of the same coin
+    f.results_at = -1e9
+    await f.sync()
+    sol, btc = (M.S.loads(x) for x in f.bus.r.lists[M.CLOSED])
+    assert (sol["pnl"], sol["exit_price"], btc["pnl"]) == ("-12", "11", "5")
+
+
+@pytest.mark.asyncio
+async def test_a_lost_link_leaves_no_error_after_recovery(monkeypatch):
+    f = M.HyroFollower.__new__(M.HyroFollower)
+    f.cfg = SimpleNamespace(hyro_enabled=True, live_trading_enabled=False, hyro_api_key="k", hyro_api_secret="s",
+                            bybit_demo_api_key=None, hyro_program="two_step", hyro_initial_balance=D(5000),
+                            hyro_dry_run=False, hyro_poll_s=3)
+    f.challenge, f.last_error, f.lock = object(), None, asyncio.Lock()
+    seen, passes = [], []
+
+    async def nothing(*_):
+        pass
+
+    async def status(**kw):
+        seen.append(kw)
+
+    async def sync():
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("10016 Internal System Error")
+        if len(passes) == 3:
+            raise asyncio.CancelledError
+        await status(ok=True, error=f.last_error)
+
+    f.load_config, f.commands, f.status, f.sync = nothing, nothing, status, sync
+    monkeypatch.setattr(M.asyncio, "sleep", nothing)
+    with pytest.raises(asyncio.CancelledError):
+        await f.run()
+    assert seen == [{"ok": False, "error": "10016 Internal System Error"}, {"ok": True, "error": None}]
