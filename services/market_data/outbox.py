@@ -24,6 +24,7 @@ class Outbox:
     def __init__(self, bus: Bus) -> None:
         self.bus = bus
         self._keys: dict[str, tuple[Payload | str, int]] = {}
+        self._unset: set[str] = set()  # keys removed while a round trip was under way
         self._latest: dict[str, tuple[str, Payload, str, int]] = {}
         self._all: list[tuple[str, Payload, str, int]] = []
 
@@ -46,9 +47,12 @@ class Outbox:
 
     def unset(self, key: str) -> None:
         self._keys.pop(key, None)
+        self._unset.add(key)
 
     async def flush(self) -> None:
-        """A round trip that fails is not repeated (Redis may have taken part of it); what was not sent yet stays."""
+        """After a failed round trip its key values stay unless newer ones wait: setting them twice does no harm. Its
+        stream entries are not repeated (Redis may have taken part of them); the ones not sent yet stay."""
+        self._unset.clear()
         keys, self._keys = self._keys, {}
         entries, self._latest = list(self._latest.values()), {}
         entries += self._all
@@ -59,10 +63,12 @@ class Outbox:
                 pipe.set(key, value if isinstance(value, str) else dumps(value), ex=ex)
             for stream, payload, kind, maxlen in entries[:CHUNK]:
                 pipe.xadd(stream, {"kind": kind, "data": dumps(payload)}, maxlen=maxlen, approximate=True)
-            keys, entries = {}, entries[CHUNK:]
+            entries = entries[CHUNK:]
             try:
                 await pipe.execute()
+                keys = {}
             except Exception:
+                self._keys = {k: v for k, v in keys.items() if k not in self._unset} | self._keys
                 self._all = entries + self._all
                 raise
 

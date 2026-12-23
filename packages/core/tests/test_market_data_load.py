@@ -138,6 +138,44 @@ async def test_a_failed_round_trip_keeps_what_was_not_sent(monkeypatch):
     assert [v["trade_id"] for k, v in r.sent if k == S.MD_TRADES] == [str(i) for i in range(1999, 4501)]
 
 
+async def test_a_failed_round_trip_keeps_the_latest_values(monkeypatch):
+    m, r = service(monkeypatch)
+    ok = r.open
+
+    async def refused():
+        m.out.set("price", "2", ex=60)  # newer than the one on its way
+        m.out.unset("heartbeat")
+        raise ConnectionError
+
+    for key in ("price", "book", "heartbeat"):
+        m.out.set(key, "1", ex=60)
+    r.open = SimpleNamespace(wait=refused)
+    with pytest.raises(ConnectionError):
+        await m.out.flush()
+    r.open = ok
+    r.open.set()
+    await m.out.flush()
+    assert sorted((k, int(v)) for k, v in r.sent) == [("book", 1), ("price", 2)]
+
+
+async def test_a_venue_is_retried_when_redis_is_down_too(monkeypatch):
+    m, r = service(monkeypatch)
+    r.delete = AsyncMock(side_effect=ConnectionError)
+    tries = []
+
+    async def fails(name):
+        tries.append(name)
+        if len(tries) == 2:
+            raise asyncio.CancelledError
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(m, "_run_venue_once", fails)
+    monkeypatch.setattr("services.market_data.main.asyncio.sleep", AsyncMock())
+    with pytest.raises(asyncio.CancelledError):
+        await m.run_venue("bybit")
+    assert len(tries) == 2
+
+
 async def test_a_waiting_heartbeat_does_not_outlive_its_venue(monkeypatch):
     m, r = service(monkeypatch)
     r.open.set()
