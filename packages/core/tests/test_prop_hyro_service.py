@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from swarm_core.bus import streams as S
 from swarm_core.prop.hyro import Challenge, make_rules
+from swarm_core.risk.manual_pause import HYRO, pause_key, pause_reason
 
 from services.prop_hyro import main as M
 
@@ -57,6 +58,9 @@ class FakeRedis:
 
     async def ltrim(self, k, a, b):
         self.lists[k] = self.lists.get(k, [])[a:b + 1]
+
+    async def lset(self, k, i, v):
+        self.lists[k][i] = v
 
     async def lrange(self, k, a, b):
         return self.lists.get(k, [])[a:b + 1]
@@ -129,13 +133,14 @@ def follower(monkeypatch, dry=False, **cfg):
                             hyro_leverage=5, hyro_entry_window_s=120, symbols=["SOLUSDT", "BTCUSDT"], **cfg)
     f.bus, f.client = FakeBus(), FakeProp()
     f.rules = make_rules("two_step", D("10000"))
-    f.challenge, f.config_at, f.days_at = Challenge(initial=D("10000")), 0.0, -1e9
+    f.challenge, f.config_at, f.days_at, f.results_at = Challenge(initial=D("10000")), 0.0, -1e9, -1e9
 
     async def no_config(loop_t):
         return None
 
     monkeypatch.setattr(f, "load_config", no_config)
     f.instr, f.turnover, f.leverage_set, f.backoff, f.skipped, f.last_error = {}, {}, set(), {}, {}, None
+    f.told = {}
     f.main = {"equity": "50000", "positions": {}}
     f.rows = {}
 
@@ -485,6 +490,51 @@ async def test_main_cut_by_hand_is_not_repeated_on_prop(monkeypatch):
     assert f.client.pos["SOLUSDT"]["size"] == D("10.00")
 
 
+async def test_coin_closed_by_hand_on_prop_is_not_opened_for_4h(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "0.5"})
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT") is None  # a part is not the whole trade
+    await f.command({"id": "2", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    n = len(f.client.orders)
+    f.main["positions"] = {"bybit:SOLUSDT": {"qty": "-50"}}
+    f.rows = {"bybit:SOLUSDT": row(side="sell", sl="102", tp="94")}
+    await f.sync()
+    await f.sync()
+    assert len(f.client.orders) == n  # the other side waits too
+    skips = [a for a in map(M.S.loads, await f.bus.r.lrange(M.ACTIONS, 0, 19)) if a["kind"] == "skip"]
+    assert len(skips) == 1 and "закрыли вручную" in skips[0]["detail"]
+    later = datetime.now(UTC) + timedelta(hours=4, seconds=1)
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT", later) is None
+
+
+async def test_closing_own_manual_prop_trade_starts_no_pause(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT")) | {"strategy": "manual"}
+    await f.bus.r.hset(M.OPEN_TRADES, "SOLUSDT", M.S.dumps(t))
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT") is None
+
+
+async def test_pause_without_a_journal_entry(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.bus.r.hdel(M.OPEN_TRADES, "SOLUSDT")  # the service restarted between the order and its journal entry
+    await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
+    assert await pause_reason(f.bus, HYRO, "SOLUSDT")
+
+
+async def test_strategy_exit_on_prop_starts_no_pause(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] == 0 and await pause_reason(f.bus, HYRO, "SOLUSDT") is None
+
+
 async def test_strategy_exit_and_old_marks_still_close_prop(monkeypatch):
     f = follower(monkeypatch)
     await open_sol(f)
@@ -505,8 +555,115 @@ async def test_mark_already_acted_on_does_not_detach_the_next_trade(monkeypatch)
     await f.command({"id": "1", "op": "close", "symbol": "SOLUSDT", "fraction": "1"})
     f.main["positions"], f.rows = {}, {}
     await f.sync()
+    await f.bus.r.delete(pause_key(HYRO, "SOLUSDT"))  # as if the 4 h pause after the manual close were over
     await open_sol(f)  # next trade on the same coin within the window: follows the main account normally
     assert await f.bus.r.hget(M.MANUAL, "SOLUSDT") is None
     f.main["positions"], f.rows = {}, {}
     await f.sync()
     assert f.client.pos["SOLUSDT"]["size"] == 0
+
+
+async def stop_all(f, age_s=0):
+    await f.bus.r.set(M.S.STOP_ALL, (datetime.now(UTC) - timedelta(seconds=age_s)).isoformat())
+
+
+async def test_stop_all_closes_detached_and_hand_opened_trades(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.bus.r.hset(M.S.MANUAL_EXITS, "bybit:SOLUSDT", manual_exit())
+    f.main["positions"], f.rows = {}, {}
+    await f.sync()  # an ordinary close by hand on demo: the prop copy stays
+    await f.bus.set_json(M.S.mark_key("bybit", "BTCUSDT"), {"mark_price": "100"})
+    hand = {"id": "1", "op": "open", "symbol": "BTCUSDT", "side": "buy", "qty": "5", "stop_loss": "98"}
+    assert (await f.command(hand))["ok"]
+    f.client.pos["ETHUSDT"] = {"side": "Buy", "size": D(1)}  # opened on the exchange itself: not ours
+    assert f.client.pos["SOLUSDT"]["size"] > 0
+
+    await stop_all(f)
+    ok, fail = f.client.market, {"SOLUSDT"}
+
+    async def flaky(sym, *a, **kw):
+        if sym in fail:
+            raise RuntimeError("busy")
+        return await ok(sym, *a, **kw)
+
+    f.client.market = flaky
+    await f.sync()
+    assert f.client.pos["BTCUSDT"]["size"] == 0 and f.client.pos["SOLUSDT"]["size"] > 0
+    fail.clear()
+    await f.sync()  # tried again
+    assert f.client.pos["SOLUSDT"]["size"] == 0 and f.client.pos["ETHUSDT"]["size"] == 1
+    await f.sync()
+    # trading resumed: the next trade by hand stays, the press is used up
+    assert (await f.command(hand))["ok"]
+    n = len(f.client.orders)
+    await f.sync()
+    assert len(f.client.orders) == n and f.client.pos["BTCUSDT"]["size"] == 5
+
+
+async def test_stop_all_long_ago_is_not_carried_out(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.command({"id": "1", "op": "protect", "symbol": "SOLUSDT", "stop_loss": "97"})
+    t = M.S.loads(await f.bus.r.hget(M.OPEN_TRADES, "SOLUSDT"))
+    t["opened_at"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    await f.bus.r.hset(M.OPEN_TRADES, "SOLUSDT", M.S.dumps(t))
+    await stop_all(f, M.STOP_WINDOW_S + 60)
+    await f.sync()
+    assert f.client.pos["SOLUSDT"]["size"] > 0
+
+
+async def test_late_closed_pnl_record_still_gives_the_result(monkeypatch):
+    f = follower(monkeypatch)
+    now = datetime.now(UTC)
+    opened, closed = now - timedelta(hours=5), now - timedelta(hours=2)
+
+    def finished(sym, pnl=None):
+        return M.S.dumps({"symbol": sym, "side": "sell", "qty": "10", "opened_at": opened.isoformat(),
+                          "closed_at": closed.isoformat(), "pnl": pnl, "exit_price": None})
+
+    def rec(sym, created, exit_value):
+        return {"symbol": sym, "closedSize": "10", "cumEntryValue": "100", "cumExitValue": exit_value, "openFee": "1",
+                "closeFee": "1", "createdTime": str(int(created.timestamp() * 1000))}
+
+    f.bus.r.lists[M.CLOSED] = [finished("SOLUSDT"), finished("BTCUSDT", "5")]
+    await f.sync()  # Bybit has no record yet
+    assert M.S.loads(f.bus.r.lists[M.CLOSED][0])["pnl"] is None
+    f.client.closed = [rec("SOLUSDT", opened, "110"), rec("BTCUSDT", opened, "110"),
+                       rec("SOLUSDT", closed + timedelta(minutes=5), "500")]  # the next trade of the same coin
+    f.results_at = -1e9
+    await f.sync()
+    sol, btc = (M.S.loads(x) for x in f.bus.r.lists[M.CLOSED])
+    assert (sol["pnl"], sol["exit_price"], btc["pnl"]) == ("-12", "11", "5")
+
+
+async def why_not(f):
+    return [(x["main_id"], x["reason"]) for x in map(M.S.loads, await f.bus.r.lrange(M.SKIPS, 0, 19))]
+
+
+async def test_writes_down_once_why_a_main_trade_was_not_copied(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    await f.bus.r.set(M.PAUSED, "1")
+    r = row()
+    f.main["positions"], f.rows = {"bybit:SOLUSDT": {"qty": "50"}}, {"bybit:SOLUSDT": r}
+    await f.sync()
+    await f.sync()
+    assert not f.client.orders
+    assert await why_not(f) == [(str(r.id), "новые сделки на пропе были выключены вами")]
+    old = row(age_s=600)  # opened long before: it was never about to be copied now
+    f.rows = {"bybit:SOLUSDT": old}
+    await f.sync()
+    assert len(await why_not(f)) == 1
+    await f.bus.r.set(M.PAUSED, "0")
+    small = row()
+    f.main["positions"], f.rows = {"bybit:SOLUSDT": {"qty": "0.0001"}}, {"bybit:SOLUSDT": small}
+    await f.sync()
+    assert (await why_not(f))[0] == (str(small.id), "объём меньше минимального на Bybit")
+
+
+async def test_a_copied_trade_leaves_no_reason(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.sync()
+    assert await why_not(f) == []

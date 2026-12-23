@@ -257,6 +257,8 @@ export interface BybitDemoPosition {
   unrealized_pnl?: string; stop_loss?: string | null; take_profit?: string | null; managed: boolean;
   /** prop and Hyperliquid: changed by hand (keeps its own stop / take, no longer follows the main account) */
   manual?: boolean; auto_breakeven?: { trigger: string; stop: string } | null;
+  /** Hyperliquid: the take is too small for an order on the exchange, the swarm closes the trade there itself */
+  take_held?: boolean;
 }
 export interface BybitDemoAction { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }
 export interface BybitDemoStatus {
@@ -319,6 +321,16 @@ export interface FollowerTrade {
   symbol: string; side: "buy" | "sell"; qty: string; entry: string | null; opened_at: string;
   decision_id: string | null; strategy: string | null;
   closed_at?: string; pnl?: string | null; exit_price?: string | null;
+}
+
+/** /accounts/copies: a main trade and what became of it on the prop and Hyperliquid (null: account not connected). */
+export interface TradeCopy {
+  state: "open" | "closed" | "wait" | "skipped" | "unknown"; reason?: string; qty?: string; manual?: boolean;
+  pnl?: string | null; closed_at?: string | null;
+}
+export interface CopiedTrade {
+  id: string; symbol: string; venue: Venue; side: Side; strategy: string; opened_at: string; closed_at: string | null;
+  net_pnl: string | null; hyro: TradeCopy | null; hl: TradeCopy | null;
 }
 
 /** Challenge settings from «Настройки профиля» (/prop/hyro/config); shares of the initial balance. */

@@ -4,7 +4,7 @@ import { addToRound, barOf, heartbeatText, newRound, type Round, type RoundDecis
 import { api } from "./api";
 import type {
   AgentInfo, AgentSettings, DecisionSummary, Instrument, KillSwitch, Order, OrderEvent, Portfolio, Position,
-  Proposal, Side, Venue, VenueStatus,
+  Proposal, RiskOverview, Side, Venue, VenueStatus,
 } from "./types";
 
 export interface LogEntry {
@@ -27,6 +27,8 @@ interface State {
   instruments: Instrument[];
   venues: VenueStatus[];
   kill: KillSwitch | null;
+  /** Limits of the main account and how much of them is used. */
+  risk: RiskOverview | null;
   log: LogEntry[];
   selection: Selection;
   wsConnected: boolean;
@@ -44,6 +46,9 @@ interface State {
   /** Ask for the weekly report: a date in the week, or "last" for the last finished one. The report clears it. */
   weekFocus: string | null;
   setWeekFocus: (week: string | null) => void;
+  /** Exchanges whose accounts do not answer now, as the notifier sees them ("BYBIT"): the header chip names them. */
+  lostExchanges: string[];
+  setLostExchanges: (names: string[]) => void;
   refreshAgents: () => Promise<void>;
   onAgentAction: (kind: string | undefined, data: any) => void;
   setPortfolio: (p: Portfolio) => void;
@@ -54,6 +59,8 @@ interface State {
   onOrderEvent: (e: OrderEvent) => void;
   refresh: () => Promise<void>;
   refreshStatus: () => Promise<void>;
+  /** Limits and open positions with their stops, which the server can move without an order event. */
+  refreshRisk: () => Promise<void>;
   setWs: (c: boolean) => void;
 }
 
@@ -62,7 +69,7 @@ const rounds = new Map<number, Round>();
 let backfilled = false;
 
 export const useStore = create<State>((set, get) => ({
-  portfolio: null, positions: [], orders: [], limits: [], trades: [], instruments: [], venues: [], kill: null, log: [],
+  portfolio: null, positions: [], orders: [], limits: [], trades: [], instruments: [], venues: [], kill: null, risk: null, log: [],
   selection: { venue: "bybit", symbol: "BTCUSDT" }, wsConnected: false, error: null,
   agents: [], agentSettings: null, proposals: [], decisions: [], markersVersion: 0, openDecision: null,
   chartFocus: null,
@@ -71,6 +78,8 @@ export const useStore = create<State>((set, get) => ({
   setOpenDecision: (openDecision) => set({ openDecision }),
   weekFocus: null,
   setWeekFocus: (weekFocus) => set({ weekFocus }),
+  lostExchanges: [],
+  setLostExchanges: (lostExchanges) => set({ lostExchanges }),
   refreshAgents: async () => {
     try {
       const [agents, agentSettings, proposals, decisions] = await Promise.all([
@@ -158,6 +167,10 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       set({ error: (e as Error).message });
     }
+  },
+  refreshRisk: async () => {
+    await Promise.all([api.riskOverview().then((risk) => set({ risk }), () => undefined),
+      api.positions().then((positions) => set({ positions }), () => undefined)]);
   },
   refreshStatus: async () => {
     try {

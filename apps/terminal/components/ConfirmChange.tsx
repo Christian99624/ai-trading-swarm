@@ -10,6 +10,7 @@ import { followerName } from "@/lib/account";
 import { money, movePct, pnlAt } from "@/lib/levels";
 import { price as fmtPrice, pnlClass, signed } from "@/lib/format";
 import type { Position } from "@/lib/types";
+import { leaving } from "@/lib/motion";
 
 export interface LevelChange { kind: "sl" | "tp"; before: number | null; after: number | null }
 
@@ -34,7 +35,7 @@ export function ConfirmDialog({ title, subtitle, children, okText = "Приме�
   };
   if (typeof document === "undefined") return null;
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4"
+    <div ref={leaving} className="overlay fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }}>
       <div className="panel w-[400px] max-w-full p-5 space-y-3 shadow-2xl text-[13px]" role="dialog" aria-modal>
         <div>

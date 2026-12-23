@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -30,6 +31,7 @@ from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
 from swarm_core.agents.llm import LLMClient
+from swarm_core.agents.portfolio import SAME_SIDE_GAP_S
 from swarm_core.agents.positioning import OI_CHANGE_ROWS, PERIOD, POS_WINDOW, latest, positioning_z, to_period
 from swarm_core.agents.registry import ORCHESTRATOR, build_agents
 from swarm_core.bus import streams as S
@@ -63,6 +65,7 @@ from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
 from swarm_core.log import setup_logging
 from swarm_core.ml import live_filter as ml_filter
 from swarm_core.news.feeds import FeedPoller
+from swarm_core.risk.manual_pause import MAIN, pause_reason
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("agents")
@@ -209,6 +212,14 @@ class AgentsService:
         return [{"symbol": p.symbol, "side": "long" if p.side == "buy" else "short",
                  "age_s": (now - p.closed_at).total_seconds()} for p in rows]
 
+    async def last_entries(self, s, now: datetime, account_id: str) -> dict[str, float]:
+        """Seconds since the swarm's latest entry on this account per side, within the pause of the Portfolio Agent."""
+        rows = (await s.execute(select(PositionRow.side, func.max(PositionRow.opened_at)).where(
+            PositionRow.account_id == uuid.UUID(account_id), PositionRow.venue == self.venue,
+            PositionRow.source.like("agent:%"),
+            PositionRow.opened_at >= now - timedelta(seconds=SAME_SIDE_GAP_S)).group_by(PositionRow.side))).all()
+        return {"long" if side == "buy" else "short": (now - at).total_seconds() for side, at in rows}
+
     async def inflight(self, positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Orders sent but not yet in the portfolio, as positions: decisions on one 5m close run a second apart,
         before the fills reach the portfolio, so without them the Hedge Agent let three correlated breakouts
@@ -253,6 +264,7 @@ class AgentsService:
                     peers[psym] = [b.close for b in await self.bars(s, psym, "1h", 101)]
             stats = await self.strategy_stats(s)
             stops = await self.recent_stops(s, now)
+            entries = await self.last_entries(s, now, pf["account_id"]) if pf else {}
             positioning = await self.positioning(s, symbol, now)
         book_raw = await self.bus.get_json(S.book_key(self.venue, symbol))
         book = OrderBook.model_validate(book_raw) if book_raw else None
@@ -265,7 +277,7 @@ class AgentsService:
             liquidations={side: Decimal(v or 0) for side, v in liq_rows},
             equity=Decimal(pf["equity"]) if pf else Decimal(0), positions=positions, peer_closes=peers,
             news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
-            strategy_stats=stats, memory=memory, recent_stops=stops,
+            strategy_stats=stats, memory=memory, recent_stops=stops, last_entry_s=entries,
             setup_risk_mult=self.cfg.setup_risk_mult, setup_risk=self.cfg.setup_risk,
             setup_max_cost_r=self.cfg.setup_max_cost_r,
             htf=await self.htf_trend(symbol, now),
@@ -599,6 +611,8 @@ class AgentsService:
             ops = await run_pipeline(await self.enabled_agents(), ctx)
             d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold,
                           lab_standalone=self.cfg.lab_mode == "standalone")
+            if d.status == "proposed" and (pause := await pause_reason(self.bus, MAIN, symbol)):
+                d = replace(d, status="no_trade", summary=f"{pause}. Был бы {d.summary}")
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:

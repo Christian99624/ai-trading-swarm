@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, CopiedTrade, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
 
@@ -62,6 +62,7 @@ export const api = {
   hyroOrder: (o: { symbol: string; side: string; qty: string; stop_loss: string; take_profit?: string }) =>
     req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
       "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
+  copies: (hours = 24) => req<{ trades: CopiedTrade[] }>(`/accounts/copies?hours=${hours}`),
   hyperliquid: () => req<HlStatus>("/hyperliquid"),
   hyperliquidTrades: (limit = 200) => req<{ open: FollowerTrade[]; closed: FollowerTrade[] }>(`/hyperliquid/trades?limit=${limit}`),
   hyperliquidConnect: (address: string, key: string) =>

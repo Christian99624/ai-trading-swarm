@@ -84,7 +84,8 @@ async def results(tf: str | None = None) -> dict[str, Any]:
         "strategies": list(live), "symbols": cfg.lab_symbols, "mode": cfg.lab_mode, "auto_add": auto,
         "per_strategy": {c: e["symbols"] for c, e in live.items()}, "entries": live,
         "blocked": {c: why for c in codes
-                    if (why := live_set.blocker(REGISTRY[c], tf) if c in REGISTRY else "стратегия удалена из кода")},
+                    if (why := live_set.add_blocker(REGISTRY[c], tf) if c in REGISTRY
+                        else "стратегия удалена из кода")},
         "suggested": {x["code"]: live_set.lab_symbols(x, cfg.lab_symbols) for x in doc["strategies"]}}}
 
 
@@ -127,19 +128,21 @@ async def live_list() -> dict[str, Any]:
 
 @router.post("/live", status_code=201)
 async def live_add(body: LiveAdd) -> dict[str, Any]:
-    """Put a lab strategy into trading; the agents pick it up at their next decision."""
-    res = result_of(body.code, body.timeframe)
+    """Put a lab strategy into trading, whatever its verdict (a REJECT one too: the dashboard warns, the user decides);
+    the agents pick it up at their next decision. A strategy without a stop trades as its `_stop` variant."""
+    code = live_set.stop_twin(body.code)
+    res = result_of(code, body.timeframe)
     if res is None:
         raise HTTPException(404, "стратегии нет в отчёте лаборатории")
     try:
         async with Session() as s:
-            e = await live_set.add(s, get_settings(), body.code, res, timeframe=body.timeframe, actor="user",
+            e = await live_set.add(s, get_settings(), code, res, timeframe=body.timeframe, actor="user",
                                    symbols=body.symbols)
             await s.commit()
     except live_set.LiveSetError as err:
         raise HTTPException(409, str(err)) from None
-    await _announce("added", body.code, e)
-    return e
+    await _announce("added", code, e)
+    return e | ({"instead_of": body.code} if code != body.code else {})
 
 
 @router.patch("/live/{code}")

@@ -30,6 +30,21 @@ class LiveSetError(ValueError):
     """Why a strategy cannot be added, in words for the dashboard."""
 
 
+def stop_twin(code: str) -> str:
+    """The code that trades for `code`: a strategy without a stop (whole-balance sizing) trades as its `_stop` variant,
+    the same entries and exits plus a protective stop at 3 x ATR14, sized at the account's risk per trade."""
+    cls = REGISTRY.get(code)
+    twin = f"{code}_stop"
+    return twin if cls is not None and cls.sizing != "risk" and twin in REGISTRY else code
+
+
+def add_blocker(cls: type[LabStrategy], timeframe: str | None = None) -> str | None:
+    """Why the dashboard's «+ В торговлю» cannot put this strategy into trading: a strategy without a stop goes in as
+    its `_stop` variant (stop_twin), so only that variant's own blocker counts. The verdict never blocks."""
+    twin = stop_twin(cls.code)
+    return blocker(REGISTRY[twin], timeframe) if twin != cls.code else blocker(cls, timeframe)
+
+
 def blocker(cls: type[LabStrategy], timeframe: str | None = None) -> str | None:
     """Why this strategy cannot trade live the way it was tested, or None."""
     tf = timeframe or cls.timeframe

@@ -13,6 +13,7 @@ import pytest
 from swarm_core.adapters.hyperliquid.client import HyperliquidClient, HyperliquidError, coin_of, round_price, round_size
 from swarm_core.adapters.hyperliquid.signing import address_of, sign_action
 from swarm_core.bus import streams as S
+from swarm_core.risk.manual_pause import HYPERLIQUID, pause_key
 
 from services.hyperliquid import main as M
 
@@ -86,13 +87,13 @@ async def test_client_equity_by_account_mode(mode, equity, available):
 
 def test_entry_size():
     # 1% of 100 at a 2% stop: about 46 USDC; far stop or tiny risk falls under the 10 USDC minimum
-    q, why = M.entry_size(D(100), D(1), D(100), D(98), D(106), D(200), 2)
+    q, why = M.entry_size(D(100), D(1), D(100), D(98), D(200), 2)
     assert q == D("0.46") and not why
-    assert M.entry_size(D(100), D(1), D(100), D(88), None, D(200), 2)[0] == 0
-    assert "минимума" in M.entry_size(D(100), D("0.25"), D(100), D(97), None, D(200), 2)[1]
-    assert M.entry_size(D(100), D(1), D(100), D("99.5"), None, D(50), 2)[0] == D("0.5")  # capped by notional room
-    assert "объёма" in M.entry_size(D(100), D(1), D(100), D(98), None, D(5), 2)[1]
-    assert M.entry_size(D(100), D(1), D(100), None, None, D(200), 2) == (0, "у сделки нет стопа")
+    assert M.entry_size(D(100), D(1), D(100), D(88), D(200), 2)[0] == 0
+    assert "минимума" in M.entry_size(D(100), D("0.25"), D(100), D(97), D(200), 2)[1]
+    assert M.entry_size(D(100), D(1), D(100), D("99.5"), D(50), 2)[0] == D("0.5")  # capped by notional room
+    assert "объёма" in M.entry_size(D(100), D(1), D(100), D(98), D(5), 2)[1]
+    assert M.entry_size(D(100), D(1), D(100), None, D(200), 2) == (0, "у сделки нет стопа")
 
 
 # ---- service ---------------------------------------------------------------------------
@@ -137,7 +138,7 @@ class FakeBus:
     def __init__(self):
         self.r = FakeRedis()
 
-    async def set_json(self, k, v):
+    async def set_json(self, k, v, ex=None):
         await self.r.set(k, S.dumps(v))
 
     async def get_json(self, k):
@@ -187,7 +188,8 @@ class FakeExchange:
         self.pos[coin] = self.pos.get(coin, D(0)) + (size if buy else -size)
         if not reduce_only and self.attach:
             self._add(not buy, size, stop, "sl")
-            self._add(not buy, size, take, "tp")
+            if take:
+                self._add(not buy, size, take, "tp")
         return size, mid
 
     async def place_trigger(self, coin, buy, size, px, kind):
@@ -222,6 +224,7 @@ async def svc(monkeypatch):
     f.address, f.public, f.switch = ADDR, "pub", {}
     f.leverage, f.backoff, f.last_error, f.assets_at, f.agent_until = {}, {}, None, -1e9, None
     f.main, f.rows, f.kill = {"positions": {}}, {}, False
+    f.told = {}
 
     async def main_account():
         return f.main, f.rows
@@ -280,6 +283,28 @@ async def test_dry_run_sends_nothing(svc):
     st = await svc.bus.get_json(M.STATUS)
     assert not svc.client.orders and len(st["actions"]) == 1 and "46.00" in st["actions"][0]["detail"]
     assert st["missing"] == ["TAOUSDT"]
+
+
+@pytest.mark.parametrize(("params", "qty"), [({"hl_risk_mult": 0.25, "risk_mult": 0.1}, "0.11"), (None, "0.46"),
+                                             ({"risk_mult": 0.25}, "0.46"), ({"hl_risk_mult": 3}, "0.46"),
+                                             ({"hl_risk_mult": 0}, None)])
+async def test_strategy_can_trade_at_a_share_of_the_risk(svc, params, qty):
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            pass
+
+        async def scalar(self, q):
+            return params
+
+    svc.Session = Session
+    r = row()
+    r.decision_id = uuid.uuid4()
+    svc.set_main(r)
+    await svc.sync()
+    assert svc.client.orders == ([(True, D(qty), False)] if qty else [])
 
 
 @pytest.mark.parametrize("change", ["old", "kill", "paused", "day", "small", "past_stop", "foreign"])
@@ -436,6 +461,22 @@ async def test_commands_from_the_terminal(svc):
     svc.client.pos["SOL"] = D(1)
     await svc.bus.r.hdel(M.TRADES, "SOLUSDT")
     assert "не рой" in (await svc.command(cmd | {"op": "close"}))["error"]
+
+
+async def test_coin_closed_by_hand_is_not_opened_for_4h(svc):
+    svc.set_main(row())
+    await svc.sync()
+    assert (await svc.command({"symbol": "SOLUSDT", "op": "close"}))["ok"]
+    await svc.bus.r.hdel(M.TRADES, "SOLUSDT")
+    n = len(svc.client.orders)
+    svc.set_main(row())  # a new demo trade on the same coin
+    await svc.sync()
+    st = await svc.bus.get_json(M.STATUS)
+    assert len(svc.client.orders) == n and "закрыли вручную" in st["actions"][0]["detail"]
+    await svc.bus.r.delete(pause_key(HYPERLIQUID, "SOLUSDT"))  # 4 h later
+    svc.set_main(row())
+    await svc.sync()
+    assert len(svc.client.orders) > n
 
 
 async def test_refused_stop_leaves_the_old_one(svc):
@@ -704,3 +745,106 @@ async def test_gateway_seals_the_key(monkeypatch):
         with pytest.raises(HTTPException) as e:
             await G.hyperliquid_account_save(bad)
         assert e.value.status_code == 422 and bad["key"] not in e.value.detail
+
+
+async def test_writes_down_once_why_a_main_trade_was_not_copied(svc):
+    svc.kill = True
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    await svc.sync()
+    skips = [S.loads(x) for x in svc.bus.r.lists[M.SKIPS]]
+    assert not svc.client.orders and [x["main_id"] for x in skips] == [str(r.id)] and "Стоп всё" in skips[0]["reason"]
+    svc.kill = False  # still fresh: it is copied after all
+    await svc.sync()
+    assert svc.client.pos["SOL"] > 0 and len(svc.bus.r.lists[M.SKIPS]) == 1
+
+
+# ---- a take too small for an order on the exchange -----------------------------------------
+
+
+@pytest.fixture
+async def far(svc):
+    """A copied short of 46 USDC whose take at 20 would be an order of 9.2 USDC. -> (service, main row)"""
+    r = row(sl="102", tp="20", side="sell")
+    svc.set_main(r, "-50")
+    await svc.sync()
+    return svc, r
+
+
+def levels(f):
+    return sorted((t["kind"], t["px"]) for t in f.client.trig)
+
+
+async def position(f):
+    return (await f.bus.get_json(M.STATUS))["positions"][0]
+
+
+async def test_far_take_opens_with_the_stop_only(far):
+    f, _ = far
+    for _ in range(3):
+        await f.sync()
+    assert f.client.orders == [(False, D("0.46"), False)] and levels(f) == [("sl", D(102))]
+    assert not f.bus.r.lists.get(M.SKIPS) and "закроет рой" in S.loads(f.bus.r.lists[M.ACTIONS][0])["detail"]
+    p = await position(f)
+    assert p["take_held"] and D(p["take_profit"]) == 20 and D(p["stop_loss"]) == 102
+
+
+async def test_far_take_closes_with_the_main_trade(far):
+    f, _ = far
+    f.set_main(None)
+    await f.sync()
+    assert f.client.pos["SOL"] == 0 and f.client.orders[-1] == (True, D("0.46"), True)
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_far_take_is_closed_by_the_service_at_its_price(far, manual):
+    f, _ = far
+    if manual:  # lives apart from demo: nothing else would close it in profit
+        assert (await f.command({"op": "protect", "symbol": "SOLUSDT", "take_profit": "21"}))["ok"]
+        assert "закроет рой" in S.loads(f.bus.r.lists[M.ACTIONS][0])["detail"]
+        f.set_main(None)
+    f.client.mid = D("21.5")
+    await f.sync()
+    assert f.client.pos["SOL"] < 0 and levels(f) == [("sl", D(102))]
+    f.client.mid = D("20")
+    await f.sync()
+    assert f.client.pos["SOL"] == 0 and "дошла до тейка" in S.loads(f.bus.r.lists[M.ACTIONS][0])["detail"]
+
+
+async def test_take_goes_on_the_exchange_when_it_gets_near_and_off_when_it_leaves(far):
+    f, r = far
+    r.take_profit = D(60)
+    await f.sync()
+    await f.sync()  # the status shows the orders read at the start of a pass
+    assert levels(f) == [("sl", D(102)), ("tp", D(60))] and not (await position(f))["take_held"]
+    r.take_profit = D(20)  # the old order must not close the trade too early
+    await f.sync()
+    assert levels(f) == [("sl", D(102))]
+
+
+async def test_far_take_still_needs_a_stop(far):
+    f, _ = far
+    f.client.trig = []
+    await f.sync()
+    assert levels(f) == [("sl", D(102))]
+    f.client.trig, f.client.trigger_error = [], "Invalid TP/SL price."
+    await f.sync()
+    assert f.client.pos["SOL"] == 0
+
+
+async def test_refused_small_close_keeps_the_stop_and_is_tried_again(far):
+    f, _ = far
+    f.set_main(None)
+    f.client.fail = HyperliquidError("Order must have minimum value of $10.")
+    await f.sync()
+    assert levels(f) == [("sl", D(102))] and "minimum value" in (await f.bus.get_json(M.STATUS))["error"]
+    f.client.fail, f.backoff = None, {}
+    await f.sync()
+    assert f.client.pos["SOL"] == 0
+
+
+def test_skip_reason_names_the_price_that_is_too_small():
+    # a long with a far stop: over the minimum at the entry, under it at the stop, which must stand on the exchange
+    q, why = M.entry_size(D(100), D(1), D(100), D("91.3"), D(200), 2)
+    assert q == 0 and why == "меньше минимума биржи 10 USDC: вышло 11.00 USDC, по цене стопа 10.04"

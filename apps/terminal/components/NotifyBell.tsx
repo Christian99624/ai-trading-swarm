@@ -2,15 +2,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  currentSubscription, disablePush, enablePush, isIOS, isStandalone, notifyApi, pushSupported,
-  type Category, type NotifyConfig, type NotifyItem, type Summary,
+  currentSubscription, daysWord, disablePush, enablePush, healthState, isIOS, isStandalone, lostExchanges, notifyApi, pushSupported,
+  type Category, type HealthInfo, type HealthKey, type HealthRow, type HealthState, type NotifyConfig, type NotifyItem, type Summary,
 } from "@/lib/notify";
 import { useStore } from "@/lib/store";
+import { leaving, slide } from "@/lib/motion";
 
 const SEEN_KEY = "notify:seen";
-const CAT_ICON: Record<string, string> = { entries: "↗", exits: "↘", pauses: "⏸", failures: "!", summary: "☀", weekly: "7", test: "✓" };
+const CAT_ICON: Record<string, string> = { entries: "↗", exits: "↘", pauses: "⏸", failures: "!", keys: "⚿", summary: "☀", weekly: "7", test: "✓" };
 const CAT_CLS: Record<string, string> = {
-  entries: "pill-run", exits: "pill-off", pauses: "pill-wait", failures: "pill-no", summary: "pill-ok", weekly: "pill-ok", test: "pill-ok",
+  entries: "pill-run", exits: "pill-off", pauses: "pill-wait", failures: "pill-no", keys: "pill-wait", summary: "pill-ok", weekly: "pill-ok", test: "pill-ok",
 };
 
 function when(ts: string): string {
@@ -30,12 +31,14 @@ const pnl = (v: number | null | undefined) => (v === null || v === undefined || 
 /** Bell in the header: the notification feed, phone push settings and the morning summary. */
 export function NotifyBell() {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"feed" | "settings">("feed");
+  const [tab, setTab] = useState<"feed" | "health" | "settings">("feed");
   const [items, setItems] = useState<NotifyItem[]>([]);
   const [seen, setSeen] = useState("");
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [health, setHealth] = useState<HealthInfo | null>(null);
 
   const load = useCallback(async () => {
+    notifyApi.health().then((h) => { setHealth(h); useStore.getState().setLostExchanges(lostExchanges(h)); }).catch(() => undefined);
     try { setItems(await notifyApi.history()); } catch { /* gateway without notifier: keep quiet */ }
   }, []);
 
@@ -45,10 +48,13 @@ export function NotifyBell() {
     const t = setInterval(load, 30_000);
     // a tapped summary push opens /?summary=1
     if (new URLSearchParams(window.location.search).get("summary")) setSummaryOpen(true);
+    // a tapped push about a failure or a key opens /?health=1; the bell is in the page twice (wide and narrow header)
+    if (new URLSearchParams(window.location.search).get("health")) { setTab("health"); setOpen(true); }
     if (pushSupported()) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
     return () => clearInterval(t);
   }, [load]);
 
+  const state = healthState(health);
   const unread = items.filter((i) => i.ts > seen).length;
 
   function toggle() {
@@ -65,19 +71,22 @@ export function NotifyBell() {
         </svg>
         {unread > 0 && <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-down text-white text-[10px] font-bold flex items-center justify-center">
           {unread > 9 ? "9+" : unread}</span>}
+        {state !== "ok" && <span className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-panel ${DOT[state]}`} />}
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-11 z-40 panel w-[380px] shadow-xl overflow-hidden
+          <div ref={leaving} className="pop absolute right-0 top-11 z-40 panel w-[380px] shadow-xl overflow-hidden
             max-md:fixed max-md:left-2 max-md:right-2 max-md:top-14 max-md:w-auto">
             <div className="flex items-center border-b border-line px-2">
-              <button className="tab" data-active={tab === "feed"} onClick={() => setTab("feed")}>Лента</button>
-              <button className="tab" data-active={tab === "settings"} onClick={() => setTab("settings")}>Настройки</button>
-              <button className="ml-auto btn text-accent text-[12px]" onClick={() => { useStore.getState().setWeekFocus("last"); setOpen(false); }}>Неделя</button>
-              <button className="btn text-accent text-[12px]" onClick={() => { setSummaryOpen(true); setOpen(false); }}>☀ Сводка</button>
+              <button ref={tab === "feed" ? slide : undefined} className="tab" data-active={tab === "feed"} onClick={() => setTab("feed")}>Лента</button>
+              <button ref={tab === "health" ? slide : undefined} className="tab flex items-center gap-1.5" data-active={tab === "health"} onClick={() => setTab("health")}>Связь
+                {state !== "ok" && <span className={`w-1.5 h-1.5 rounded-full ${DOT[state]}`} />}</button>
+              <button ref={tab === "settings" ? slide : undefined} className="tab" data-active={tab === "settings"} onClick={() => setTab("settings")}>Настройки</button>
+              <button className="ml-auto btn text-accent text-[12px] !px-1.5" onClick={() => { useStore.getState().setWeekFocus("last"); setOpen(false); }}>Неделя</button>
+              <button className="btn text-accent text-[12px] !px-1.5 whitespace-nowrap" onClick={() => { setSummaryOpen(true); setOpen(false); }}>Сводка</button>
             </div>
-            {tab === "feed" ? <Feed items={items} /> : <div className="max-h-[70vh] overflow-auto"><NotifySettings /></div>}
+            {tab === "feed" ? <Feed items={items} /> : tab === "health" ? <Health h={health} /> : <div className="fade-in max-h-[70vh] overflow-auto"><NotifySettings /></div>}
           </div>
         </>
       )}
@@ -102,6 +111,65 @@ function Feed({ items }: { items: NotifyItem[] }) {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+const DOT: Record<HealthState, string> = { ok: "bg-up", warn: "bg-warn", down: "bg-down" };
+const WORD: Record<HealthState, string> = { ok: "работает", warn: "проверяем", down: "сбой" };
+const TEXT: Record<HealthState, string> = { ok: "text-dim", warn: "text-warn", down: "text-down" };
+
+/** «Связь»: do the exchanges and our services answer, and until when the API keys are valid. */
+function Health({ h }: { h: HealthInfo | null }) {
+  if (!h) return <div className="p-5 text-[13px] text-dim">Загружаю…</div>;
+  if (!h.ts) return <div className="p-5 text-[13px] text-dim">Проверок ещё не было. Первая будет через минуту после запуска.</div>;
+  const badServices = h.services.filter((s) => s.state !== "ok");
+  return (
+    <div className="fade-in max-h-[70vh] overflow-auto p-3 space-y-3 text-[13px]">
+      {h.stale && <div className="rounded-xl bg-panel2 p-3 text-down font-semibold leading-snug">
+        Сервис уведомлений молчит с {when(h.ts)}: пуши о сбоях сейчас не придут, а данные ниже устарели.</div>}
+      <HealthGroup title="Биржи">{h.exchanges.length ? h.exchanges.map((r) => <HealthLine key={r.id} r={r} />)
+        : <div className="text-dim">Счета не подключены</div>}</HealthGroup>
+      <HealthGroup title="Сервисы">
+        {badServices.map((r) => <HealthLine key={r.id} r={r} />)}
+        {badServices.length < h.services.length && <div className="flex items-center gap-2">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${DOT.ok}`} />
+          <span className="flex-1">{badServices.length ? "Остальные" : "Все сервисы"}: {h.services.length - badServices.length}</span>
+          <span className="text-dim text-[12px]">работают</span></div>}
+      </HealthGroup>
+      {h.keys.length > 0 && <HealthGroup title="Ключи">{h.keys.map((k) => <KeyLine key={k.id} k={k} />)}</HealthGroup>}
+      <div className="text-[11px] text-dim">Проверено {when(h.ts)}, проверка раз в 30 секунд.</div>
+    </div>
+  );
+}
+
+function HealthGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return <section><div className="font-bold mb-1.5">{title}</div><div className="rounded-xl bg-panel2 px-3 py-2.5 space-y-2">{children}</div></section>;
+}
+
+function HealthLine({ r }: { r: HealthRow }) {
+  return (
+    <div>
+      <div className="flex items-center gap-2">
+        <span className={`w-2 h-2 rounded-full shrink-0 ${DOT[r.state]}`} />
+        <span className="flex-1 font-semibold">{r.name}</span>
+        <span className={`text-[12px] tabular-nums ${TEXT[r.state]}`}>
+          {r.state === "down" && r.since ? `сбой с ${when(r.since)}` : WORD[r.state]}</span>
+      </div>
+      {r.detail && <div className="pl-4 text-[12px] text-dim leading-snug">{r.detail}</div>}
+    </div>
+  );
+}
+
+function KeyLine({ k }: { k: HealthKey }) {
+  const over = k.state === "down";
+  return (
+    <div className="flex items-center gap-2">
+      <span className={`w-2 h-2 rounded-full shrink-0 ${DOT[k.state]}`} />
+      <span className="flex-1 font-semibold">{k.name}</span>
+      <span className={`text-[12px] tabular-nums ${TEXT[k.state]}`}>
+        {!k.until ? "без срока" : over ? `истёк ${new Date(k.until).toLocaleDateString("ru-RU")}`
+          : `до ${new Date(k.until).toLocaleDateString("ru-RU")}, ${k.days ? daysWord(k.days) : "меньше суток"}`}</span>
     </div>
   );
 }
@@ -214,7 +282,7 @@ function SummaryModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 max-md:p-0 max-md:items-stretch" onClick={onClose}>
+    <div ref={leaving} className="overlay fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 max-md:p-0 max-md:items-stretch" onClick={onClose}>
       <div className="panel w-[560px] max-w-full max-h-[90vh] overflow-auto p-5 space-y-4 shadow-2xl max-md:max-h-full max-md:rounded-none"
         onClick={(e) => e.stopPropagation()} role="dialog" aria-modal>
         <div className="flex items-start gap-3">

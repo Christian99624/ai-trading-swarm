@@ -47,7 +47,8 @@ Override the program figures with `HYRO_DAILY_DD` / `HYRO_MAX_DD` if your dashbo
 * Notional is capped at min(2×, 25% × leverage) of the initial balance; low-cap coins at 5%.
 * Equity within `HYRO_FLATTEN` (0.5%) of a floor: every position the swarm opened there is closed and new trades
   stop until the next daily reset (near the max-drawdown floor: until someone clears `hyro:halt` in Redis).
-* Kill switch / «Стоп всё» on the main account also stops new prop trades.
+* The kill switch also stops new prop trades. «Стоп всё» closes every prop trade too, including those opened or changed
+  by hand and those detached from the main account (Redis `stop_all:at`, carried out once, `hyro:stop_seen`).
 
 ## Setup
 
