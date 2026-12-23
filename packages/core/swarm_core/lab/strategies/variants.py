@@ -95,7 +95,7 @@ NO_STOP = [jesse.JsDonchian, jesse.JsIFR2, jesse.JsMacdEma, jesse.JsRSI2, jesse.
 INTRADAY = [*intraday.STRATEGIES, *smc.STRATEGIES]
 
 _stop = {c.code: with_stop(c) for c in NO_STOP}
-TREND = [_stop["js_donchian"], jesse.JsDualThrust, jesse.JsTurtle, freqtrade.FtAdxSma, freqtrade.FtBinHV45,
-         agents.AgTrendPullback, agents.AgBreakout, agents.AgSessionBreakout]
+TREND = [_stop["js_donchian"], _stop["ft_volatility"], jesse.JsDualThrust, jesse.JsTurtle, freqtrade.FtAdxSma,
+         freqtrade.FtBinHV45, agents.AgTrendPullback, agents.AgBreakout, agents.AgSessionBreakout]
 
 STRATEGIES = [*_stop.values(), *(with_cost_filter(c) for c in INTRADAY), *(with_trend_filter(c) for c in TREND)]

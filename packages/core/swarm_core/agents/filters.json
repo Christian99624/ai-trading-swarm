@@ -3,7 +3,8 @@
  "source": "bybit",
  "rules": {
   "session.weekend": {"ag_breakout": "block"},
-  "portfolio.btc_against": {"ag_trend_pullback": "block", "ag_session_breakout": "block"}
+  "portfolio.btc_against": {"ag_trend_pullback": "block", "ag_session_breakout": "block"},
+  "portfolio.btc_day": {"ft_adxsma": "block"}
  },
  "session_blocks": {"ag_breakout": {"blocks": [1, 2], "action": "block"}},
  "block_hours": 4,
