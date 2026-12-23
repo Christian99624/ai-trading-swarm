@@ -223,6 +223,7 @@ async def svc(monkeypatch):
     f.address, f.public, f.switch = ADDR, "pub", {}
     f.leverage, f.backoff, f.last_error, f.assets_at, f.agent_until = {}, {}, None, -1e9, None
     f.main, f.rows, f.kill = {"positions": {}}, {}, False
+    f.told = {}
 
     async def main_account():
         return f.main, f.rows
@@ -743,3 +744,16 @@ async def test_gateway_seals_the_key(monkeypatch):
         with pytest.raises(HTTPException) as e:
             await G.hyperliquid_account_save(bad)
         assert e.value.status_code == 422 and bad["key"] not in e.value.detail
+
+
+async def test_writes_down_once_why_a_main_trade_was_not_copied(svc):
+    svc.kill = True
+    r = row()
+    svc.set_main(r)
+    await svc.sync()
+    await svc.sync()
+    skips = [S.loads(x) for x in svc.bus.r.lists[M.SKIPS]]
+    assert not svc.client.orders and [x["main_id"] for x in skips] == [str(r.id)] and "Стоп всё" in skips[0]["reason"]
+    svc.kill = False  # still fresh: it is copied after all
+    await svc.sync()
+    assert svc.client.pos["SOL"] > 0 and len(svc.bus.r.lists[M.SKIPS]) == 1

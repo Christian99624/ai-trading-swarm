@@ -35,7 +35,7 @@ export function useTfStats(): Record<string, TfStat> {
 }
 
 export const TEST_TFS = ["3m", "5m", "15m", "30m", "1h", "4h"] as const;
-export type View = "home" | "terminal" | "analysis" | "lab" | "simulator" | "builder" | "news" | "settings" | `test:${string}`;
+export type View = "home" | "accounts" | "terminal" | "analysis" | "lab" | "simulator" | "builder" | "news" | "settings" | `test:${string}`;
 
 const KEY = "swarm.view.v2";
 const OLD_KEY = "swarm.view.v1";
@@ -75,6 +75,7 @@ export function TopNav({ view, setView, tests, open }: ReturnType<typeof useView
     <nav className="hidden max-md:flex items-stretch h-10 border-b border-line bg-panel text-[12px]">
       <div className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar">
         {tab("home", "Главная")}
+        {tab("accounts", "Счета")}
         {tab("terminal", "Терминал")}
         {tab("analysis", "Анализ")}
         {tab("lab", "Лаборатория")}
@@ -120,6 +121,7 @@ export function SideNav({ view, setView, tests, open }: ReturnType<typeof useVie
       {mini ? <NavToggle mini={mini} onClick={toggle} className="self-center my-2" />
         : <div className="nav-group">Рабочее пространство</div>}
       {item("home", "▦", "Главная")}
+      {item("accounts", "≡", "Счета")}
       {item("terminal", "◫", "Терминал")}
       {item("analysis", "∿", "Анализ")}
       {item("lab", "⚗", "Лаборатория")}

@@ -54,6 +54,7 @@ SINCE = "hl:since"
 TRADES = "hl:open_trades"  # hash symbol -> JSON of the trade this service opened (written before the order is sent)
 CLOSED = "hl:closed"  # list, newest first
 ACTIONS = "hl:actions"  # list, newest first
+SKIPS = "hl:skips"  # list, newest first: main trades not copied here and why, for «Счета»
 SEEN = "hl:seen"  # hash symbol -> main position already handled, so it is opened or skipped once
 DAY = "hl:day"  # JSON {"day", "start"}
 BASE = "hl:base"  # equity the total loss limit counts from (first seen)
@@ -130,6 +131,7 @@ class HyperliquidFollower:
         self.account_at = -1e9
         self.leverage: dict[str, int] = {}  # coin -> leverage set on the exchange
         self.backoff: dict[str, float] = {}
+        self.told: dict[str, tuple[str, str]] = {}  # symbol -> (main position, reason) of the last skip written down
         self.last_error: str | None = None
         self.stop_seen: datetime | None = None
         self.assets_at = -1e9
@@ -207,6 +209,15 @@ class HyperliquidFollower:
         await self.bus.r.lpush(ACTIONS, S.dumps(e))
         await self.bus.r.ltrim(ACTIONS, 0, 99)
         (log.info if ok else log.warning)("hl_action", **e)
+
+    async def skip(self, sym: str, row: PositionRow, why: str) -> None:
+        """Why a main trade has no copy here, kept by its id: written once while the reason stays the same."""
+        if self.told.get(sym) == (str(row.id), why):
+            return
+        self.told[sym] = (str(row.id), why)
+        await self.bus.r.lpush(SKIPS, S.dumps({"main_id": str(row.id), "symbol": sym, "reason": why[:200],
+                                               "ts": datetime.now(UTC).isoformat()}))
+        await self.bus.r.ltrim(SKIPS, 0, 299)
 
     # ---- inputs ----------------------------------------------------------------------
 
@@ -309,9 +320,11 @@ class HyperliquidFollower:
 
         kill = (await get_kill_switch(self.bus))["on"]
         paused = await self.bus.r.get(PAUSED) == b"1"
-        blocked = kill or paused or lim["halt"] or lim["day_hit"] or equity <= 0
+        blocked = "включён «Стоп всё»" if kill else "новые сделки на Hyperliquid были выключены вами" if paused \
+            else lim["halt"]["reason"] if lim["halt"] else "достигнут дневной лимит убытка" if lim["day_hit"] \
+            else "на счёте не было USDC для фьючерсов" if equity <= 0 else ""
         for sym in sorted(set(net) & set(c.symbols)):
-            if blocked or net[sym] == 0 or sym in trades or self.backoff.get(sym, 0) > loop_t:
+            if net[sym] == 0 or sym in trades or self.backoff.get(sym, 0) > loop_t:
                 continue
             row = self._row(sym, rows)
             if row is None or (row.side == "buy") != (net[sym] > 0) \
@@ -319,6 +332,9 @@ class HyperliquidFollower:
                 continue
             seen = await self.bus.r.hget(SEEN, sym)
             if seen and seen.decode() == str(row.id):
+                continue
+            if blocked:  # tried again on the next pass, while the trade is still fresh
+                await self.skip(sym, row, blocked)
                 continue
             try:
                 await self.open(sym, net[sym], row, acc, mids)
@@ -375,10 +391,12 @@ class HyperliquidFollower:
         await self.bus.r.hset(SEEN, sym, str(row.id))  # one attempt per main trade
         if qty <= 0:
             await self.record("skip", sym, side, D0, True, why)
+            await self.skip(sym, row, why)
             return
         assert mid is not None
         if not self.live:
             await self.record("open", sym, side, qty, True, f"проверка без ордеров: {qty * mid:.2f} USDC")
+            await self.skip(sym, row, "реальные ордера были выключены")
             return
         t = {"symbol": sym, "side": "buy" if buy else "sell", "qty": str(qty), "entry": str(mid),
              "main_id": str(row.id), "ratio": str(qty / abs(net)), "stop": str(stop), "take": str(take or ""),
@@ -392,6 +410,7 @@ class HyperliquidFollower:
             filled, px = await self.client.market(coin, buy, qty, mid, stop=stop, take=take)
         except Exception as e:
             await self.record("open", sym, side, qty, False, str(e))
+            await self.skip(sym, row, f"биржа не приняла ордер: {e}")
             if isinstance(e, HyperliquidError):  # the exchange answered: nothing was opened
                 await self.bus.r.hdel(TRADES, sym)
             raise

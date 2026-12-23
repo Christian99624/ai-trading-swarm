@@ -4,12 +4,11 @@ import { useEffect, useState } from "react";
 import { NotifyBell } from "./NotifyBell";
 import { StopAll } from "./StopAll";
 import { SwarmMark } from "./Brand";
-import { api } from "@/lib/api";
 import { num, pnlClass, signed } from "@/lib/format";
 import { useStore } from "@/lib/store";
-import type { RiskOverview } from "@/lib/types";
 import { BybitDemoBadge } from "./BybitDemo";
 import { AccountSwitch } from "./Hyro";
+import { StopsCard, StopsMeter, StopsWarnings } from "./Stops";
 import { hlFigures, hyroFigures, noLink, useAccount, useShown } from "@/lib/account";
 import { leaving } from "@/lib/motion";
 
@@ -27,12 +26,11 @@ function usePf() {
 }
 
 function useRisk() {
-  const [r, setR] = useState<RiskOverview | null>(null);
   useEffect(() => {
-    const load = () => api.riskOverview().then(setR).catch(() => undefined);
-    load(); const t = setInterval(load, 15000); return () => clearInterval(t);
+    const load = useStore.getState().refreshRisk;
+    void load(); const t = setInterval(load, 10000); return () => clearInterval(t);
   }, []);
-  return r;
+  return useStore((s) => s.risk);
 }
 
 
@@ -59,7 +57,7 @@ function ConnChip({ compact = false }: { compact?: boolean }) {
         className={`flex items-center gap-2 h-8 rounded-[9px] border border-edge bg-panel font-semibold text-[12px] whitespace-nowrap ${compact ? "w-8 justify-center" : "px-3"}`}
         title="Связь с биржами">
         <StatusDot ok={allOk} />
-        {!compact && <span className={allOk ? "text-ink2" : "text-down"}>{allOk ? "Связь в норме" : `Нет связи: ${bad.join(", ")}`}</span>}
+        {!compact && <span className={allOk ? "text-ink2 max-[1800px]:hidden" : "text-down"}>{allOk ? "Связь в норме" : `Нет связи: ${bad.join(", ")}`}</span>}
       </button>
       {open && (
         <>
@@ -89,6 +87,7 @@ function Shell({ children, className = "" }: { children: React.ReactNode; classN
     <header className={`border-b border-line bg-panel pt-[env(safe-area-inset-top)] ${className}`}>
       {children}
       {kill?.on && <div className="px-6 max-md:px-3 py-1 bg-warn/10 text-warn text-[11px] font-semibold truncate" title={kill.reason}>⏸ Торговля остановлена: {kill.reason}</div>}
+      <StopsWarnings />
     </header>
   );
 }
@@ -110,7 +109,7 @@ function Meter({ label, value, limit, compact = false, goal = false }: { label: 
   // a loss limit turns red as it fills; a profit target (goal) fills in the accent colour, green when reached
   const col = goal ? (u >= 1 ? "bg-up" : "bg-accent") : u >= 0.8 ? "bg-down" : u >= 0.5 ? "bg-warn" : "bg-up";
   return (
-    <div className={`flex flex-col gap-1 ${compact ? "flex-1 min-w-0" : "w-[170px]"}`}>
+    <div className={`flex flex-col gap-1 ${compact ? "flex-1 min-w-0" : "w-[170px] max-[1800px]:w-[156px]"}`}>
       <div className="flex justify-between text-[11px] font-semibold whitespace-nowrap gap-2">
         <span className="text-dim">{label}</span>
         <span className="tabular-nums text-ink2">{(value * 100).toFixed(1)}% <span className="text-dim">из {limit ? `${(limit * 100).toFixed(0)}%` : "—"}</span></span>
@@ -121,7 +120,7 @@ function Meter({ label, value, limit, compact = false, goal = false }: { label: 
 }
 
 /** Top bar. Desktop: Equity + PnL for the day + risk meters; phone: status row + swipeable stat cards. */
-export function Header() {
+export function Header({ openAccounts }: { openAccounts: () => void }) {
   const { pf, dayPnl, dayPct, dd, kill } = usePf();
   const shown = useShown();
   const { hyro, hl } = useAccount();
@@ -135,17 +134,19 @@ export function Header() {
   const daily = g("daily_loss"), draw = g("drawdown");
   return (
     <Shell>
-      <div className="flex items-center gap-7 px-6 h-[66px] max-md:hidden">
+      <div className="flex items-center gap-7 max-[1800px]:gap-4 px-6 h-[66px] max-md:hidden [&>*]:shrink-0">
         <AccountSwitch pf={pf} />
         <div className="flex flex-col leading-tight whitespace-nowrap -ml-2">
           <span className="text-[11px] text-dim font-semibold">Equity, {unit}</span>
           <span className="flex items-baseline gap-2">
             <span className="tabular-nums font-bold text-[20px]">{hf ? num(hf.equity) : pf ? num(pf.equity) : "—"}</span>
-            <span className={`tabular-nums text-[12.5px] font-bold ${pnlClass(vDayPnl)}`}>{vDayPnl !== null ? signed(vDayPnl) : "—"} ({pct(vDayPct)})</span>
-            <span className="text-[11px] text-dim">за день</span>
+            <span className={`tabular-nums text-[12.5px] font-bold ${pnlClass(vDayPnl)}`}>{vDayPnl !== null ? signed(vDayPnl) : "—"} <span className="max-[1340px]:hidden">({pct(vDayPct)})</span></span>
+            <span className="text-[11px] text-dim max-[1800px]:hidden">за день</span>
           </span>
         </div>
-        <div className="h-8 w-px bg-line" />
+        <div className="h-8 w-px bg-line max-[1800px]:hidden" />
+        {/* a meter that does not fit wraps to a second line, which is cut off */}
+        <div className="!shrink min-w-0 flex flex-wrap gap-x-7 max-[1800px]:gap-x-4 gap-y-4 h-[26px] overflow-hidden">
         {hf ? <>
           <Meter label="Дневной лимит" value={hf.dailyUsed} limit={hf.dailyLimit} />
           <Meter label="Общий лимит" value={hf.ddUsed} limit={hf.ddLimit} />
@@ -155,6 +156,8 @@ export function Header() {
           <Meter label="Убыток за день" value={daily ? Number(daily.value) : 0} limit={daily ? Number(daily.limit) : 0} />
           <Meter label="Просадка" value={draw ? Number(draw.value) : 0} limit={draw ? Number(draw.limit) : 0} />
         </>}
+        </div>
+        <StopsMeter openAccounts={openAccounts} />
         <div className="ml-auto flex items-center gap-2"><BybitDemoBadge /><ConnChip /><NotifyBell /><StopAll /></div>
       </div>
       <div className="hidden max-md:block">
@@ -168,6 +171,7 @@ export function Header() {
           {hf && own ? <>
             <Card label={`Equity, ${unit}`} value={num(hf.equity)} sub={`старт ${num(hf.initial, 0)}`} />
             <Card label="PnL за день" value={signed(hf.dayPnl)} sub={pct(hf.dayPct)} cls={pnlClass(hf.dayPnl)} />
+            <StopsCard account={shown} onClick={openAccounts} />
             <Card label={shown === "hl" ? "Итог" : "Итог челленджа"} value={signed(hf.total)} sub={pct(hf.totalPct)} cls={pnlClass(hf.total)} />
             {hp && Number(hp.target_amount) > 0 && <Card label="Цель этапа" value={hp.passed ? "пройдена" : `${(Number(hp.done ?? 0) * 100).toFixed(0)}%`}
               sub={`дней ${hp.days_traded}/${hp.min_days}`} cls={hp.passed ? "text-up" : "text-accent"} />}
@@ -177,6 +181,7 @@ export function Header() {
           </> : <>
           <Card label="Equity, USDT" value={pf ? num(pf.equity) : "—"} sub={pf ? `баланс ${num(pf.balance)}` : ""} />
           <Card label="PnL за день" value={dayPnl !== null ? signed(dayPnl) : "—"} sub={pct(dayPct)} cls={pnlClass(dayPnl)} />
+          <StopsCard account="main" onClick={openAccounts} />
           <Card label="Нереализ." value={pf ? signed(pf.unrealized_pnl) : "—"} sub={pf ? `${pf.open_positions} поз.` : ""} cls={pnlClass(pf?.unrealized_pnl)} />
           <Card label="Реализ." value={pf ? signed(pf.realized_pnl) : "—"} cls={pnlClass(pf?.realized_pnl)} sub="всего" />
           <Card label="Просадка" value={dd !== null ? `${(dd * 100).toFixed(2)}%` : "—"} cls={dd && dd > 0.05 ? "text-warn" : ""}

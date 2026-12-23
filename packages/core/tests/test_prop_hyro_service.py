@@ -140,6 +140,7 @@ def follower(monkeypatch, dry=False, **cfg):
 
     monkeypatch.setattr(f, "load_config", no_config)
     f.instr, f.turnover, f.leverage_set, f.backoff, f.skipped, f.last_error = {}, {}, set(), {}, {}, None
+    f.told = {}
     f.main = {"equity": "50000", "positions": {}}
     f.rows = {}
 
@@ -634,3 +635,35 @@ async def test_late_closed_pnl_record_still_gives_the_result(monkeypatch):
     await f.sync()
     sol, btc = (M.S.loads(x) for x in f.bus.r.lists[M.CLOSED])
     assert (sol["pnl"], sol["exit_price"], btc["pnl"]) == ("-12", "11", "5")
+
+
+async def why_not(f):
+    return [(x["main_id"], x["reason"]) for x in map(M.S.loads, await f.bus.r.lrange(M.SKIPS, 0, 19))]
+
+
+async def test_writes_down_once_why_a_main_trade_was_not_copied(monkeypatch):
+    f = follower(monkeypatch)
+    await start(f)
+    await f.bus.r.set(M.PAUSED, "1")
+    r = row()
+    f.main["positions"], f.rows = {"bybit:SOLUSDT": {"qty": "50"}}, {"bybit:SOLUSDT": r}
+    await f.sync()
+    await f.sync()
+    assert not f.client.orders
+    assert await why_not(f) == [(str(r.id), "новые сделки на пропе были выключены вами")]
+    old = row(age_s=600)  # opened long before: it was never about to be copied now
+    f.rows = {"bybit:SOLUSDT": old}
+    await f.sync()
+    assert len(await why_not(f)) == 1
+    await f.bus.r.set(M.PAUSED, "0")
+    small = row()
+    f.main["positions"], f.rows = {"bybit:SOLUSDT": {"qty": "0.0001"}}, {"bybit:SOLUSDT": small}
+    await f.sync()
+    assert (await why_not(f))[0] == (str(small.id), "объём меньше минимального на Bybit")
+
+
+async def test_a_copied_trade_leaves_no_reason(monkeypatch):
+    f = follower(monkeypatch)
+    await open_sol(f)
+    await f.sync()
+    assert await why_not(f) == []

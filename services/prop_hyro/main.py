@@ -66,6 +66,7 @@ MANAGED = "hyro:managed"  # set of symbols this service opened
 LAST_MAIN = "hyro:last_main"  # hash symbol -> main net qty at last sync
 PROTECT = "hyro:protect"  # hash symbol -> "sl|tp" last applied
 ACTIONS = "hyro:actions"  # list, newest first
+SKIPS = "hyro:skips"  # list, newest first: main trades not copied here and why, for «Счета»
 DAY = "hyro:day"  # json {"day": iso start, "start": equity, "peak": equity}
 HALT = "hyro:halt"  # json {"until": iso | null (for good), "reason": str}
 DAYS = "hyro:days"  # set of UTC dates HyroTrader counts as trading days (closed trade >= 5% of balance, >= 1% move)
@@ -108,6 +109,7 @@ class HyroFollower:
         self.leverage_set: set[str] = set()
         self.backoff: dict[str, float] = {}
         self.skipped: dict[str, str] = {}  # symbol -> main net the skip was for (record once)
+        self.told: dict[str, tuple[str, str]] = {}  # symbol -> (main position, reason) of the last skip written down
         self.last_error: str | None = None
         self.challenge: Challenge | None = None
         self.config_at = -1e9
@@ -154,6 +156,15 @@ class HyroFollower:
         await self.bus.r.lpush(ACTIONS, S.dumps(entry))
         await self.bus.r.ltrim(ACTIONS, 0, 99)
         (log.info if ok else log.warning)("hyro_action", **entry)
+
+    async def skip(self, sym: str, row: PositionRow | None, why: str) -> None:
+        """Why a main trade has no copy here, kept by its id: written once while the reason stays the same."""
+        if row is None or self.told.get(sym) == (str(row.id), why):
+            return
+        self.told[sym] = (str(row.id), why)
+        await self.bus.r.lpush(SKIPS, S.dumps({"main_id": str(row.id), "symbol": sym, "reason": why[:200],
+                                               "ts": datetime.now(UTC).isoformat()}))
+        await self.bus.r.ltrim(SKIPS, 0, 299)
 
     # ---- inputs ----------------------------------------------------------------------
 
@@ -275,7 +286,10 @@ class HyroFollower:
         ratio = (r.initial / main_eq * self.cfg.hyro_size_mult * guard_mult) if main_eq > 0 else Decimal(0)
         kill = (await get_kill_switch(self.bus))["on"]
         paused = await self.bus.r.get(PAUSED) == b"1"
-        allow_open = not kill and not paused and halt is None and acc.state == "ok" and guard_mult > 0
+        blocked = "включён «Стоп всё»" if kill else "новые сделки на пропе были выключены вами" if paused \
+            else halt["reason"] if halt else acc.reason if acc.state != "ok" \
+            else prog["risk_reason"] if prog and guard_mult <= 0 else ""
+        allow_open = not blocked
 
         for sym in sorted((set(main_net) & set(self.cfg.symbols)) | managed):
             if self.backoff.get(sym, 0) > loop_t or sym in manual:  # manual: lives on its own
@@ -290,13 +304,20 @@ class HyroFollower:
             fresh = row is not None and (now - row.opened_at).total_seconds() <= self.cfg.hyro_entry_window_s
             sym_ratio = await self.symbol_ratio(sym, net, size, row, equity, ratio, guard_mult)
             may_open = allow_open and (fresh or size != 0)
+            if blocked and fresh and size == 0 and net != 0 and sym not in managed:
+                await self.skip(sym, row, blocked)
             if may_open and size == 0 and net != 0 and (pause := await pause_reason(self.bus, HYRO, sym)):
                 may_open = False
+                if sym not in managed:
+                    await self.skip(sym, row, pause)
                 if sym not in managed and self.skipped.get(sym) != str(net):
                     self.skipped[sym] = str(net)
                     await self.record("skip", sym, "Buy" if net > 0 else "Sell", Decimal(0), True, pause)
             actions = plan(sym, net, last_main.get(sym), size, sym in managed, sym_ratio, inst["lot"], inst["min"],
                            may_open)
+            if may_open and fresh and net != 0 and sym not in managed and not actions:
+                await self.skip(sym, row, "по этой монете на пропе уже есть позиция, открытая не роем" if size != 0
+                                else "объём меньше минимального на Bybit")
             try:
                 opened = False
                 for a in actions:
@@ -630,6 +651,8 @@ class HyroFollower:
         dec = size_entry(self.rules, acc, a.qty, price, row.stop_loss if row else None, gross,
                          await self.is_lowcap(a.symbol, loop_t), lowcap_val, inst["lot"], inst["min"])
         if dec.qty <= 0:
+            if a.kind == "open":
+                await self.skip(a.symbol, row, dec.reason)
             if self.skipped.get(a.symbol) != str(net):
                 self.skipped[a.symbol] = str(net)
                 await self.record("skip", a.symbol, a.side, a.qty, True, dec.reason)
@@ -646,6 +669,8 @@ class HyroFollower:
             if self.skipped.get(f"dry:{a.symbol}") != key:
                 self.skipped[f"dry:{a.symbol}"] = key
                 await self.record(a.kind, a.symbol, a.side, a.qty, True, f"проверка без ордеров {detail}".strip())
+                if a.kind == "open":
+                    await self.skip(a.symbol, row, "проп был в режиме проверки, без ордеров")
             return
         if not a.reduce_only and a.symbol not in self.leverage_set:
             await self.client.set_leverage(a.symbol, self.cfg.hyro_leverage)
@@ -657,6 +682,8 @@ class HyroFollower:
                                            take_profit=None if a.reduce_only else take)
         except Exception as e:
             await self.record(a.kind, a.symbol, a.side, a.qty, False, str(e))
+            if a.kind == "open":
+                await self.skip(a.symbol, row, f"биржа не приняла ордер: {e}")
             raise
         await self.record(a.kind, a.symbol, a.side, a.qty, True, f"ордер {oid} {detail}".strip())
         if a.kind == "open":

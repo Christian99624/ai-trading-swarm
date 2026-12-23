@@ -321,6 +321,16 @@ export interface FollowerTrade {
   closed_at?: string; pnl?: string | null; exit_price?: string | null;
 }
 
+/** /accounts/copies: a main trade and what became of it on the prop and Hyperliquid (null: account not connected). */
+export interface TradeCopy {
+  state: "open" | "closed" | "wait" | "skipped" | "unknown"; reason?: string; qty?: string; manual?: boolean;
+  pnl?: string | null; closed_at?: string | null;
+}
+export interface CopiedTrade {
+  id: string; symbol: string; venue: Venue; side: Side; strategy: string; opened_at: string; closed_at: string | null;
+  net_pnl: string | null; hyro: TradeCopy | null; hl: TradeCopy | null;
+}
+
 /** Challenge settings from «Настройки профиля» (/prop/hyro/config); shares of the initial balance. */
 export interface HyroConfig {
   program: string; phase: "1" | "2" | "funded"; initial: string; target_pct: string; daily_pct: string; max_pct: string;
