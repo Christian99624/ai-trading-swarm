@@ -1,5 +1,5 @@
 import type {
-  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
+  AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabSearch, MarketHistory, LabPaperTrade, LabResults, LabTimeframe,
   AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
@@ -122,6 +122,9 @@ export const api = {
     req<{ auto_add: boolean }>("/lab/settings", { method: "PUT", body: JSON.stringify({ auto_add }) }),
   labRun: () => req<LabRun>("/lab/run"),
   labStart: () => req<unknown>("/lab/run", { method: "POST" }),
+  labSearch: () => req<LabSearch>("/lab/search"),
+  labSearchRun: () => req<unknown>("/lab/search/run", { method: "POST" }),
+  marketHistory: () => req<MarketHistory>("/lab/market-history"),
   labPaper: () => req<LabPaperTrade[]>("/lab/paper"),
   analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   liveVsLab: (days: number) => req<LiveVsLab>(`/analytics/live-vs-lab?days=${days}`),
