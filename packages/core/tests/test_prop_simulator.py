@@ -36,7 +36,7 @@ def trade(day, exit_, *, stop=98.0, side=1, risk=0.01, symbol="BTCUSDT", hour=10
 
 
 def run(trades, days, moves=(), size=1.0, rules=None, limits=None, **kw):
-    limits = limits or S.BookLimits()
+    limits = limits or S.BookLimits(same_side_gap_s=0)  # the tests put several trades on one candle
     fr = frames(days, moves)
     return S.simulate(S.main_book(trades, limits), S.market(fr, T0, ts(days)), rules or make_rules("two_step", D(INIT)),
                       S.TWO_STEP, size, limits.max_leverage, limits.max_open, **kw)
@@ -151,9 +151,13 @@ def test_trades_opened_before_the_start_are_not_copied():
 
 def test_main_book_applies_the_swarms_own_limits():
     same = [trade(0, 101.0, symbol=f"C{k}", hold_h=5) for k in range(8)]
-    assert len(S.main_book(same, S.BookLimits())) == 6  # at most six one way
+    no_gap = S.BookLimits(same_side_gap_s=0)
+    assert len(S.main_book(same, no_gap)) == 6  # at most six one way
     shorts = [trade(0, 99.0, symbol=f"S{k}", side=-1, stop=102.0) for k in range(3)]
-    assert len(S.main_book(same + shorts, S.BookLimits())) == 8  # and eight in all
+    assert len(S.main_book(same + shorts, no_gap)) == 8  # and eight in all
+    # entries on one side are an hour apart, the other side is free
+    hours = [trade(0, 101.0, symbol=f"H{h}", hour=h, hold_h=5) for h in (1, 2, 3)]
+    assert len(S.main_book(same + shorts, S.BookLimits())) == 2 and len(S.main_book(hours, S.BookLimits())) == 3
     twice = [trade(0, 101.0, code="ag_breakout"), trade(0, 101.0, code="js_dual_thrust")]
     assert [t.code for t in S.main_book(twice, S.BookLimits())] == ["js_dual_thrust"]  # one position per coin
 

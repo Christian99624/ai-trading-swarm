@@ -9,14 +9,14 @@ from __future__ import annotations
 from decimal import Decimal
 
 from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Stance
-from swarm_core.agents.entry import TREND_SETUPS
+from swarm_core.agents.entry import WIDE_SETUPS
 from swarm_core.indicators.ta import atr
 from swarm_core.risk.engine import position_size_for_risk
 
 MIN_RR = Decimal("1.5")
 MIN_STOP_ATR = 0.5
 MAX_STOP_ATR = 4.0
-MAX_STOP_ATR_1H = 4.0  # trend setups put the stop in 1h ATR
+MAX_STOP_ATR_1H = 4.0  # wide-stop setups put the stop in 1h ATR
 # Strategy Lab stops are built on 4h-1d bars, so ATR of the 5m trigger bar says nothing about them: check % of price
 LAB_MIN_STOP, LAB_MAX_STOP = Decimal("0.003"), Decimal("0.30")
 SLIPPAGE = Decimal("0.0002")  # expected slippage per side, fraction of price
@@ -54,7 +54,7 @@ class RiskManagerAgent(BaseAgent):
             pct = abs(lv.entry - lv.stop_loss) / lv.entry
             ok &= check("stop_distance", LAB_MIN_STOP <= pct <= LAB_MAX_STOP,
                         f"стоп {pct * 100:.2f}% цены (допустимо {LAB_MIN_STOP * 100:.1f}–{LAB_MAX_STOP * 100:.0f}%)")
-        elif entry.strategy in TREND_SETUPS and "1h" in ctx.states:
+        elif entry.strategy in WIDE_SETUPS and "1h" in ctx.states:
             n = stop_dist / (ctx.states["1h"].atr or 1e-12)
             ok &= check("stop_distance", MIN_STOP_ATR <= n <= MAX_STOP_ATR_1H,
                         f"стоп {n:.2f} ATR 1h (допустимо {MIN_STOP_ATR}–{MAX_STOP_ATR_1H})")
