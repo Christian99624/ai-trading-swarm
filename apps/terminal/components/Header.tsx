@@ -44,11 +44,14 @@ function StatusDot({ ok, warn = false }: { ok: boolean; warn?: boolean }) {
 
 /** One chip instead of three: «Связь в норме»; tap shows each venue + WS + clock. */
 function ConnChip({ compact = false }: { compact?: boolean }) {
-  const { venues, ws, allOk } = usePf();
+  const { venues, ws, allOk: feedsOk } = usePf();
+  const lost = useStore((s) => s.lostExchanges);
+  const allOk = feedsOk && !lost.length;
   const [open, setOpen] = useState(false);
   const [clock, setClock] = useState("");
   useEffect(() => { const t = setInterval(() => setClock(new Date().toLocaleTimeString("en-GB")), 1000); return () => clearInterval(t); }, []);
   const bad = venues.filter((v) => !v.connected).map((v) => v.venue.toUpperCase());
+  for (const x of lost) if (!bad.includes(x)) bad.push(x);
   if (!ws) bad.push("WS");
   return (
     <div className="relative">

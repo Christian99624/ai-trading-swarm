@@ -44,6 +44,9 @@ interface State {
   /** Ask for the weekly report: a date in the week, or "last" for the last finished one. The report clears it. */
   weekFocus: string | null;
   setWeekFocus: (week: string | null) => void;
+  /** Exchanges whose accounts do not answer now, as the notifier sees them ("BYBIT"): the header chip names them. */
+  lostExchanges: string[];
+  setLostExchanges: (names: string[]) => void;
   refreshAgents: () => Promise<void>;
   onAgentAction: (kind: string | undefined, data: any) => void;
   setPortfolio: (p: Portfolio) => void;
@@ -71,6 +74,8 @@ export const useStore = create<State>((set, get) => ({
   setOpenDecision: (openDecision) => set({ openDecision }),
   weekFocus: null,
   setWeekFocus: (weekFocus) => set({ weekFocus }),
+  lostExchanges: [],
+  setLostExchanges: (lostExchanges) => set({ lostExchanges }),
   refreshAgents: async () => {
     try {
       const [agents, agentSettings, proposals, decisions] = await Promise.all([
