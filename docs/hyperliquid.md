@@ -15,6 +15,13 @@ it sends no orders until the owner turns on
 * **Minimum order 10 USDC.** A smaller trade is skipped and the reason shown; it is never rounded up, because that
   would raise the risk. On 100 USDC at 1% risk this happens when the stop is further than about 9% from the price.
   At 0.25% risk the limit is about 2%.
+* **A take too small for an order.** The take is an order of its own, so a short with a take far below the entry can
+  be over 10 USDC at the entry and under it at the take. Such a trade opens with its stop on the exchange and no take;
+  the service closes it when the price reaches the take or the main trade ends. While the service or its connection is
+  down, only the stop works; on the next pass after that it closes what the main account has closed meanwhile. A very
+  short touch of the take between two passes (5 s) can be missed. The table shows «рой» next to such a take.
+  A close of the *whole* position under 10 USDC is not covered by Hyperliquid's docs; others saw it accepted on the
+  testnet (HerodotusDev/Diorama#12). If it is refused, the stop stays, the error is shown and it is tried every minute.
 * Only trades the main account opened less than `HL_ENTRY_WINDOW_S` (120 s) ago are copied. Adds are not copied.
   The strategy's own partial closes are, if both parts stay above the minimum. Positions opened by hand are never touched.
 * **Closed by hand on the main account** (all or part, Redis `positions:manual_exit`): the copy stays open and lives on

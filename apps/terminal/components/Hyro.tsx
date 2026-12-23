@@ -75,7 +75,9 @@ export function FollowerPositionsTable({ account, rows, lost, actions }: {
             <td className="text-center">{p.size}</td><td className="text-center">{p.avg_price ? num(p.avg_price) : "—"}</td>
             <td className="text-center">{p.mark ? num(p.mark) : "—"}</td>
             <td className="text-center">{p.stop_loss && p.stop_loss !== "0" ? p.stop_loss : "—"}</td>
-            <td className="text-center">{p.take_profit && p.take_profit !== "0" ? p.take_profit : "—"}</td>
+            <td className="text-center" title={p.take_held ? "тейк слишком мал для ордера на бирже: сделку закроет рой, стоп стоит на бирже" : undefined}>
+              {p.take_profit && p.take_profit !== "0" ? p.take_profit : "—"}
+              {p.take_held && <span className="text-dim text-[10px] ml-1">рой</span>}</td>
             <td className={`text-right ${pnlClass(p.unrealized_pnl)}`}>{p.unrealized_pnl ? signed(p.unrealized_pnl) : "—"}</td>
             {/* Hyperliquid: only trades the swarm opened can be changed from here */}
             <td className="pl-3">{(account === "hyro" || p.managed) && actions(followerPosition(account, { positions: rows }, p.symbol)!)}

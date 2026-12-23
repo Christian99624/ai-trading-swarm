@@ -257,6 +257,8 @@ export interface BybitDemoPosition {
   unrealized_pnl?: string; stop_loss?: string | null; take_profit?: string | null; managed: boolean;
   /** prop and Hyperliquid: changed by hand (keeps its own stop / take, no longer follows the main account) */
   manual?: boolean; auto_breakeven?: { trigger: string; stop: string } | null;
+  /** Hyperliquid: the take is too small for an order on the exchange, the swarm closes the trade there itself */
+  take_held?: boolean;
 }
 export interface BybitDemoAction { ts: string; kind: string; symbol: string; side: string; qty: string; ok: boolean; detail: string }
 export interface BybitDemoStatus {
