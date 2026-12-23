@@ -13,12 +13,14 @@ from sqlalchemy import func, select
 from swarm_core.bus import streams as S
 from swarm_core.db.models import OrderRow, PositionRow
 from swarm_core.notify import store
+from swarm_core.notify.health import SNAPSHOT
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
 from services.gateway.deps import Session, api, bus, default_account
 
 router = APIRouter(prefix=api)
 DEMO_STALE_S = 60
+HEALTH_STALE_S = 150  # the notifier checks every 30 s
 
 
 # ---- notifications ---------------------------------------------------------------------
@@ -35,6 +37,7 @@ class PrefsIn(BaseModel):
     exits: bool | None = None
     pauses: bool | None = None
     failures: bool | None = None
+    keys: bool | None = None
     summary: bool | None = None
     weekly: bool | None = None
     summary_hour: int | None = Field(None, ge=0, le=23)
@@ -108,6 +111,15 @@ async def test_push() -> dict[str, Any]:
 @router.get("/notify/history")
 async def notify_history(limit: int = 50) -> list[dict[str, Any]]:
     return await store.history(bus, min(limit, store.HISTORY_LEN))
+
+
+@router.get("/notify/health")
+async def notify_health() -> dict[str, Any]:
+    """Exchanges, services and API keys as the notifier last saw them; ``stale``: the notifier itself is silent."""
+    got = await bus.get_json(SNAPSHOT)
+    if not got:
+        return {"ts": None, "stale": True, "exchanges": [], "services": [], "keys": []}
+    return got | {"stale": datetime.now(UTC) - datetime.fromisoformat(got["ts"]) > timedelta(seconds=HEALTH_STALE_S)}
 
 
 @router.get("/notify/summary")

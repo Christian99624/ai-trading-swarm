@@ -13,13 +13,18 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-export type Category = "entries" | "exits" | "pauses" | "failures" | "summary" | "weekly";
+export type Category = "entries" | "exits" | "pauses" | "failures" | "keys" | "summary" | "weekly";
 export interface NotifyPrefs extends Record<Category, boolean> { summary_hour: number; tz: string }
 export interface NotifyConfig {
   public_key: string; prefs: NotifyPrefs; categories: Record<Category, string>;
   devices: { device: string; endpoint: string; created_at?: string }[];
 }
 export interface NotifyItem { ts: string; category: Category | "test"; title: string; body: string; url: string; pushed: number }
+/** warn: a problem seen, but not for long enough to report (or a key that ends within two weeks). */
+export type HealthState = "ok" | "warn" | "down";
+export interface HealthRow { id: string; name: string; state: HealthState; detail: string; since: string | null; open?: number | null }
+export interface HealthKey { id: string; name: string; state: HealthState; until: string | null; days: number | null }
+export interface HealthInfo { ts: string | null; stale: boolean; exchanges: HealthRow[]; services: HealthRow[]; keys: HealthKey[] }
 export interface SummaryStrategy { strategy: string; trades: number; wins: number; net: number; avg_r: number | null }
 export interface Summary {
   label: string; since: string; until: string; created_at: string; net: number; trades: number; wins: number; entries: number;
@@ -43,11 +48,32 @@ export const notifyApi = {
   prefs: (p: Partial<NotifyPrefs>) => call<NotifyPrefs>("/notify/prefs", { method: "PUT", body: JSON.stringify(p) }),
   test: () => call<{ ok: boolean }>("/notify/test", { method: "POST" }),
   history: () => call<NotifyItem[]>("/notify/history?limit=60"),
+  health: () => call<HealthInfo>("/notify/health"),
   summary: () => call<Summary | Record<string, never>>("/notify/summary"),
   runSummary: () => call<Summary>("/notify/summary/run", { method: "POST" }),
   stopPreview: () => call<StopPreview>("/system/stop-all"),
   stopAll: () => call<StopAllResult>("/system/stop-all", { method: "POST", body: JSON.stringify({ confirm: "STOP" }) }),
 };
+
+/** The worst state of all rows; a silent notifier counts as down: nobody would send a push. */
+export function healthState(h: HealthInfo | null): HealthState {
+  if (!h) return "ok";
+  if (h.stale) return "down";
+  const all = [...h.exchanges, ...h.services, ...h.keys].map((r) => r.state);
+  return all.includes("down") ? "down" : all.includes("warn") ? "warn" : "ok";
+}
+
+/** Exchanges with an account that does not answer: ["BYBIT"]. Old news (a silent notifier) says nothing. */
+export function lostExchanges(h: HealthInfo): string[] {
+  if (h.stale) return [];
+  return [...new Set(h.exchanges.filter((e) => e.state === "down").map((e) => e.name.split(",")[0].toUpperCase()))];
+}
+
+/** "3 дня", "21 день", "84 дня" */
+export function daysWord(n: number): string {
+  const d = n % 10, t = n % 100;
+  return `${n} ${d === 1 && t !== 11 ? "день" : d >= 2 && d <= 4 && (t < 12 || t > 14) ? "дня" : "дней"}`;
+}
 
 // ---- browser side ----------------------------------------------------------------------
 
