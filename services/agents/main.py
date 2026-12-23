@@ -829,6 +829,10 @@ class AgentsService:
     async def exit_step(self, key: str, m: dict[str, Any]) -> None:
         now = datetime.now(UTC)
         async with self.lock:
+            # read again under the lock: another pass may have sent the early take while this one was waiting
+            m = await self.bus.get_json(key)
+            if m is None:
+                return
             ctx = await self.context(m["symbol"], now)
             if ctx is None:
                 return

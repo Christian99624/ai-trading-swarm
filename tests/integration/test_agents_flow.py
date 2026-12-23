@@ -98,7 +98,12 @@ async def test_early_take_closes_half_once_and_r_counts_the_whole_trade(agents_s
     svc, bus, client = agents_svc
     await client.put("/api/v1/agents/settings", json={"approval": "auto"})
     svc.agents = stubs()
-    svc.agents["exit"] = Stub("exit", Stance.INFO, data={"action": "reduce", "part": "0.5", "reason": "early_take"})
+
+    class At2R(Stub):
+        async def evaluate(self, ctx: AgentContext) -> AgentOpinion:
+            due = not ctx.managed["early_done"]
+            return self.opinion(Stance.INFO, 1, "2R", data={"action": "reduce", "part": "0.5"} if due else {})
+    svc.agents["exit"] = At2R("exit", Stance.INFO)
     svc.cfg = svc.cfg.model_copy(update={"early_take_part": D("0.5")})
     await svc.decide("BTCUSDT", {"test": True})
     key = S.managed_key("binance", "BTCUSDT")
@@ -112,7 +117,9 @@ async def test_early_take_closes_half_once_and_r_counts_the_whole_trade(agents_s
     async def halved():
         return await qty() == D("0.025")
     assert await qty() == D("0.05")
-    await svc.manage_positions()
+    before = await bus.r.xlen(S.ORDER_REQUESTS)
+    await asyncio.gather(svc.exit_step(key, m), svc.exit_step(key, m))  # candle and housekeeping passes at once
+    assert await bus.r.xlen(S.ORDER_REQUESTS) == before + 1
     assert await wait_for(halved)
     m = await bus.get_json(key)
     from datetime import UTC, datetime, timedelta
