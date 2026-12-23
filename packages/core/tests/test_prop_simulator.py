@@ -162,6 +162,33 @@ def test_main_book_applies_the_swarms_own_limits():
     assert [t.code for t in S.main_book(twice, S.BookLimits())] == ["js_dual_thrust"]  # one position per coin
 
 
+def test_random_orders_of_simultaneous_signals():
+    # three signals on one candle, one free place: by coin name the first always wins, a random order picks others too
+    tr = [trade(0, 101.0, symbol=s) for s in ("BTCUSDT", "ETHUSDT", "SOLUSDT")]
+    one = S.BookLimits(max_open=1)
+    assert [t.symbol for t in S.main_book(tr, one)] == ["BTCUSDT"]
+    picks = [S.main_book(tr, one, k)[0].symbol for k in range(12)]
+    assert picks == [S.main_book(tr, one, k)[0].symbol for k in range(12)] and len(set(picks)) == 3
+    # a Lab strategy still goes before the agents' setups
+    both = [trade(0, 101.0, code="ag_breakout"), trade(0, 101.0, code="js_dual_thrust")]
+    assert {S.main_book(both, one, k)[0].code for k in range(12)} == {"js_dual_thrust"}
+
+
+def test_report_averages_the_orders_and_gives_their_spread():
+    # BTC always wins, ETH always loses, both signal at the same hour: the order decides
+    tr = [trade(d, x, symbol=s) for d in range(70) for s, x in (("BTCUSDT", 106.0), ("ETHUSDT", 98.0))]
+    r = S.report(tr, frames(70), make_rules("two_step", D(INIT)), T0, ts(70), sizes=(1.0,), orders=5,
+                 book=S.BookLimits(max_open=1))
+    v = r["variants"][0]
+    days = 70 - v["horizon"] + 1
+    assert r["orders"] == 5 and r["trades"] == 70 and sum(r["trades_by_strategy"].values()) == 70
+    assert v["starts"] == 5 * days == v["passed"] + v["failed"] + v["unfinished"]
+    assert len(v["spread"]) == 5 and v["spread"] == sorted(v["spread"])
+    assert sum(v["spread"]) / 5 == pytest.approx(v["passed"] / v["starts"])
+    assert sum(m[k] for m in r["months"] for k in ("passed", "failed", "slow", "open")) == 5 * 70
+    assert tr[0].slot == -1  # the trades themselves are left as they were
+
+
 def test_exit_time_inside_a_long_candle():
     fr = frames(1, [("BTCUSDT", ts(0, 9, 35), 97.0, 100.0)])["BTCUSDT"]
     rec = TradeRec("BTCUSDT", 1, ts(0), ts(0, 6), ts(0, 6), 100.0, 98.0 * (1 - S.COSTS.slippage), 98.0, None,

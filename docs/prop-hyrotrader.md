@@ -69,6 +69,9 @@ Answers «would the swarm have passed Two-Step, and in how many days». `service
 now (live lab strategies with their coins and risk, the agents' setups that are on), replays it on the lab's Bybit
 candles from 2024 and starts a challenge on every day (`swarm_core/prop/simulator.py`), through the same guard the
 live `prop-hyro` service uses. Balance, limits, the prop's own risk and «Защита цели» come from the profile settings. It runs after the nightly lab run and by the button; it places no orders.
+Signals often come together and the account has room for only some of them, so which trades it takes is partly luck. The
+history is replayed 9 times with a random order of simultaneous signals (`ORDERS`), about 15 minutes in all. The page
+shows the average and every replay on its own: on 23.12.2026 one and the same setup gave from 7% to 42% passed.
 API: `GET /api/v1/prop/simulator`, `POST /api/v1/prop/simulator/run`. Report: `LAB_RESULTS_DIR/prop-challenge.json`.
 
 Rules on top of the drawdown limits above (hyrotrader.com FAQ, checked 22.12.2026): targets +10% then +5%; one UTC
