@@ -166,7 +166,7 @@ def main(req: dict[str, Any]) -> dict[str, Any]:
     stale = st["refreshed"] != end.isoformat()
     if not todo and not stale:
         say(100, "всё проверено")
-        return report(st, get_settings().lab_symbols, end)
+        return result(report(st, get_settings().lab_symbols, end), st)
     say(0, "загрузка свечей")
     coins = load_coins(get_settings().lab_symbols, end)
     if stale:
@@ -195,16 +195,19 @@ def main(req: dict[str, Any]) -> dict[str, Any]:
     last["tried"] += len(st["tried"]) - before[0]
     last["exams"] += len(st["rows"]) - before[1]
     last["found"] += max(0, _found(st) - before[2])
-    return save(st, list(coins), end, out)
+    return result(save(st, list(coins), end, out), st)
 
 
 def _found(st: dict[str, Any]) -> int:
     return sum(1 for r in st["rows"].values() if r["search"].get("level") in FOUND)
 
 
+def result(rep: dict[str, Any], st: dict[str, Any]) -> dict[str, Any]:
+    """The last line of a slice: what the service stores (swarm_core.lab.search.remember) and shows."""
+    keys = ("family", "timeframe", "params", "found_at")
+    finds = [{k: r["search"][k] for k in keys} for r in st["rows"].values() if r["search"]["ever_found"]]
+    return {"progress": 100, "step": "готово", "finished": rep["finished"], "tried": rep["tried"], "finds": finds}
+
+
 if __name__ == "__main__":
-    r = main(json.loads(sys.stdin.read() or "{}"))
-    print("@" + json.dumps({"progress": 100, "step": "готово", "finished": r["finished"], "tried": r["tried"],
-                            "finds": [{**{k: x[k] for k in ("code", "level", "found_at")},
-                                       "family": x["family"], "timeframe": x["timeframe"]}
-                                      for x in r["rows"] if x["ever_found"]]}, ensure_ascii=False), flush=True)
+    print("@" + json.dumps(main(json.loads(sys.stdin.read() or "{}")), ensure_ascii=False), flush=True)

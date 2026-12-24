@@ -16,6 +16,8 @@ from swarm_core.lab import market_history as H
 from swarm_core.lab import search as Q
 from swarm_core.lab.strategies import REGISTRY
 
+from services.lab import search_job
+
 NOOP = ["-c", "print('@{\"progress\": 50}')"]
 
 
@@ -50,8 +52,8 @@ async def test_button_searches_and_a_find_trades_only_after_plus(service):
     assert (await client.post("/api/v1/lab/search/run")).status_code == 503
     c = Q.cells()["js_turtle:1d"][0]
     REGISTRY.pop(c.code, None)
-    msg = json.dumps({"progress": 100, "finished": True, "tried": 24, "finds": [
-        {**c.as_dict(), "code": c.code, "found_at": "2026-12-23T03:00:00+00:00"} | {"params": c.p}]})
+    row = {"search": {**c.as_dict(), "id": c.id, "found_at": "2026-12-23T03:00:00+00:00", "ever_found": True}}
+    msg = json.dumps(search_job.result({"finished": True, "tried": 24}, {"rows": {c.id: row}}))  # what the job prints
     svc.search_job = ["-c", f"import sys; assert 'budget_s' in sys.stdin.read(); print('@' + {msg!r})"]
     start()
     await until(lambda: bus.r.exists(run_state.ALIVE))
