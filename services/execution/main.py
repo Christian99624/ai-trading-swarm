@@ -23,6 +23,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select, update
+from swarm_core import stall
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
@@ -532,9 +533,9 @@ def main() -> None:
     if mode == "bybit_demo":
         from services.execution.exchange import ExchangeExecutionService
 
-        asyncio.run(ExchangeExecutionService().run())
+        stall.run(ExchangeExecutionService().run())
     elif mode == "paper":
-        asyncio.run(ExecutionService().run())
+        stall.run(ExecutionService().run())
     else:
         raise SystemExit(f"unknown EXECUTION_MODE={mode!r} (paper | bybit_demo)")
 
