@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 import sys
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,7 @@ from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
 from swarm_core.db.session import make_engine, make_sessionmaker
 from swarm_core.lab import builder, live_set, monitor, run_state
+from swarm_core.lab import search as lab_search
 from swarm_core.log import setup_logging
 
 log = structlog.get_logger("lab")
@@ -34,6 +36,15 @@ BUILDER_JOB = ["-m", "services.lab.builder_job"]
 BUILDER_TIMEOUT_S = 1800
 PROP_JOB = ["-m", "services.lab.prop_job"]
 PROP_TIMEOUT_S = 3600
+SEARCH_JOB = ["-m", "services.lab.search_job"]
+SEARCH_BUDGET_S = 3600  # of work per night, after the nightly run
+SEARCH_SLICE_S = 600  # one child process; between slices the dashboard's requests get their turn
+SEARCH_WINDOW = timedelta(hours=6)  # a busy server postpones slices, but not into the next night
+SEARCH_MAX_LOAD = 1.5  # per CPU core, 5 min average: above it the search waits, trading needs the server
+HISTORY_JOB = ["-m", "services.lab.history_job"]
+HISTORY_TIMEOUT_S = 1800
+HISTORY_EVERY_S = 6 * 3600
+HISTORY_FIRST_S = 120  # after a start
 PARTS = ["1", "2"]  # each stage of the nightly run gets its own TIMEOUT_S
 
 
@@ -53,6 +64,10 @@ class LabService:
         self.Session = make_sessionmaker(make_engine(self.cfg.database_url))
         self.job = job or JOB
         self.prop_job = PROP_JOB
+        self.search_job = SEARCH_JOB
+        self.history_job = HISTORY_JOB
+        self.search_left = 0.0  # seconds of search still to do
+        self.search_until = datetime.now(UTC)
         self.timeout = timeout
         self.load = load or live_set.load_results
         self.status: dict[str, Any] = {}
@@ -201,6 +216,61 @@ class LabService:
         await self.bus.r.delete(run_state.PROP_REQUEST)  # pressed again while it ran
         log.info("prop_simulation_finished", state=st["state"], error=st.get("error"))
 
+    def plan_search(self) -> None:
+        self.search_left, self.search_until = float(SEARCH_BUDGET_S), datetime.now(UTC) + SEARCH_WINDOW
+
+    async def search_slice(self) -> None:
+        """One slice of the night search; it goes on from the last one. Finds are only stored and shown."""
+        if datetime.now(UTC) >= self.search_until:
+            self.search_left = 0
+            return
+        if os.getloadavg()[1] > SEARCH_MAX_LOAD * (os.cpu_count() or 1):
+            return
+        t0 = datetime.now(UTC)
+        st: dict[str, Any] = {"state": "running", "progress": 0, "step": "запуск", "started_at": t0.isoformat()}
+        await self.bus.set_json(run_state.SEARCH_STATUS, st)
+        budget = min(self.search_left, SEARCH_SLICE_S)
+        try:
+            # a slice finishes the cell it started; the limit is there for a job that hangs
+            st |= await self.run_small(self.search_job, budget * 3 + 600, run_state.SEARCH_STATUS, st,
+                                       json.dumps({"budget_s": budget}).encode())
+            finds = st.pop("finds", [])
+            if finds:
+                async with self.Session() as s:
+                    await lab_search.remember(s, finds)
+                    await s.commit()
+        except Exception as e:
+            st |= {"state": "error", "error": str(e)[:300]}
+        now = datetime.now(UTC)
+        self.search_left -= max((now - t0).total_seconds(), 1.0)
+        if st["state"] == "error" or st.get("finished"):
+            self.search_left = 0
+        st["finished_at"] = now.isoformat()
+        await self.bus.set_json(run_state.SEARCH_STATUS, st)
+        log.info("search_slice_finished", state=st["state"], tried=st.get("tried"), error=st.get("error"))
+
+    async def keep_history(self) -> None:
+        """Beside the tests, not between them: it mostly waits for the exchange, and the first round takes minutes."""
+        await asyncio.sleep(HISTORY_FIRST_S)
+        while True:
+            try:
+                await self.update_history()
+            except Exception as e:
+                log.error("market_history_failed", error=str(e))
+            await asyncio.sleep(HISTORY_EVERY_S)
+
+    async def update_history(self) -> None:
+        """Funding and liquidations for future strategies (swarm_core.lab.market_history)."""
+        st: dict[str, Any] = {"state": "running", "started_at": datetime.now(UTC).isoformat()}
+        await self.bus.set_json(run_state.HISTORY_STATUS, st)
+        try:
+            st |= await self.run_small(self.history_job, HISTORY_TIMEOUT_S, run_state.HISTORY_STATUS, st)
+        except Exception as e:
+            st |= {"state": "error", "error": str(e)[:300]}
+        st["finished_at"] = datetime.now(UTC).isoformat()
+        await self.bus.set_json(run_state.HISTORY_STATUS, st)
+        log.info("market_history_updated", state=st["state"], error=st.get("error"))
+
     async def run_small(self, job: list[str], limit_s: float, key: str, st: dict[str, Any],
                         payload: bytes = b"") -> dict[str, Any]:
         """A short job in a low-priority child process; its `@{json}` lines go into the status under `key`."""
@@ -237,7 +307,6 @@ class LabService:
     @staticmethod
     def kill(proc: asyncio.subprocess.Process) -> None:
         """The job and its workers: they share the job's process group."""
-        import os
         import signal
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -246,11 +315,16 @@ class LabService:
         self.status = await self.bus.get_json(run_state.STATUS) or {"state": "never"}
         if self.status.get("state") == "running":
             await self.put(state="error", error="прогон прерван перезапуском сервиса", step=None)
+        for key in (run_state.SEARCH_STATUS, run_state.HISTORY_STATUS):
+            st = await self.bus.get_json(key)
+            if st and st.get("state") == "running":  # cut off by a restart
+                await self.bus.set_json(key, st | {"state": "error", "error": "прервано перезапуском сервиса"})
         await self.add_passed()  # first start: remembers the reports that exist; later: a run that was not finished
         due = next_run(datetime.now(UTC))
         await self.put(next_run_at=due.isoformat())
         beat = asyncio.create_task(self.beat())
         watch = asyncio.create_task(self.watch_live())
+        history = asyncio.create_task(self.keep_history())
         log.info("lab_ready", next_run=due.isoformat())
         try:
             while True:
@@ -270,12 +344,18 @@ class LabService:
                         await self.put(state="error", error=str(e)[:400], step=None)
                     await self.bus.r.delete(run_state.REQUEST)  # pressed again while it ran
                     await self.prop_simulation()
+                    self.plan_search()
                     due = next_run(datetime.now(UTC))
                     await self.put(next_run_at=due.isoformat())
+                elif await self.bus.r.getdel(run_state.SEARCH_REQUEST):
+                    self.plan_search()
+                elif self.search_left > 0:
+                    await self.search_slice()
                 await asyncio.sleep(POLL_S)
         finally:
             beat.cancel()
             watch.cancel()
+            history.cancel()
 
 
 def main() -> None:

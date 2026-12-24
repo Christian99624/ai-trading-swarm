@@ -3,6 +3,7 @@ import type {
   AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
+import type { LabSearch, MarketHistory } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -122,6 +123,9 @@ export const api = {
     req<{ auto_add: boolean }>("/lab/settings", { method: "PUT", body: JSON.stringify({ auto_add }) }),
   labRun: () => req<LabRun>("/lab/run"),
   labStart: () => req<unknown>("/lab/run", { method: "POST" }),
+  labSearch: () => req<LabSearch>("/lab/search"),
+  labSearchRun: () => req<unknown>("/lab/search/run", { method: "POST" }),
+  marketHistory: () => req<MarketHistory>("/lab/market-history"),
   labPaper: () => req<LabPaperTrade[]>("/lab/paper"),
   analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   liveVsLab: (days: number) => req<LiveVsLab>(`/analytics/live-vs-lab?days=${days}`),

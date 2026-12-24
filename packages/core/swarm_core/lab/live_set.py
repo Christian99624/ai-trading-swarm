@@ -107,9 +107,10 @@ def _entry(row: StrategyRow, cfg: Settings) -> dict[str, Any] | None:
 
 
 async def entries(s: Any, cfg: Settings) -> dict[str, dict[str, Any]]:
-    from swarm_core.lab import builder
+    from swarm_core.lab import builder, search
 
     await builder.sync(s)  # strategies from the dashboard's builder join the registry of this process
+    await search.sync(s)  # and so do the finds of the night search
     rows = (await s.scalars(select(StrategyRow).where(StrategyRow.code.like(f"{PREFIX}%"))
                             .order_by(StrategyRow.code))).all()
     return {e["code"]: e for r in rows if (e := _entry(r, cfg))}
@@ -137,7 +138,8 @@ def check_symbols(symbols: list[str], result: dict[str, Any], cfg: Settings) -> 
 
 
 async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timeframe: str | None, actor: str,
-              symbols: list[str] | None = None, risk_mult: float | None = None) -> dict[str, Any]:
+              symbols: list[str] | None = None, risk_mult: float | None = None,
+              hl_risk_mult: float | None = None) -> dict[str, Any]:
     cls = REGISTRY.get(code)
     if cls is None:
         raise LiveSetError("неизвестная стратегия")
@@ -156,6 +158,8 @@ async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timef
                   "added_at": datetime.now(UTC).isoformat()}
     if risk_mult is not None:
         row.params["risk_mult"] = risk_mult  # share of the account's risk per trade, e.g. 0.25 for a trial run
+    if hl_risk_mult is not None:
+        row.params["hl_risk_mult"] = hl_risk_mult  # the same share on Hyperliquid, which has its own risk per trade
     row.is_enabled, row.disabled_reason = True, None
     s.add(AuditLogRow(actor=actor, action="lab_strategy_add", target=row.code, before=before,
                       after={"params": row.params, "verdict": result["verdict"]}))
@@ -210,8 +214,8 @@ async def auto_add(s: Any, cfg: Settings, load: Any = load_results) -> list[dict
               for r in docs[k]["strategies"] if r["verdict"] == "PASS"]
     # a strategy that passed on several timeframes trades the one with the best out-of-sample Sharpe
     for r, tf in sorted(passed, key=lambda x: -(x[0].get("out_of_sample", {}).get("sharpe") or 0)):
-        if r["code"].startswith("cb_") or await s.get(StrategyRow, PREFIX + r["code"]) is not None:
-            # builder strategies go to trading only by the user's own «+»
+        if r["code"].startswith(("cb_", "as_")) or await s.get(StrategyRow, PREFIX + r["code"]) is not None:
+            # builder strategies and finds of the night search go to trading only by the user's own «+»
             continue
         try:
             out.append(await add(s, cfg, r["code"], r, timeframe=tf, actor="agent:lab"))

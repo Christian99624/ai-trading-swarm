@@ -15,6 +15,7 @@ from swarm_core.config.settings import get_settings
 from swarm_core.db.models import AuditLogRow, DecisionRow, PositionRow
 from swarm_core.lab import live_set
 from swarm_core.lab import run_state as lab_run
+from swarm_core.lab import search as lab_search
 from swarm_core.lab.runner import TEST_TFS, results_path
 from swarm_core.lab.strategies import REGISTRY
 
@@ -136,8 +137,12 @@ async def live_add(body: LiveAdd) -> dict[str, Any]:
         raise HTTPException(404, "стратегии нет в отчёте лаборатории")
     try:
         async with Session() as s:
+            share = None
+            if code.startswith(lab_search.PREFIX):  # a find of the night search starts on trial, on Hyperliquid too
+                await lab_search.sync(s)
+                share = lab_search.TRIAL_RISK
             e = await live_set.add(s, get_settings(), code, res, timeframe=body.timeframe, actor="user",
-                                   symbols=body.symbols)
+                                   symbols=body.symbols, risk_mult=share, hl_risk_mult=share)
             await s.commit()
     except live_set.LiveSetError as err:
         raise HTTPException(409, str(err)) from None
@@ -218,3 +223,41 @@ async def run_start() -> dict[str, Any]:
         s.add(AuditLogRow(actor="user", action="lab_run", target="lab", before={}, after={}))
         await s.commit()
     return {"requested": True}
+
+
+# ---- night search and the data collected for future strategies --------------------------------------------
+
+
+def _report(name: str) -> dict[str, Any] | None:
+    p = Path(results_path(None)).parent / name
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+@router.get("/search")
+async def search() -> dict[str, Any]:
+    """The night search (services/lab/search_job.py): what was tried, what held, and whether it runs now."""
+    st = await bus.get_json(lab_run.SEARCH_STATUS) or {"state": "never"}
+    async with Session() as s:
+        live = [c for c in await live_set.entries(s, get_settings()) if c.startswith(lab_search.PREFIX)]
+    return {"run": {k: st.get(k) for k in ("state", "progress", "step", "error", "finished_at")} | {
+                "available": bool(await bus.r.exists(lab_run.ALIVE)),
+                "requested": bool(await bus.r.exists(lab_run.SEARCH_REQUEST))},
+            "report": _report("search.json"), "live": live, "trial_risk": lab_search.TRIAL_RISK}
+
+
+@router.post("/search/run", status_code=202)
+async def search_run() -> dict[str, Any]:
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.SEARCH_STATUS) or {}
+    # the lab does one job at a time: during the nightly run the request waits for its end
+    if st.get("state") == "running" or not await bus.r.set(lab_run.SEARCH_REQUEST, "user", nx=True, ex=43_200):
+        raise HTTPException(409, "поиск уже идёт")
+    return {"requested": True}
+
+
+@router.get("/market-history")
+async def market_history() -> dict[str, Any]:
+    """Funding and liquidations collected so far (services/lab/history_job.py)."""
+    st = await bus.get_json(lab_run.HISTORY_STATUS) or {"state": "never"}
+    return {"run": {k: st.get(k) for k in ("state", "error", "finished_at")}, "report": _report("market-history.json")}
