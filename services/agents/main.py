@@ -16,8 +16,9 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 import httpx
@@ -29,12 +30,15 @@ from swarm_core.adapters.binance.client import BinanceFutures
 from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
+from swarm_core.agents.entry import WIDE_SETUPS
+from swarm_core.agents.exit import near_target
 from swarm_core.agents.llm import LLMClient
+from swarm_core.agents.portfolio import SAME_SIDE_GAP_S
 from swarm_core.agents.positioning import OI_CHANGE_ROWS, PERIOD, POS_WINDOW, latest, positioning_z, to_period
 from swarm_core.agents.registry import ORCHESTRATOR, build_agents
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
-from swarm_core.config.settings import get_settings
+from swarm_core.config.settings import Settings, get_settings
 from swarm_core.db.models import (
     Account,
     AgentMessageRow,
@@ -76,6 +80,7 @@ STUCK_SUBMITTED = timedelta(hours=24)  # a submitted order with no order row and
 ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
 LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
 BTC = "BTCUSDT"  # the market leader for the Portfolio Agent
+EARLY_RETRY = timedelta(minutes=2)  # an early take that did not shrink the position by then is sent again
 STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
 STRATEGIES = {
     "trend_pullback": "Откат по тренду к EMA21",
@@ -97,6 +102,25 @@ def pending_ttl(valid_until: str | None, now: datetime | None = None) -> int:
         return 3600
     left = (datetime.fromisoformat(valid_until) - (now or datetime.now(UTC))).total_seconds()
     return max(3600, int(left) + 3600)
+
+
+def entry_qty(order: OrderRow | None, pos: PositionRow) -> Decimal:
+    """Size the trade was opened with. After a partial close the position row holds only what was left of it, and R
+    counted from that comes out too high."""
+    return max((order.filled_qty if order is not None else None) or Decimal(0), pos.qty)
+
+
+def early_part(cfg: Settings, strategy: str | None) -> Decimal:
+    """Share of a new trade of this strategy to close early; 1 = the whole trade."""
+    return cfg.early_take_part if cfg.early_take_scope == "all" or strategy in WIDE_SETUPS else Decimal(0)
+
+
+def early_done(m: dict[str, Any], qty: Decimal, now: datetime) -> bool:
+    """The early take was sent: the position is smaller than at that moment, or the order is still on its way."""
+    sent = m.get("early_sent")
+    if not sent:
+        return False
+    return qty < Decimal(sent["qty"]) or now - datetime.fromisoformat(sent["at"]) < EARLY_RETRY
 
 
 def _f(x: Decimal | None) -> float:
@@ -209,6 +233,14 @@ class AgentsService:
         return [{"symbol": p.symbol, "side": "long" if p.side == "buy" else "short",
                  "age_s": (now - p.closed_at).total_seconds()} for p in rows]
 
+    async def last_entries(self, s, now: datetime, account_id: str) -> dict[str, float]:
+        """Seconds since the swarm's latest entry on this account per side, within the pause of the Portfolio Agent."""
+        rows = (await s.execute(select(PositionRow.side, func.max(PositionRow.opened_at)).where(
+            PositionRow.account_id == uuid.UUID(account_id), PositionRow.venue == self.venue,
+            PositionRow.source.like("agent:%"),
+            PositionRow.opened_at >= now - timedelta(seconds=SAME_SIDE_GAP_S)).group_by(PositionRow.side))).all()
+        return {"long" if side == "buy" else "short": (now - at).total_seconds() for side, at in rows}
+
     async def inflight(self, positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Orders sent but not yet in the portfolio, as positions: decisions on one 5m close run a second apart,
         before the fills reach the portfolio, so without them the Hedge Agent let three correlated breakouts
@@ -253,6 +285,7 @@ class AgentsService:
                     peers[psym] = [b.close for b in await self.bars(s, psym, "1h", 101)]
             stats = await self.strategy_stats(s)
             stops = await self.recent_stops(s, now)
+            entries = await self.last_entries(s, now, pf["account_id"]) if pf else {}
             positioning = await self.positioning(s, symbol, now)
         book_raw = await self.bus.get_json(S.book_key(self.venue, symbol))
         book = OrderBook.model_validate(book_raw) if book_raw else None
@@ -265,7 +298,7 @@ class AgentsService:
             liquidations={side: Decimal(v or 0) for side, v in liq_rows},
             equity=Decimal(pf["equity"]) if pf else Decimal(0), positions=positions, peer_closes=peers,
             news=self.news, risk_per_trade=await self.risk_per_trade(pf["account_id"] if pf else None),
-            strategy_stats=stats, memory=memory, recent_stops=stops,
+            strategy_stats=stats, memory=memory, recent_stops=stops, last_entry_s=entries,
             setup_risk_mult=self.cfg.setup_risk_mult, setup_risk=self.cfg.setup_risk,
             setup_max_cost_r=self.cfg.setup_max_cost_r,
             htf=await self.htf_trend(symbol, now),
@@ -599,6 +632,8 @@ class AgentsService:
             ops = await run_pipeline(await self.enabled_agents(), ctx)
             d = consensus(ops, ctx.instrument.lot_size, self.cfg.consensus_threshold,
                           lab_standalone=self.cfg.lab_mode == "standalone")
+            if d.levels and early_part(self.cfg, d.strategy) >= 1:
+                d = replace(d, levels=near_target(d.levels, self.cfg.early_take_r, ctx.instrument.tick_size))
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:
@@ -744,6 +779,11 @@ class AgentsService:
         if status in ("filled", "partially_filled") and ev.get("avg_price"):
             managed = meta | {"entry": ev["avg_price"], "stop_loss": meta["initial_stop"],
                               "opened_at": datetime.now(UTC).isoformat(), "client_order_id": coid}
+            part = early_part(self.cfg, meta["strategy"])
+            if 0 < part < 1:
+                managed["early_take"] = {"r": str(self.cfg.early_take_r), "part": str(part)}
+            elif part >= 1:
+                managed["fixed_target"] = True  # the near target is the plan, not a trade of the old rules
             await self.bus.set_json(S.managed_key(meta["venue"], meta["symbol"]), managed)
             await self._set_decision(meta["decision_id"], "executed")
             await self.bus.r.delete(f"agents:pending:{coid}")
@@ -789,6 +829,10 @@ class AgentsService:
     async def exit_step(self, key: str, m: dict[str, Any]) -> None:
         now = datetime.now(UTC)
         async with self.lock:
+            # read again under the lock: another pass may have sent the early take while this one was waiting
+            m = await self.bus.get_json(key)
+            if m is None:
+                return
             ctx = await self.context(m["symbol"], now)
             if ctx is None:
                 return
@@ -798,7 +842,8 @@ class AgentsService:
                     PositionRow.closed_at.is_(None)))
             if prow is None:
                 return
-            ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None}
+            ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None,
+                               "early_done": early_done(m, prow.qty, now)}
             if str(m.get("strategy", "")).startswith("lab:"):
                 ctx.lab = {"exit": await self.lab_exit(m, now, ctx.bars.get("5m"))}
             o = await self.agents["exit"].run(ctx)
@@ -816,21 +861,29 @@ class AgentsService:
                                           content={"stop_loss": str(new), "rationale": o.rationale}))
                     await s.commit()
                 await self.bus.set_json(key, m | {"stop_loss": str(new)})
-            elif action == "close":
+            elif action in ("close", "reduce"):
                 acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
                 if acc is None:
                     return
+                qty = prow.qty
+                if action == "reduce":
+                    lot, least = ctx.instrument.lot_size, ctx.instrument.min_qty
+                    qty = (prow.qty * Decimal(o.data["part"]) / lot).to_integral_value(ROUND_DOWN) * lot
+                    if qty <= 0 or qty < least or prow.qty - qty < least:
+                        return  # too small to split: the whole position runs to its target
+                    # written before the order goes: this runs again within a second, on the next coin's candle
+                    await self.bus.set_json(key, m | {"early_sent": {"at": now.isoformat(), "qty": str(prow.qty)}})
                 order = OrderRequest(account_id=uuid.UUID(acc.decode()), venue=m["venue"], symbol=m["symbol"],
                                      side=Side.SELL if prow.side == "buy" else Side.BUY, type=OrderType.MARKET,
-                                     qty=prow.qty, reduce_only=True, source="agent:exit",
+                                     qty=qty, reduce_only=True, source="agent:exit",
                                      decision_id=uuid.UUID(m["decision_id"]))
                 async with self.Session() as s:
                     s.add(AgentMessageRow(decision_id=uuid.UUID(m["decision_id"]), from_agent="exit",
-                                          to_agent="risk_engine", kind="close",
+                                          to_agent="risk_engine", kind=action,
                                           content={"reason": o.data.get("reason"), "rationale": o.rationale}))
                     await s.commit()
                 await self.bus.publish(S.ORDER_REQUESTS, order, kind="order")
-            if action in ("move_stop", "close"):
+            if action in ("move_stop", "close", "reduce"):
                 await self.bus.publish(S.AGENT_ACTIONS, {
                     "decision_id": m["decision_id"], "venue": m["venue"], "symbol": m["symbol"], "agent": "exit",
                     "action": action, "rationale": o.rationale, "data": o.data, "ts": now.isoformat()}, kind="exit")
@@ -848,7 +901,8 @@ class AgentsService:
                     await self.bus.r.delete(key)  # never filled into a position; stop tracking
                 return
             net = prow.realized_pnl - prow.fees
-            risk = abs(Decimal(m["entry"]) - Decimal(m["initial_stop"])) * prow.qty
+            order = await s.scalar(select(OrderRow).where(OrderRow.client_order_id == m.get("client_order_id")))
+            risk = abs(Decimal(m["entry"]) - Decimal(m["initial_stop"])) * entry_qty(order, prow)
             r_mult = (net / risk).quantize(Decimal("0.0001")) if risk else Decimal(0)
             await s.execute(update(DecisionRow).where(DecisionRow.id == uuid.UUID(m["decision_id"])).values(
                 closed_at=prow.closed_at, realized_pnl=net, r_multiple=r_mult, status="closed"))
@@ -933,7 +987,7 @@ class AgentsService:
                 if prow is not None and prow.closed_at is not None and not mine:
                     stop = order.stop_loss if order is not None else None
                     net = prow.realized_pnl - prow.fees
-                    risk = abs(prow.avg_entry - stop) * prow.qty if stop is not None else Decimal(0)
+                    risk = abs(prow.avg_entry - stop) * entry_qty(order, prow) if stop is not None else Decimal(0)
                     d.status, d.closed_at, d.realized_pnl = "closed", prow.closed_at, net
                     d.r_multiple = (net / risk).quantize(Decimal("0.0001")) if risk else None
                     done["closed"] += 1
