@@ -19,6 +19,7 @@ from uuid import UUID
 
 import structlog
 from sqlalchemy import select
+from swarm_core import stall
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
@@ -231,7 +232,7 @@ class RiskService:
 
 def main() -> None:
     setup_logging("risk")
-    asyncio.run(RiskService().run())
+    stall.run(RiskService().run())
 
 
 if __name__ == "__main__":

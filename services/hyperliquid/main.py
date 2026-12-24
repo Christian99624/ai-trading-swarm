@@ -27,6 +27,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select
+from swarm_core import stall
 from swarm_core.accounts import keybox
 from swarm_core.accounts.hl_limits import LIMITS, MARGIN_USE, as_settings, parse_limits
 from swarm_core.adapters.hyperliquid import HyperliquidClient, HyperliquidError
@@ -630,7 +631,7 @@ class HyperliquidFollower:
 
 def main() -> None:
     setup_logging("hyperliquid")
-    asyncio.run(HyperliquidFollower().run())
+    stall.run(HyperliquidFollower().run())
 
 
 if __name__ == "__main__":

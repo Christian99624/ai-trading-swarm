@@ -30,6 +30,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select
+from swarm_core import stall
 from swarm_core.adapters.bybit.demo import BybitDemoClient, BybitDemoError
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
@@ -778,7 +779,7 @@ class HyroFollower:
 
 def main() -> None:
     setup_logging("prop_hyro")
-    asyncio.run(HyroFollower().run())
+    stall.run(HyroFollower().run())
 
 
 if __name__ == "__main__":

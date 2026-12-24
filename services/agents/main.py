@@ -24,6 +24,7 @@ import httpx
 import structlog
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from swarm_core import stall
 from swarm_core.adapters.base import MarketDataAdapter
 from swarm_core.adapters.binance.client import BinanceFutures
 from swarm_core.adapters.bybit.client import BybitLinear
@@ -982,7 +983,7 @@ class AgentsService:
 
 def main() -> None:
     setup_logging("agents")
-    asyncio.run(AgentsService().run())
+    stall.run(AgentsService().run())
 
 
 if __name__ == "__main__":

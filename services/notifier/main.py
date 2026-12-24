@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import structlog
 from sqlalchemy import func, select, text
+from swarm_core import stall
 from swarm_core.accounts.demo_key import expiry_date
 from swarm_core.adapters.bybit.demo import BybitDemoClient
 from swarm_core.analytics import weekly
@@ -568,7 +569,7 @@ class Notifier:
 
 def main() -> None:
     setup_logging("notifier")
-    asyncio.run(Notifier().run())
+    stall.run(Notifier().run())
 
 
 if __name__ == "__main__":

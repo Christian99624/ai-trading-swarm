@@ -15,6 +15,7 @@ from functools import partial
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
+from swarm_core import stall
 from swarm_core.adapters.base import MarketDataAdapter
 from swarm_core.adapters.binance.client import BinanceFutures
 from swarm_core.adapters.bybit.client import BybitLinear
@@ -299,7 +300,7 @@ class MarketDataService:
 
 def run_venues(venues: list[str]) -> None:
     setup_logging("market_data")
-    asyncio.run(MarketDataService().run(venues))
+    stall.run(MarketDataService().run(venues))
 
 
 def main() -> None:
