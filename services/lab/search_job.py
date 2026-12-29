@@ -19,6 +19,7 @@ from typing import Any
 import pandas as pd
 from swarm_core.config.settings import get_settings
 from swarm_core.lab import data as D
+from swarm_core.lab import market_history as H
 from swarm_core.lab import runner as R
 from swarm_core.lab import search as Q
 from swarm_core.lab import validation as V
@@ -54,7 +55,8 @@ def load_coins(symbols: list[str], end: pd.Timestamp) -> dict[str, Any]:
             f = D.load(s, "5m")
         except FileNotFoundError:  # added to the lab since the last nightly download
             continue
-        out[s] = Q.coin_data(f[(f.index >= R.START - pd.Timedelta(days=400)) & (f.index < end)])
+        out[s] = Q.coin_data(f[(f.index >= R.START - pd.Timedelta(days=400)) & (f.index < end)],
+                             funding=H.load_funding(s))
     if not out:
         raise RuntimeError("нет свечей: сначала нужен ночной прогон лаборатории")
     return out

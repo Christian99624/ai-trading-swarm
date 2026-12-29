@@ -80,6 +80,7 @@ class Data:
     def __init__(self, base: pd.DataFrame, base_tf: str = "5m", frames: dict[str, pd.DataFrame] | None = None):
         self.base_tf = base_tf
         self._f: dict[str, pd.DataFrame] = {base_tf: base, **(frames or {})}
+        self.funding: pd.Series | None = None  # settled rates by settlement time, for strategies that need them
 
     def get(self, tf: str) -> pd.DataFrame:
         if tf not in self._f:
@@ -129,6 +130,7 @@ class LabStrategy:
     # True: live, a market entry becomes a limit at the signal close for the next bar (maker fee instead of
     # taker; backtested on 2024-26: same trades, 0-6% unfilled, higher PF for every strategy that sets it)
     limit_entry: ClassVar[bool] = False
+    needs_funding: ClassVar[bool] = False  # reads Data.funding
 
     def pending(self, data: Data) -> list[Order]:
         """Stop/limit orders that would rest during the bar after the last closed one (live trading of strategies

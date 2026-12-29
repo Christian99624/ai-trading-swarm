@@ -35,6 +35,7 @@ from sqlalchemy import select
 
 from swarm_core.db.models import SystemState
 from swarm_core.lab import builder as B
+from swarm_core.lab import funding as F
 from swarm_core.lab import runner as R
 from swarm_core.lab import validation as V
 from swarm_core.lab.base import Data, LabStrategy, Plan
@@ -130,8 +131,16 @@ def _space(family: str) -> tuple[str, tuple[str, ...], dict[str, list[Any]]]:
     if family in BASES:
         title, tfs = BASES[family]
         return title, tfs, BASE_GRID
+    if family in F.FAMILIES:
+        title, grid = F.FAMILIES[family]
+        return title, F.TFS, grid
     title, grid = RULES[family]
     return title, RULE_TFS, grid
+
+
+def _variants(family: str, tf: str) -> list[Candidate]:
+    grid = _space(family)[2]
+    return [Candidate.of(family, tf, dict(zip(grid, v, strict=True))) for v in itertools.product(*grid.values())]
 
 
 def cells() -> dict[str, list[Candidate]]:
@@ -139,13 +148,15 @@ def cells() -> dict[str, list[Candidate]]:
     the search goes on where it stopped."""
     out: dict[str, list[Candidate]] = {}
     for family in (*BASES, *RULES):
-        _, tfs, grid = _space(family)
-        for tf in tfs:
-            combos = [dict(zip(grid, v, strict=True)) for v in itertools.product(*grid.values())]
-            cs = [Candidate.of(family, tf, c) for c in combos]
+        for tf in _space(family)[1]:
+            cs = _variants(family, tf)
             out[cs[0].cell] = cs
     keys = sorted(out)
     random.Random(7).shuffle(keys)
+    for family, tf in itertools.product(F.FAMILIES, F.TFS):  # added 29.12.2026, after the first cells were tried
+        cs = _variants(family, tf)
+        out[cs[0].cell] = cs
+        keys.append(cs[0].cell)
     return {k: out[k] for k in keys}
 
 
@@ -176,6 +187,8 @@ def title(c: Candidate) -> str:
         bits.append(f"EMA{p['slow']}")
     if c.family == "rsi":
         bits.append(f"уровень {p['level']}")
+    if c.family in F.FAMILIES:
+        bits.append(f"фандинг {p['z']:g}σ" + (f" за {p['days']} дн." if "days" in p else f", канал {p['n']}"))
     if p.get("adx"):
         bits.append(f"ADX > {p['adx']}")
     bits.append(f"стоп ×{p['stop_k']:g}" if "stop_k" in p else f"стоп {p['stop']:g} ATR")
@@ -267,6 +280,9 @@ def compile_candidate(c: Candidate) -> type[LabStrategy]:
     if c.family in BASES:
         cls = _base_variant(c)
         cls.variant_of = c.family
+    elif c.family in F.FAMILIES:
+        cls = F.variant(c.id, c.family, c.timeframe, c.p, daily_trend)
+        cls.variant_of = None
     else:
         cls = B.compile_spec(c.id, _spec(c))
         cls.variant_of = None
@@ -278,17 +294,21 @@ def compile_candidate(c: Candidate) -> type[LabStrategy]:
 # ---- judging ------------------------------------------------------------------------------------------------
 
 
-def coin_data(base: pd.DataFrame, tfs: tuple[str, ...] = TFS) -> Data:
+def coin_data(base: pd.DataFrame, tfs: tuple[str, ...] = TFS, funding: pd.Series | None = None) -> Data:
     """Candles of one coin on the search timeframes, without the 5m series they come from."""
     from swarm_core.lab.data import resample
 
     frames = {tf: resample(base, tf) for tf in tfs}
-    return Data(frames[tfs[0]], tfs[0], frames)
+    out = Data(frames[tfs[0]], tfs[0], frames)
+    out.funding = funding
+    return out
 
 
 def upto(d: Data, end: pd.Timestamp) -> Data:
     cut = {k: f.iloc[: int(f.index.searchsorted(end))] for k, f in d._f.items()}  # views, not copies
-    return Data(cut[d.base_tf], d.base_tf, cut)
+    out = Data(cut[d.base_tf], d.base_tf, cut)
+    out.funding = d.funding[d.funding.index < end] if d.funding is not None else None
+    return out
 
 
 def trades_of(cls: type[LabStrategy], coins: dict[str, Data], costs: Costs | None = None) -> list[TradeRec]:

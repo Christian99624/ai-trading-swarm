@@ -55,6 +55,8 @@ def blocker(cls: type[LabStrategy], timeframe: str | None = None) -> str | None:
     if cls.sizing != "risk":
         twin = f"{cls.code}_stop"
         return "у стратегии нет стопа" + (f", добавьте вариант со стопом: {twin}" if twin in REGISTRY else "")
+    if cls.needs_funding:
+        return "агенты пока не получают историю фандинга, эта стратегия только для проверки"
     if cls.exits.trailing:
         return "трейлинг-стоп стратегии в торговле не поддерживается"
     if cls.code.startswith(("sa_", "smc_")) and not cls.live_limits:
