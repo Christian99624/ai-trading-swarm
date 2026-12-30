@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { DemoVsTest } from "@/components/DemoVsTest";
 import { EquityDaily } from "@/components/EquityDaily";
+import { HandsOff } from "@/components/HandsOff";
 import { WeeklyReport } from "@/components/WeeklyReport";
 import { TradeJournal } from "@/components/TradeJournal";
 import { api } from "@/lib/api";
@@ -48,7 +49,7 @@ const dur = (s: number | null) => {
   return s < 86400 ? `${(s / 3600).toFixed(1)}ч` : `${(s / 86400).toFixed(1)}д`;
 };
 
-const TABS = [["overview", "Обзор"], ["weekly", "Недельный отчёт"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
+const TABS = [["overview", "Обзор"], ["weekly", "Недельный отчёт"], ["daily", "Капитал по дням"], ["strategies", "Демо против теста"], ["hands", "Ручные закрытия"], ["trades", "Сделки"], ["positions", "Открытые позиции"],
   ["decisions", "Решения агентов"]] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -109,7 +110,7 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
           {err && <span className="text-down text-[11px]">{err}</span>}
           {tab !== "weekly" && <>
             <Seg items={PERIODS} value={days} onChange={setDays} />
-            <Seg items={SOURCES} value={source} onChange={setSource} />
+            {tab !== "hands" && <Seg items={SOURCES} value={source} onChange={setSource} />}
           </>}
         </div>,
       )}
@@ -171,6 +172,8 @@ export function AnalyticsPanel({ hero, positions, decisions }: {
         {tab === "daily" && <EquityDaily days={days} />}
 
         {tab === "weekly" && <WeeklyReport />}
+
+        {tab === "hands" && <HandsOff days={days} />}
 
         {tab === "trades" && (
           <div className="grid grid-cols-1 gap-4">
