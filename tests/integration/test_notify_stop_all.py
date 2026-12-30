@@ -72,6 +72,19 @@ async def test_stop_all_waits_for_prop_and_hyperliquid(stack, monkeypatch):
     assert (r["prop_before"], r["prop_left"]) == (2, 0)
 
 
+async def test_stop_all_says_when_an_exchange_does_not_answer(stack):
+    """A status without a link has no positions: they are unknown, not zero."""
+    bus, client, exe = stack
+    await bus.set_json("hyro:status", {"enabled": True, "ok": False, "error": "10016 Internal System Error"})
+    await bus.set_json("hl:status", {"enabled": True, "ok": False, "error": "timeout"})
+    await bus.r.hset("hl:open_trades", "ETHUSDT", "{}")
+    pre = (await client.get("/api/v1/system/stop-all")).json()
+    assert (pre["hyperliquid"], pre["offline"]) == (1, ["prop", "hyperliquid"])
+    key = S.portfolio_key((await bus.r.get(S.DEFAULT_ACCOUNT)).decode())
+    await bus.set_json(key, await bus.get_json(key) | {"ts": "2026-12-23T10:25:00+00:00"})
+    assert (await client.get("/api/v1/system/stop-all")).json()["offline"] == ["demo", "prop", "hyperliquid"]
+
+
 async def test_notifications_entry_exit_and_summary(stack, monkeypatch):
     bus, client, exe = stack
     sent = []

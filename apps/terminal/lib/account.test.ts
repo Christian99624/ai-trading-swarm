@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { followerOrders, followerPosition, hlFigures } from "./account";
+import { followerOrders, followerPosition, hlFigures, hyroFigures, noLink } from "./account";
+import { num, signed } from "./format";
 import type { HlStatus, HyroStatus } from "./types";
 
 const act = (kind: string, detail: string, ok = true, symbol = "BTCUSDT") =>
@@ -27,6 +28,15 @@ describe("prop account on the chart", () => {
     const f = hlFigures({ enabled: true, ok: true, equity: "90", base: "100", daily_loss_pct: "25", max_loss_pct: "25",
       day: { start: "120", floor: "90", hit: true } } as HlStatus);
     expect(f).toMatchObject({ dayPnl: -30, dailyUsed: 0.25, dailyLimit: 0.25, ddUsed: 0.1, total: -10 });
+  });
+  it("does not turn a lost link into an empty account", () => {
+    const lost = { enabled: true, ok: false, error: "10016 Internal System Error" } as HyroStatus;
+    expect(noLink("hyro", lost)).toBe("нет связи с Bybit");
+    expect(noLink("hl", lost)).toBe("нет связи с Hyperliquid");
+    expect([noLink("hyro", st), noLink("hyro", null), noLink("hl", { enabled: false, ok: false })]).toEqual([null, null, null]);
+    expect(num(hyroFigures(lost).equity)).toBe("—");
+    expect(signed(hyroFigures(lost).dayPnl)).toBe("—");
+    expect(num(hlFigures(lost as unknown as HlStatus).equity)).toBe("—");
   });
   it("keeps only orders really sent for the coin, oldest first", () => {
     expect(followerOrders(st, "BTCUSDT").map((a) => a.detail)).toEqual(["ордер 1", "ордер 2"]);

@@ -8,7 +8,7 @@ import type { BybitDemoAction, HlStatus } from "@/lib/types";
 
 /** What the account is doing now, and whether that is fine. */
 export function hlState(st: HlStatus): [string, boolean] {
-  if (!st.ok) return ["нет связи", false];
+  if (!st.ok) return ["нет связи с Hyperliquid", false];
   if (st.halt) return ["остановлен", false];
   if (st.paused) return ["новые сделки выключены вами", false];
   if (st.kill_switch) return ["«Стоп всё» включён", false];
