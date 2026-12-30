@@ -18,25 +18,28 @@ import json
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 import httpx
 import structlog
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from swarm_core import stall
 from swarm_core.adapters.base import MarketDataAdapter
 from swarm_core.adapters.binance.client import BinanceFutures
 from swarm_core.adapters.bybit.client import BybitLinear
 from swarm_core.agents.base import AgentContext, AgentOpinion, NewsItem, Stance
 from swarm_core.agents.engine import consensus, run_pipeline
+from swarm_core.agents.entry import WIDE_SETUPS
+from swarm_core.agents.exit import near_target
 from swarm_core.agents.llm import LLMClient
 from swarm_core.agents.portfolio import SAME_SIDE_GAP_S
 from swarm_core.agents.positioning import OI_CHANGE_ROWS, PERIOD, POS_WINDOW, latest, positioning_z, to_period
 from swarm_core.agents.registry import ORCHESTRATOR, build_agents
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
-from swarm_core.config.settings import get_settings
+from swarm_core.config.settings import Settings, get_settings
 from swarm_core.db.models import (
     Account,
     AgentMessageRow,
@@ -62,6 +65,7 @@ from swarm_core.lab import builder as lab_builder
 from swarm_core.lab import live as lab_live
 from swarm_core.lab import live_set
 from swarm_core.lab import quality as lab_quality
+from swarm_core.lab import search as lab_search
 from swarm_core.lab.strategies import REGISTRY as LAB_REGISTRY
 from swarm_core.log import setup_logging
 from swarm_core.ml import live_filter as ml_filter
@@ -81,6 +85,7 @@ STUCK_SUBMITTED = timedelta(hours=24)  # a submitted order with no order row and
 ML_FILTER_LOG = "ml:filter:log"  # newest first, last 5000 scored signals
 LAB_5M_DAYS = 20  # 5m history for lab strategies below 1h: 5760 bars; sa_msb_ob_cf needs 14 days of ADR
 BTC = "BTCUSDT"  # the market leader for the Portfolio Agent
+EARLY_RETRY = timedelta(minutes=2)  # an early take that did not shrink the position by then is sent again
 STOPS_WINDOW_H = 6  # recent losing stops the Strategy Agent looks at
 STRATEGIES = {
     "trend_pullback": "Откат по тренду к EMA21",
@@ -108,6 +113,19 @@ def entry_qty(order: OrderRow | None, pos: PositionRow) -> Decimal:
     """Size the trade was opened with. After a partial close the position row holds only what was left of it, and R
     counted from that comes out too high."""
     return max((order.filled_qty if order is not None else None) or Decimal(0), pos.qty)
+
+
+def early_part(cfg: Settings, strategy: str | None) -> Decimal:
+    """Share of a new trade of this strategy to close early; 1 = the whole trade."""
+    return cfg.early_take_part if cfg.early_take_scope == "all" or strategy in WIDE_SETUPS else Decimal(0)
+
+
+def early_done(m: dict[str, Any], qty: Decimal, now: datetime) -> bool:
+    """The early take was sent: the position is smaller than at that moment, or the order is still on its way."""
+    sent = m.get("early_sent")
+    if not sent:
+        return False
+    return qty < Decimal(sent["qty"]) or now - datetime.fromisoformat(sent["at"]) < EARLY_RETRY
 
 
 def _f(x: Decimal | None) -> float:
@@ -598,9 +616,9 @@ class AgentsService:
         import pandas as pd
 
         code = m["strategy"].split(":", 1)[1]
-        if code not in LAB_REGISTRY and code.startswith(lab_builder.PREFIX):
-            async with self.Session() as s:
-                await lab_builder.sync(s)  # a builder strategy that has not been read since the restart
+        if code not in LAB_REGISTRY and code.startswith((lab_builder.PREFIX, lab_search.PREFIX)):
+            async with self.Session() as s:  # not read since the restart
+                await (lab_builder if code.startswith(lab_builder.PREFIX) else lab_search).sync(s)
         if code not in LAB_REGISTRY:
             return {"action": "hold", "reason": "стратегия не найдена"}
         tf = m.get("lab_timeframe") or LAB_REGISTRY[code].timeframe
@@ -644,6 +662,8 @@ class AgentsService:
             if rm is not None and d.status == "proposed":
                 # stored with the decision: Hyperliquid and the prop account size their copies by it
                 rm.data["risk_share"] = str(round(Decimal(rm.data["share"]) * d.size_mult, 4))
+            if d.levels and early_part(self.cfg, d.strategy) >= 1:
+                d = replace(d, levels=near_target(d.levels, self.cfg.early_take_r, ctx.instrument.tick_size))
             decision_id = uuid.uuid4()
             proposal: TradeProposalRow | None = None
             async with self.Session() as s:
@@ -790,6 +810,11 @@ class AgentsService:
         if status in ("filled", "partially_filled") and ev.get("avg_price"):
             managed = meta | {"entry": ev["avg_price"], "stop_loss": meta["initial_stop"],
                               "opened_at": datetime.now(UTC).isoformat(), "client_order_id": coid}
+            part = early_part(self.cfg, meta["strategy"])
+            if 0 < part < 1:
+                managed["early_take"] = {"r": str(self.cfg.early_take_r), "part": str(part)}
+            elif part >= 1:
+                managed["fixed_target"] = True  # the near target is the plan, not a trade of the old rules
             await self.bus.set_json(S.managed_key(meta["venue"], meta["symbol"]), managed)
             await self._set_decision(meta["decision_id"], "executed")
             await self.bus.r.delete(f"agents:pending:{coid}")
@@ -835,6 +860,10 @@ class AgentsService:
     async def exit_step(self, key: str, m: dict[str, Any]) -> None:
         now = datetime.now(UTC)
         async with self.lock:
+            # read again under the lock: another pass may have sent the early take while this one was waiting
+            m = await self.bus.get_json(key)
+            if m is None:
+                return
             ctx = await self.context(m["symbol"], now)
             if ctx is None:
                 return
@@ -844,7 +873,8 @@ class AgentsService:
                     PositionRow.closed_at.is_(None)))
             if prow is None:
                 return
-            ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None}
+            ctx.managed = m | {"stop_loss": str(prow.stop_loss) if prow.stop_loss is not None else None,
+                               "early_done": early_done(m, prow.qty, now)}
             if str(m.get("strategy", "")).startswith("lab:"):
                 ctx.lab = {"exit": await self.lab_exit(m, now, ctx.bars.get("5m"))}
             o = await self.agents["exit"].run(ctx)
@@ -862,21 +892,29 @@ class AgentsService:
                                           content={"stop_loss": str(new), "rationale": o.rationale}))
                     await s.commit()
                 await self.bus.set_json(key, m | {"stop_loss": str(new)})
-            elif action == "close":
+            elif action in ("close", "reduce"):
                 acc = await self.bus.r.get(S.DEFAULT_ACCOUNT)
                 if acc is None:
                     return
+                qty = prow.qty
+                if action == "reduce":
+                    lot, least = ctx.instrument.lot_size, ctx.instrument.min_qty
+                    qty = (prow.qty * Decimal(o.data["part"]) / lot).to_integral_value(ROUND_DOWN) * lot
+                    if qty <= 0 or qty < least or prow.qty - qty < least:
+                        return  # too small to split: the whole position runs to its target
+                    # written before the order goes: this runs again within a second, on the next coin's candle
+                    await self.bus.set_json(key, m | {"early_sent": {"at": now.isoformat(), "qty": str(prow.qty)}})
                 order = OrderRequest(account_id=uuid.UUID(acc.decode()), venue=m["venue"], symbol=m["symbol"],
                                      side=Side.SELL if prow.side == "buy" else Side.BUY, type=OrderType.MARKET,
-                                     qty=prow.qty, reduce_only=True, source="agent:exit",
+                                     qty=qty, reduce_only=True, source="agent:exit",
                                      decision_id=uuid.UUID(m["decision_id"]))
                 async with self.Session() as s:
                     s.add(AgentMessageRow(decision_id=uuid.UUID(m["decision_id"]), from_agent="exit",
-                                          to_agent="risk_engine", kind="close",
+                                          to_agent="risk_engine", kind=action,
                                           content={"reason": o.data.get("reason"), "rationale": o.rationale}))
                     await s.commit()
                 await self.bus.publish(S.ORDER_REQUESTS, order, kind="order")
-            if action in ("move_stop", "close"):
+            if action in ("move_stop", "close", "reduce"):
                 await self.bus.publish(S.AGENT_ACTIONS, {
                     "decision_id": m["decision_id"], "venue": m["venue"], "symbol": m["symbol"], "agent": "exit",
                     "action": action, "rationale": o.rationale, "data": o.data, "ts": now.isoformat()}, kind="exit")
@@ -1029,7 +1067,7 @@ class AgentsService:
 
 def main() -> None:
     setup_logging("agents")
-    asyncio.run(AgentsService().run())
+    stall.run(AgentsService().run())
 
 
 if __name__ == "__main__":
