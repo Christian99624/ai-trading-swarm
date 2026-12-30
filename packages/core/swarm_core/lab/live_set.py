@@ -138,8 +138,7 @@ def check_symbols(symbols: list[str], result: dict[str, Any], cfg: Settings) -> 
 
 
 async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timeframe: str | None, actor: str,
-              symbols: list[str] | None = None, risk_mult: float | None = None,
-              hl_risk_mult: float | None = None) -> dict[str, Any]:
+              symbols: list[str] | None = None, risk_mult: float | None = None) -> dict[str, Any]:
     cls = REGISTRY.get(code)
     if cls is None:
         raise LiveSetError("неизвестная стратегия")
@@ -159,8 +158,6 @@ async def add(s: Any, cfg: Settings, code: str, result: dict[str, Any], *, timef
                   "trial": True}  # lab/quality.py: a quarter of the risk first
     if risk_mult is not None:
         row.params["risk_mult"] = risk_mult  # share of the account's risk per trade, e.g. 0.25 for a trial run
-    if hl_risk_mult is not None:
-        row.params["hl_risk_mult"] = hl_risk_mult  # the same share on Hyperliquid, which has its own risk per trade
     row.is_enabled, row.disabled_reason = True, None
     s.add(AuditLogRow(actor=actor, action="lab_strategy_add", target=row.code, before=before,
                       after={"params": row.params, "verdict": result["verdict"]}))

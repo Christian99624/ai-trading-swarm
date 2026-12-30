@@ -44,7 +44,6 @@ from swarm_core.lab.metrics import size_trades, stats
 PREFIX = "as_"  # strategy code prefix
 KEY = "search:"  # system_state key prefix of the finds
 TFS = ("30m", "1h", "3h", "4h", "6h", "1d")  # below 30m costs eat the edge (docs/strategy-lab.md)
-TRIAL_RISK = 0.25  # share of the account's risk a find starts trading with
 
 EXAMS_PER_CELL = 2
 TRAIN_TRADES = 60

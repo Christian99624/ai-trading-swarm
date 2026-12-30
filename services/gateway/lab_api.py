@@ -141,12 +141,10 @@ async def live_add(body: LiveAdd) -> dict[str, Any]:
         raise HTTPException(404, "стратегии нет в отчёте лаборатории")
     try:
         async with Session() as s:
-            share = None
-            if code.startswith(lab_search.PREFIX):  # a find of the night search starts on trial, on Hyperliquid too
+            if code.startswith(lab_search.PREFIX):
                 await lab_search.sync(s)
-                share = lab_search.TRIAL_RISK
             e = await live_set.add(s, get_settings(), code, res, timeframe=body.timeframe, actor="user",
-                                   symbols=body.symbols, risk_mult=share, hl_risk_mult=share)
+                                   symbols=body.symbols)
             await s.commit()
     except live_set.LiveSetError as err:
         raise HTTPException(409, str(err)) from None
@@ -259,7 +257,7 @@ async def search() -> dict[str, Any]:
     return {"run": {k: st.get(k) for k in ("state", "progress", "step", "error", "finished_at")} | {
                 "available": bool(await bus.r.exists(lab_run.ALIVE)),
                 "requested": bool(await bus.r.exists(lab_run.SEARCH_REQUEST))},
-            "report": _report("search.json"), "live": live, "trial_risk": lab_search.TRIAL_RISK}
+            "report": _report("search.json"), "live": live}
 
 
 @router.post("/search/run", status_code=202)

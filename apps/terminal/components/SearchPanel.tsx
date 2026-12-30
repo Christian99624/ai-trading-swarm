@@ -44,7 +44,6 @@ export function SearchPanel() {
         verdict={adding.level === "failed" ? "REJECT" : adding.level === "candidate" ? "WATCH" : "PASS"} reasons={adding.reasons}
         timeframe={adding.timeframe} all={r.symbols}
         initial={r.symbols.filter((s) => (adding.per_symbol[s] ?? 0) > 0)}
-        note={`Начнёт с ${pct(data.trial_risk)} обычного риска на сделку, на Hyperliquid тоже.`}
         onSave={(syms) => api.labAdd(adding.code, undefined, syms)} onDone={load} onClose={() => setAdding(null)} />}
       {removing && <RemoveLabDialog code={removing.code} name={removing.name} onDone={load} onClose={() => setRemoving(null)} />}
     </div>

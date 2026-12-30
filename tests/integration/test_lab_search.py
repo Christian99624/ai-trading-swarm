@@ -76,10 +76,11 @@ async def test_button_searches_and_a_find_trades_only_after_plus(service):
     REGISTRY.pop(c.code, None)  # a gateway that has not read the finds yet
     e = await client.post("/api/v1/lab/live", json={"code": c.code})
     assert e.status_code == 201, e.text
-    assert e.json()["risk_mult"] == Q.TRIAL_RISK and e.json()["timeframe"] == "1d"
+    assert e.json()["timeframe"] == "1d"
     async with svc.Session() as s:
         row = await s.get(StrategyRow, "lab:" + c.code)
-        assert row.params["hl_risk_mult"] == Q.TRIAL_RISK and row.name == Q.title(c)
+        assert row.params["trial"] is True and row.name == Q.title(c)  # the common 30-trade trial, no fixed share
+        assert "risk_mult" not in row.params and "hl_risk_mult" not in row.params
         REGISTRY.pop(c.code)
         assert c.code in await live_set.entries(s, get_settings())  # another process compiles it from the database
     assert (await client.get("/api/v1/lab/search")).json()["live"] == [c.code]
