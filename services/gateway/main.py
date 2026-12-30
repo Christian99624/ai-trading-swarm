@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
+from swarm_core import stall
 from swarm_core.accounts import keybox
 from swarm_core.accounts.hl_limits import LIMITS as HL_LIMITS
 from swarm_core.accounts.hl_limits import parse_limits
@@ -61,7 +62,8 @@ log = structlog.get_logger("gateway")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging("gateway")
-    yield
+    async with stall.watched():
+        yield
     await bus.close()
 
 

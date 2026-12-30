@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from decimal import Decimal
 from typing import Any
 
 import orjson
 import redis.asyncio as redis
+import structlog
 from pydantic import BaseModel
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
+log = structlog.get_logger("bus")
+
+# redis-py's own 5 s is close to our 1-3 s blocking reads: a service that stood still for a few seconds took an answer
+# that had long arrived for a timeout. A closed connection still fails at once.
+SOCKET_TIMEOUT_S = 20
+RETRY_MAX_S = 5
+LINK_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
 # stream names
 MD_CANDLES = "md.candles"
@@ -84,7 +96,19 @@ def loads(raw: bytes | str) -> dict[str, Any]:
 
 class Bus:
     def __init__(self, url: str) -> None:
-        self.r: redis.Redis = redis.from_url(url)
+        self.r: redis.Redis = redis.from_url(url, socket_timeout=SOCKET_TIMEOUT_S)
+
+    @staticmethod
+    async def _until_done[T](what: str, call: Callable[[], Awaitable[T]]) -> T:
+        """Repeat a call that is safe to repeat until Redis answers: a service must outlive a lost link."""
+        delay = 0.5
+        while True:
+            try:
+                return await call()
+            except LINK_ERRORS as e:
+                log.warning("redis_retry", what=what, error=str(e)[:200], retry_in_s=delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RETRY_MAX_S)
 
     async def publish(self, stream: str, payload: BaseModel | dict[str, Any], kind: str = "",
                       maxlen: int = 50_000) -> str:
@@ -101,34 +125,44 @@ class Bus:
     async def consume(
         self, streams: list[str], group: str, consumer: str, block_ms: int = 1000
     ) -> AsyncIterator[tuple[str, str, str, dict[str, Any]]]:
-        """Yield (stream, id, kind, data). Caller must ``ack`` after handling."""
+        """Yield (stream, id, kind, data). Caller must ``ack`` after handling. A lost link to Redis is waited out."""
         for s in streams:
-            await self.ensure_group(s, group)
-        # first re-deliver anything pending for this consumer (crash recovery), then new
-        for start in ("0", ">"):
-            while True:
+            await self._until_done("group", lambda s=s: self.ensure_group(s, group))
+        start = "0"  # first re-deliver anything pending for this consumer (crash recovery), then new
+        while True:
+            try:
                 resp = await self.r.xreadgroup(group, consumer, {s: start for s in streams},
                                                count=100, block=None if start == "0" else block_ms)
-                got = False
-                for stream, entries in resp or []:
-                    for msg_id, fields in entries:
-                        if not fields:
-                            continue
-                        got = True
-                        yield (stream.decode(), msg_id.decode(), fields.get(b"kind", b"").decode(),
-                               loads(fields[b"data"]))
-                if start == "0" and not got:
-                    break
+            except LINK_ERRORS as e:
+                log.warning("redis_read_failed", group=group, error=str(e)[:200])
+                await asyncio.sleep(1)
+                start = "0"  # Redis may have handed us messages in the answer that was lost: they are pending now
+                continue
+            got = False
+            for stream, entries in resp or []:
+                for msg_id, fields in entries:
+                    if not fields:
+                        continue
+                    got = True
+                    yield (stream.decode(), msg_id.decode(), fields.get(b"kind", b"").decode(),
+                           loads(fields[b"data"]))
+            if start == "0" and not got:
+                start = ">"
 
     async def ack(self, stream: str, group: str, msg_id: str) -> None:
-        await self.r.xack(stream, group, msg_id)
+        await self._until_done("ack", lambda: self.r.xack(stream, group, msg_id))
 
     async def tail(self, streams: list[str], block_ms: int = 1000
                    ) -> AsyncIterator[tuple[str, str, dict[str, Any]]]:
         """Fan-out reader (no group): only events newer than the call."""
         last = {s: "$" for s in streams}
         while True:
-            resp = await self.r.xread(last, count=500, block=block_ms)
+            try:
+                resp = await self.r.xread(last, count=500, block=block_ms)
+            except LINK_ERRORS as e:
+                log.warning("redis_read_failed", streams=len(streams), error=str(e)[:200])
+                await asyncio.sleep(1)
+                continue
             for stream, entries in resp or []:
                 name = stream.decode()
                 for msg_id, fields in entries:

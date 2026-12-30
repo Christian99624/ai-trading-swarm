@@ -63,10 +63,10 @@ async def check(api_key: str, api_secret: str, http: httpx.AsyncClient | None = 
         if http is None:
             await c.close()
     ips = [ip for ip in info.get("ips") or [] if ip != "*"]
-    return DemoKeyInfo(uid, equity, bool(ips), None if ips else _date(info.get("expiredAt")))
+    return DemoKeyInfo(uid, equity, bool(ips), None if ips else expiry_date(info.get("expiredAt")))
 
 
-def _date(raw: str | None) -> datetime | None:
+def expiry_date(raw: str | None) -> datetime | None:
     try:
         d = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except ValueError:
