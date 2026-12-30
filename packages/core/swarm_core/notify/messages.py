@@ -85,16 +85,104 @@ def halted(state: dict[str, Any]) -> dict[str, str]:
 # ---- health ------------------------------------------------------------------------
 
 SERVICE_NAME = {"agents": "Агенты", "execution": "Исполнение ордеров", "risk": "Риск-движок",
-                "market-data": "Рыночные данные"}
+                "market-data": "Рыночные данные", "prop-hyro": "Сервис пропа", "hyperliquid-svc": "Сервис Hyperliquid",
+                "gateway": "Сервер сайта", "terminal": "Сайт", "accounts": "Вход на сайт", "lab": "Лаборатория",
+                "postgres": "База данных", "redis": "Redis"}
+SERVICE_EFFECT = {
+    "agents": "Новых решений роя нет. Стопы и тейки открытых сделок стоят на бирже.",
+    "execution": "Ордера не отправляются. Стопы и тейки открытых сделок стоят на бирже.",
+    "risk": "Новые сделки не проходят проверку и не откроются.",
+    "market-data": "Агенты не видят свежих цен.",
+    "prop-hyro": "Сделки на проп не копируются, защита просадки не следит. Стопы стоят на бирже.",
+    "hyperliquid-svc": "Сделки на Hyperliquid не копируются. Стопы стоят на бирже.",
+    "gateway": "Сайт не показывает данные, «Стоп всё» недоступна. Торговля идёт отдельно.",
+    "terminal": "Сайт не открывается. Торговля идёт отдельно.",
+    "accounts": "Войти на сайт нельзя. Торговля идёт отдельно.",
+    "lab": "Тесты стратегий и автопауза стоят.",
+    "postgres": "Рой не может вести сделки. Стопы и тейки открытых сделок стоят на бирже.",
+    "redis": "Сервисы роя не слышат друг друга. Стопы и тейки открытых сделок стоят на бирже.",
+}
+ACCOUNT_NAME = {"demo": "демо", "prop": "проп", "hl": "Hyperliquid"}
+
+
+def _sentence(*parts: str) -> str:
+    done = [p.strip().rstrip(".") for p in parts if p and p.strip()]
+    return " ".join(p[0].upper() + p[1:] + "." for p in done)
 
 
 def down(service: str, detail: str) -> dict[str, str]:
-    return {"title": f"Сбой: {SERVICE_NAME.get(service, service)} не отвечает", "body": detail}
+    verb = "не отвечают" if service in ("agents", "market-data") else "не отвечает"
+    title = "Сбой: нет котировок с биржи" if service == "market-data" else \
+        f"Сбой: {SERVICE_NAME.get(service, service)} {verb}"
+    return {"title": title,
+            "body": _sentence(detail, SERVICE_EFFECT.get(service, ""))}
 
 
 def up(service: str, minutes: float) -> dict[str, str]:
     return {"title": f"Восстановлено: {SERVICE_NAME.get(service, service)}",
             "body": f"снова работает, перерыв ~{max(1, round(minutes))} мин"}
+
+
+def positions_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} позиция"
+    return f"{n} позиции" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else f"{n} позиций"
+
+
+def _open_list(counts: dict[str, int]) -> str:
+    """{"demo": 7, "prop": 4} -> "демо 7, проп 4"; one account: just the number."""
+    if len(counts) == 1:
+        return positions_word(next(iter(counts.values())))
+    return ", ".join(f"{ACCOUNT_NAME[a]} {n}" for a, n in counts.items())
+
+
+def exchange_down(exchange: str, accounts: list[str], reason: str, since: str,
+                  counts: dict[str, int]) -> dict[str, str]:
+    """``counts``: open positions per account as last seen before the failure."""
+    who = "" if exchange == "Hyperliquid" else ": " + " и ".join(ACCOUNT_NAME[a] for a in accounts)
+    held = ("Стопы и тейки стоят на самой бирже" if not counts or not any(counts.values())
+            else f"Открыто: {_open_list(counts)}, стопы и тейки стоят на самой бирже")
+    return {"title": f"{exchange} не отвечает{who}",
+            "body": _sentence(f"с {since} {reason}", held,
+                              "Пока связи нет, новые сделки и «Стоп всё» там не сработают")}
+
+
+def exchange_up(exchange: str, start: str, end: str, minutes: float, before: dict[str, int],
+                after: dict[str, int]) -> dict[str, str]:
+    body = [f"Перерыв {max(1, round(minutes))} мин, с {start} до {end}"]
+    if after:
+        moved = [f"{ACCOUNT_NAME[a]} {before[a]} → {after[a]}" for a in after if a in before and before[a] != after[a]]
+        body.append(f"Открытых позиций стало: {', '.join(moved)}. Проверьте сделки" if moved
+                    else f"Открыто: {_open_list(after)}")
+    return {"title": f"Восстановлено: {exchange} отвечает", "body": _sentence(*body)}
+
+
+def account_problem(account: str, kind: str, reason: str) -> dict[str, str]:
+    """One account does not trade although its exchange works: a refused key, or a setting."""
+    name = "Hyperliquid" if account == "hl" else f"Bybit, {ACCOUNT_NAME[account]}"
+    if kind == "key":
+        return {"title": f"{name}: ключ не работает",
+                "body": _sentence(reason, "Сделок на этом счёте не будет, пока ключ не заменён")}
+    return {"title": f"{name}: счёт не торгует", "body": _sentence(reason)}
+
+
+def account_ok(account: str) -> dict[str, str]:
+    name = "Hyperliquid" if account == "hl" else f"Bybit, {ACCOUNT_NAME[account]}"
+    return {"title": f"Восстановлено: {name}", "body": "Счёт снова работает."}
+
+
+def days_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} день"
+    return f"{n} дня" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else f"{n} дней"
+
+
+def key_ends(name: str, until: str, days: int, over: bool, how: str) -> dict[str, str]:
+    if over:
+        return {"title": f"Ключ истёк: {name}", "body": _sentence(f"Срок вышел {until}, сделок на этом счёте нет", how)}
+    left = "меньше суток" if days < 1 else days_word(days)
+    return {"title": f"Ключ скоро истечёт: {name}, {left}",
+            "body": _sentence(f"Действует до {until}, потом сделки на этом счёте остановятся", how)}
 
 
 def agent_errors(counts: dict[str, int], sample: str) -> dict[str, str]:

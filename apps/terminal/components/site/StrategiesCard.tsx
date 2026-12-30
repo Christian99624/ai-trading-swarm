@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { type Demo, site, type SwarmStrategy, type Trading, tradesWord } from "@/lib/siteApi";
 import { Message, useAction } from "./Form";
+import { slide } from "@/lib/motion";
 
 /** Which strategies of the swarm open trades on this account: all of them, or the ones the user ticked. */
 export function StrategiesCard({ t, onChange }: { t: Trading; onChange: (d: Demo) => void }) {
@@ -23,7 +24,7 @@ export function StrategiesCard({ t, onChange }: { t: Trading; onChange: (d: Demo
         {([["Все стратегии роя", null], ["Выбрать самому", draft ?? all]] as const).map(([label, v]) => {
           const on = (v === null) === (draft === null);
           return <button key={label} aria-pressed={on} disabled={busy} onClick={() => setDraft(v)}
-            className={`flex-1 py-2 rounded-[7px] cursor-pointer ${on ? "seg-on" : "text-muted hover:text-text"}`}>{label}</button>;
+            ref={on ? slide : undefined} className={`flex-1 py-2 rounded-[7px] cursor-pointer ${on ? "seg-on" : "text-muted hover:text-text"}`}>{label}</button>;
         })}
       </div>
       {!changed && t.chosen?.length === 0 && <div className="notice bad" role="alert">Выбранные стратегии сейчас не торгуют. Выберите другие.</div>}

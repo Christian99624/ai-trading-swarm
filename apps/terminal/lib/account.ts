@@ -96,9 +96,13 @@ export function followerOrders(h: Follower, symbol: string) {
     && !a.detail.startsWith(DRY)).reverse();
 }
 
+/** «нет связи с …» while the exchange does not answer: what is open there is unknown, not zero. */
+export const noLink = (account: AccountView, h: { enabled: boolean; ok: boolean } | null) =>
+  (h?.enabled && !h.ok ? `нет связи с ${account === "hl" ? "Hyperliquid" : "Bybit"}` : null);
+
 /** Header figures of Hyperliquid, in the shape of ``hyroFigures``. Both limits count from the start: day and total. */
 export function hlFigures(h: HlStatus): ReturnType<typeof hyroFigures> {
-  const eq = Number(h.equity ?? 0), init = Number(h.base ?? 0), start = Number(h.day?.start ?? eq);
+  const eq = Number(h.equity ?? (h.ok ? 0 : NaN)), init = Number(h.base ?? 0), start = Number(h.day?.start ?? eq);
   return {
     equity: eq, initial: init, dayPnl: eq - start, dayPct: start ? ((eq - start) / start) * 100 : null,
     dailyUsed: start ? Math.max(0, (start - eq) / start) : 0, dailyLimit: Number(h.daily_loss_pct ?? 0) / 100,
@@ -109,7 +113,7 @@ export function hlFigures(h: HlStatus): ReturnType<typeof hyroFigures> {
 
 /** Header figures of the prop account in the same shape the main header uses. */
 export function hyroFigures(h: HyroStatus) {
-  const eq = Number(h.equity ?? 0), init = Number(h.rules?.initial ?? 0);
+  const eq = Number(h.equity ?? (h.ok ? 0 : NaN)), init = Number(h.rules?.initial ?? 0); // NaN is shown as «—»
   const start = Number(h.day?.start ?? eq), peak = Number(h.day?.peak ?? eq);
   const base = h.rules?.daily_mode === "swing" ? start : peak;
   const dayPnl = eq - start;

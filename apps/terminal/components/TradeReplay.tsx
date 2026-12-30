@@ -14,6 +14,7 @@ import { useStore } from "@/lib/store";
 import { C, chartColors, useTheme } from "@/lib/theme";
 import type { ReplayEvent, ReplayReason, TradeReplay as Replay } from "@/lib/types";
 import { NoteEditor } from "./TradeNote";
+import { leaving, slide } from "@/lib/motion";
 
 const SPEEDS = [1, 2, 4] as const;
 const BARS_PER_S = 4;
@@ -89,7 +90,7 @@ function Dialog({ id }: { id: string }) {
   const t = d?.trade;
   const now = d ? resultAt(d, cursor) : null;
   return (
-    <div className="fixed inset-0 bg-[#0f172955] backdrop-blur-[3px] z-40 flex items-center justify-center" onClick={close}>
+    <div ref={leaving} className="overlay fixed inset-0 bg-[#0f172955] backdrop-blur-[3px] z-40 flex items-center justify-center" onClick={close}>
       <div role="dialog" aria-modal="true" aria-label="Повтор сделки" onClick={(e) => e.stopPropagation()}
         className="panel !bg-bg w-[1240px] max-w-[calc(100vw-32px)] h-[min(820px,92dvh)] flex flex-col overflow-hidden max-md:max-w-none max-md:w-full max-md:h-dvh max-md:!rounded-none max-md:!border-0">
         <div className="panel-title flex-wrap !gap-x-3 !gap-y-1 bg-panel">
@@ -152,7 +153,7 @@ function Seg<T extends string | number>({ items, value, onChange, label }: {
     <div className="flex bg-soft rounded-[8px] p-[2px] text-[11.5px]" role="group" aria-label={label}>
       {items.map(([v, text]) => (
         <button key={String(v)} onClick={() => onChange(v)} aria-pressed={v === value}
-          className={`px-2 py-0.5 rounded-[6px] ${v === value ? "seg-on" : "text-dim hover:text-text"}`}>{text}</button>
+          ref={v === value ? slide : undefined} className={`px-2 py-0.5 rounded-[6px] ${v === value ? "seg-on" : "text-dim hover:text-text"}`}>{text}</button>
       ))}
     </div>
   );

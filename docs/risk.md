@@ -37,6 +37,16 @@ Risk Engine — отдельный сервис `risk`. Через него пр
 
 Kill Switch снимает все ордера, по выбору закрывает позиции и останавливает новые решения агентов. Exit Agent продолжает вести открытые позиции. Снимается только вручную.
 
+## Пауза монеты после ручного закрытия
+
+Сделку, которую открыла стратегия, целиком закрыли вручную: 4 часа рой сам не открывает эту монету на этом счёте, ни одной стратегией, ни в лонг, ни в шорт (`swarm_core/risk/manual_pause.py`, ключ Redis `manual_pause:<main|hyro|hl>:<монета>`).
+
+- Считается: кнопка «Закрыть» в терминале на любом счёте, встречный ручной ордер, закрытие основной позиции в приложении Bybit.
+- Не считается: стоп, тейк, выход стратегии, закрытие части, «Стоп всё», сделка, открытая вручную.
+- Закрытие прямо на сайте Hyperliquid или в приложении Bybit на проп-субсчёте не распознаётся.
+- Проп и Hyperliquid копируют новые сделки основного счёта, поэтому пауза на нём останавливает и новые копии. Пауза на пропе или Hyperliquid действует только там.
+- Ручные ордера пауза не держит. В журнале решений пропущенная сделка видна с причиной.
+
 ## Поведение при сбоях
 
 | Сбой | Что происходит | Тест |
@@ -56,3 +66,15 @@ Kill Switch снимает все ордера, по выбору закрыва
 - `GET /api/v1/risk/status` — Kill Switch и последние события риска.
 - `GET`/`PUT /api/v1/risk/limits` — лимиты.
 - `POST /api/v1/risk/kill-switch` `{reason, flatten}`, `POST /api/v1/risk/resume`.
+
+## «Если сработают все стопы»
+
+The header and the «Счета» page show, for the demo, the prop and Hyperliquid, what each account loses from the current
+price if every open position goes to its stop (`apps/terminal/lib/stops.ts`; fees and slippage are not included).
+Shares are taken from the balance the account's own limits count from: the day's start on the demo and Hyperliquid, the
+challenge balance on the prop. A red line appears under the header when that loss plus what is already lost today
+reaches the daily limit, when it reaches the total one, or when a position has no stop. It only warns: no order is
+blocked by it.
+
+«Счета» also lists every demo trade with its copies (`GET /api/v1/accounts/copies`). When a service does not copy a
+trade it writes the reason to `hyro:skips` / `hl:skips`; older trades take it from the action log if it is there.

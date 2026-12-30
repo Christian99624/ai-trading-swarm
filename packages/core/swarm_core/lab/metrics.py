@@ -87,7 +87,7 @@ def stats(sized: list[Sized], equity0: float, start: pd.Timestamp, end: pd.Times
     end_eq = float(curve.iloc[-1])
     if n == 0:
         return {"trades": 0, "win_rate": None, "profit_factor": None, "net_pnl": 0.0, "return_pct": 0.0,
-                "cagr": 0.0, "max_drawdown": mdd, "sharpe": None, "avg_rr": None, "avg_r": None,
+                "cagr": 0.0, "max_drawdown": mdd, "sharpe": None, "avg_rr": None, "avg_r": None, "r_sd": None,
                 "planned_rr": None, "fees": 0.0, "gross_pnl": 0.0, "cost_share": None, "trades_per_month": 0.0,
                 "exposure_days": 0.0, "avg_bars": None, "long_share": None}
     pnl = np.array([s.pnl for s in sized])
@@ -109,6 +109,7 @@ def stats(sized: list[Sized], equity0: float, start: pd.Timestamp, end: pd.Times
         "sharpe": sharpe,
         "avg_rr": float(win_r.mean() / -loss_r.mean()) if len(win_r) and len(loss_r) else None,  # payoff in R
         "avg_r": float(rs.mean()),
+        "r_sd": float(rs.std()),
         "planned_rr": float(np.median(prr)) if prr else None,
         "fees": fees,
         "gross_pnl": gross,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentVariant, daysText, share } from "./propSim";
+import { currentVariant, daysText, share, spreadText } from "./propSim";
 import type { PropReport } from "./types";
 
 describe("propSim", () => {
@@ -9,6 +9,10 @@ describe("propSim", () => {
     expect(share(0, 700)).toBe("0%");
     expect(share(700, 700)).toBe("100%");
     expect(share(0, 0)).toBe("—");
+  });
+  it("gives the lowest and highest replay", () => {
+    expect(spreadText([0.0664, 0.156, 0.416])).toBe("7% до 42%");
+    expect(spreadText([0, 0.004], "–")).toBe("0%–<1%");
   });
   it("declines days", () => {
     expect([1, 3, 11, 21, 45].map(daysText)).toEqual(["1 день", "3 дня", "11 дней", "21 день", "45 дней"]);

@@ -7,7 +7,7 @@ import { CoinLink } from "@/components/CoinLink";
 import { ChallengeProgress } from "@/components/Hyro";
 import { ActionLog, hlState } from "@/components/Hyperliquid";
 import { DecisionPath, PERIODS, STATUS_FILTER, Select, ago, sideCls, sideLabel } from "@/components/HomePage";
-import { hlFigures, hyroFigures, useAccount } from "@/lib/account";
+import { hlFigures, hyroFigures, noLink, useAccount } from "@/lib/account";
 import { api } from "@/lib/api";
 import { num, pnlClass, signed } from "@/lib/format";
 import type { BybitDemoPosition, FollowerTrade, HlStatus } from "@/lib/types";
@@ -18,9 +18,11 @@ interface Row {
   pnl: number | null; strategy: string | null; decision_id: string | null;
 }
 
-function rowsOf(positions: BybitDemoPosition[], open: FollowerTrade[], closed: FollowerTrade[]): Row[] {
+/** `positions` null: the exchange does not answer, so the journal says what was open last. */
+function rowsOf(positions: BybitDemoPosition[] | null, open: FollowerTrade[], closed: FollowerTrade[]): Row[] {
   const bySym = new Map(open.map((t) => [t.symbol, t]));
-  const live: Row[] = positions.map((p) => {
+  const live: Row[] = !positions ? open.map((t) => ({ key: `open:${t.symbol}`, symbol: t.symbol, side: t.side, qty: t.qty, open: true,
+    ts: t.opened_at, pnl: null, strategy: t.strategy, decision_id: t.decision_id })) : positions.map((p) => {
     const t = bySym.get(p.symbol);
     return { key: `open:${p.symbol}`, symbol: p.symbol, side: p.side === "Buy" ? "buy" : "sell", qty: p.size, open: true,
       ts: t?.opened_at ?? "", pnl: p.unrealized_pnl != null ? Number(p.unrealized_pnl) : null,
@@ -38,9 +40,10 @@ export function PropHome() {
   if (!h) return null;
   const f = hyroFigures(h);
   const done = h.progress?.done != null ? Number(h.progress.done) : null;
-  const state = h.halt ? "стоп до сброса дня" : h.paused ? "пауза" : h.dry_run ? "проверка без ордеров" : "торгует";
+  const lost = noLink("hyro", h);
+  const state = lost ? lost : h.halt ? "стоп до сброса дня" : h.paused ? "пауза" : h.dry_run ? "проверка без ордеров" : "торгует";
   return (
-    <FollowerHome load={api.hyroTrades} positions={h.positions ?? []} figures={f} unit="USDT" crumb="ПРОП HYROTRADER"
+    <FollowerHome load={api.hyroTrades} positions={lost ? null : h.positions ?? []} figures={f} unit="USDT" crumb="ПРОП HYROTRADER"
       tail=" · сделки на проп-счёте" title="Сделки на пропе" status={`HyroTrader · ${state}`} ok={h.ok && !h.halt}
       third={["Цель этапа", done == null ? "—" : `${Math.round(done * 100)}%`, h.progress ? `дней ${h.progress.days_traded} / ${h.progress.min_days}` : ""]}
       empty="сделок на пропе пока нет: здесь появятся сделки, которые рой повторил на проп-счёте"
@@ -58,7 +61,7 @@ export function HlHome() {
   const f = hlFigures(h);
   const [state, good] = hlState(h);
   return (
-    <FollowerHome load={api.hyperliquidTrades} positions={h.positions ?? []} figures={f} unit="USDC" crumb="HYPERLIQUID"
+    <FollowerHome load={api.hyperliquidTrades} positions={noLink("hl", h) ? null : h.positions ?? []} figures={f} unit="USDC" crumb="HYPERLIQUID"
       tail=" · сделки на Hyperliquid" title="Сделки на Hyperliquid" status={`Hyperliquid · ${state}`} ok={good}
       third={["Итог", <span key="t" className={pnlClass(f.total)}>{signed(f.total)}</span>, f.totalPct == null ? "" : `${signed(f.totalPct)}%`]}
       empty={h.live ? "сделок на Hyperliquid пока нет: рой повторит здесь следующую новую сделку"
@@ -81,7 +84,7 @@ type Stat = [string, React.ReactNode, string];
 
 /** The page both copying accounts share: figures, their own trade list, and the decision each trade follows. */
 function FollowerHome({ load: fetchTrades, positions, figures: f, unit, crumb, tail, title, status: state, ok, third, empty, noDecision, foot, children }: {
-  load: (limit: number) => Promise<Journal>; positions: BybitDemoPosition[]; figures: ReturnType<typeof hyroFigures>;
+  load: (limit: number) => Promise<Journal>; positions: BybitDemoPosition[] | null; figures: ReturnType<typeof hyroFigures>;
   unit: string; crumb: string; tail: string; title: string; status: string; ok: boolean; third: Stat;
   empty: string; noDecision: string; foot: string; children?: React.ReactNode;
 }) {
@@ -107,7 +110,7 @@ function FollowerHome({ load: fetchTrades, positions, figures: f, unit, crumb, t
   return (
     <div className="flex flex-col min-h-full">
       <PageHero index="I.01" crumb={`ГЛАВНАЯ / ${crumb} / LIVE`} title="Главная" tail={tail} />
-      <Stats f={f} unit={unit} third={third} open={positions.length} closed={journal.closed} />
+      <Stats f={f} unit={unit} third={third} open={positions?.length ?? null} closed={journal.closed} />
       <div className="flex-1 grid grid-cols-[minmax(0,1fr)_minmax(440px,0.55fr)] gap-5 px-6 pb-5 items-start max-xl:grid-cols-1 max-md:px-2 max-md:gap-3">
         <div className="flex flex-col gap-5 min-w-0 max-md:gap-3">
           {children}
@@ -155,7 +158,7 @@ function FollowerHome({ load: fetchTrades, positions, figures: f, unit, crumb, t
       <div className="h-9 border-t border-line bg-panel flex items-center gap-8 px-6 text-[11.5px] font-semibold text-dim shrink-0 max-md:flex-wrap max-md:h-auto max-md:py-2 max-md:gap-x-4 max-md:gap-y-1 max-md:px-2">
         <span className="flex items-center gap-1.5"><span className={`w-1.5 h-1.5 rounded-full ${ok ? "bg-up" : "bg-down"}`} />{state}</span>
         <span>PnL за день <span className={pnlClass(f.dayPnl)}>{signed(f.dayPnl)}</span></span>
-        <span>Позиции {positions.length}</span>
+        <span>Позиции {positions?.length ?? "—"}</span>
         <span className="ml-auto max-md:ml-0">© SWARM</span>
       </div>
     </div>
@@ -163,7 +166,7 @@ function FollowerHome({ load: fetchTrades, positions, figures: f, unit, crumb, t
 }
 
 function Stats({ f, unit, third, open, closed }: {
-  f: ReturnType<typeof hyroFigures>; unit: string; third: Stat; open: number; closed: FollowerTrade[];
+  f: ReturnType<typeof hyroFigures>; unit: string; third: Stat; open: number | null; closed: FollowerTrade[];
 }) {
   const month = closed.filter((t) => t.pnl != null && Date.now() - new Date(t.closed_at ?? t.opened_at).getTime() < 30 * 86400_000);
   const wins = month.filter((t) => Number(t.pnl) > 0).length;
@@ -172,7 +175,7 @@ function Stats({ f, unit, third, open, closed }: {
     [`Equity, ${unit}`, num(f.equity), `старт ${num(f.initial, 0)}`],
     ["PnL за день", <span key="d" className={pnlClass(f.dayPnl)}>{signed(f.dayPnl)}</span>, f.dayPct == null ? "" : `${f.dayPct >= 0 ? "+" : ""}${f.dayPct.toFixed(2)}%`],
     third,
-    ["Закрыто за 24ч", String(day), `открыто сейчас ${open}`],
+    ["Закрыто за 24ч", String(day), `открыто сейчас ${open ?? "—"}`],
     ["Win rate 30д", month.length ? `${((wins / month.length) * 100).toFixed(1)}%` : "—", `${month.length} сделок`],
   ];
   return (

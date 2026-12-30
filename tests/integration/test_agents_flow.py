@@ -13,6 +13,8 @@ from decimal import Decimal as D
 import pytest
 from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Levels, Stance
 from swarm_core.bus import streams as S
+from swarm_core.domain.models import OrderRequest, Side
+from swarm_core.risk.manual_pause import MAIN, pause_key, pause_reason
 
 pytestmark = pytest.mark.integration
 
@@ -92,6 +94,102 @@ async def test_semi_auto_proposal_confirm_and_close(agents_svc):
     assert strat["breakout"]["trades"] == 1
     marks = (await client.get("/api/v1/agents/markers", params={"venue": "binance", "symbol": "BTCUSDT"})).json()
     assert [m["kind"] for m in marks] == ["entry", "exit"]
+
+
+async def test_coin_closed_by_hand_waits_4h(agents_svc):
+    svc, bus, client = agents_svc
+    await client.put("/api/v1/agents/settings", json={"approval": "auto"})
+    svc.agents = stubs()
+    key = S.managed_key("binance", "BTCUSDT")
+
+    async def open_trade():
+        await svc.decide("BTCUSDT", {})
+        assert await wait_for(lambda: bus.get_json(key))
+
+    # the swarm's own exit starts no pause
+    await open_trade()
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    await bus.publish(S.ORDER_REQUESTS, OrderRequest(
+        account_id=(await bus.r.get(S.DEFAULT_ACCOUNT)).decode(), venue="binance", symbol="BTCUSDT", side=Side.SELL,
+        qty=D(pos["qty"]), reduce_only=True, source="agent:exit"), kind="order")
+
+    async def flat():
+        return (await client.get("/api/v1/positions")).json() == []
+    assert await wait_for(flat)
+    await svc.manage_positions()
+    assert await pause_reason(bus, MAIN, "BTCUSDT") is None
+
+    # closed by hand: no new trade, and the journal says why
+    await open_trade()
+    assert (await client.post("/api/v1/positions/binance/BTCUSDT/close")).json()["status"] == "filled"
+    await svc.manage_positions()
+    await svc.decide("BTCUSDT", {})
+    d = (await client.get("/api/v1/decisions")).json()[0]
+    assert d["status"] == "no_trade" and "закрыли вручную" in d["summary"]
+    assert await bus.r.ttl(pause_key(MAIN, "BTCUSDT")) > 4 * 3600 - 60
+
+    # the person's own order goes through, and closing it does not start the pause again
+    ttl = await bus.r.ttl(pause_key(MAIN, "BTCUSDT"))
+    own = await client.post("/api/v1/orders", json={"venue": "binance", "symbol": "BTCUSDT", "side": "buy",
+                                                     "qty": "0.01", "stop_loss": "98010"})
+    assert own.json()["status"] == "filled", own.text
+    await client.post("/api/v1/positions/binance/BTCUSDT/close")
+    assert await bus.r.ttl(pause_key(MAIN, "BTCUSDT")) <= ttl
+
+    await bus.r.delete(pause_key(MAIN, "BTCUSDT"))  # 4 h later
+    await open_trade()
+
+
+async def test_early_take_closes_half_once_and_r_counts_the_whole_trade(agents_svc):
+    svc, bus, client = agents_svc
+    await client.put("/api/v1/agents/settings", json={"approval": "auto"})
+    svc.agents = stubs()
+
+    class At2R(Stub):
+        async def evaluate(self, ctx: AgentContext) -> AgentOpinion:
+            due = not ctx.managed["early_done"]
+            return self.opinion(Stance.INFO, 1, "2R", data={"action": "reduce", "part": "0.5"} if due else {})
+    svc.agents["exit"] = At2R("exit", Stance.INFO)
+    svc.cfg = svc.cfg.model_copy(update={"early_take_part": D("0.5")})
+    await svc.decide("BTCUSDT", {"test": True})
+    key = S.managed_key("binance", "BTCUSDT")
+    m = await wait_for(lambda: bus.get_json(key))
+    assert m["early_take"] == {"r": "2", "part": "0.5"}
+
+    async def qty():
+        rows = (await client.get("/api/v1/positions")).json()
+        return next((D(p["qty"]) for p in rows if p["symbol"] == "BTCUSDT"), None)
+
+    async def halved():
+        return await qty() == D("0.025")
+    assert await qty() == D("0.05")
+    before = await bus.r.xlen(S.ORDER_REQUESTS)
+    await asyncio.gather(svc.exit_step(key, m), svc.exit_step(key, m))  # candle and housekeeping passes at once
+    assert await bus.r.xlen(S.ORDER_REQUESTS) == before + 1
+    assert await wait_for(halved)
+    m = await bus.get_json(key)
+    from datetime import UTC, datetime, timedelta
+
+    from services.agents.main import early_done
+    later = datetime.now(UTC) + timedelta(hours=1)
+    assert early_done(m, D("0.025"), later)  # done for good
+    assert early_done(m, D("0.05"), datetime.now(UTC)) and not early_done(m, D("0.05"), later)  # lost order: again
+
+    await client.post("/api/v1/positions/binance/BTCUSDT/close")
+    await svc.manage_positions()
+    dec = (await client.get(f"/api/v1/decisions/{m['decision_id']}")).json()
+    assert dec["status"] == "closed"
+    assert D(dec["r_multiple"]) == (D(dec["realized_pnl"]) / (D("2000") * D("0.05"))).quantize(D("0.0001"))
+
+
+async def test_early_take_of_the_whole_trade_moves_the_target(agents_svc):
+    svc, bus, client = agents_svc
+    await client.put("/api/v1/agents/settings", json={"approval": "manual"})
+    svc.agents = stubs()
+    svc.cfg = svc.cfg.model_copy(update={"early_take_part": D(1), "early_take_r": D("1.5"),
+                                         "early_take_scope": "setups"})
+    await svc.decide("BTCUSDT", {"test": True})
+    assert D((await client.get("/api/v1/proposals")).json()[0]["take_profit"]) == D("103010")
 
 
 async def test_veto_and_reject(agents_svc):

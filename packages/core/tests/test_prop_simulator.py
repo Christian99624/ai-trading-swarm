@@ -36,7 +36,7 @@ def trade(day, exit_, *, stop=98.0, side=1, risk=0.01, symbol="BTCUSDT", hour=10
 
 
 def run(trades, days, moves=(), size=1.0, rules=None, limits=None, **kw):
-    limits = limits or S.BookLimits()
+    limits = limits or S.BookLimits(same_side_gap_s=0)  # the tests put several trades on one candle
     fr = frames(days, moves)
     return S.simulate(S.main_book(trades, limits), S.market(fr, T0, ts(days)), rules or make_rules("two_step", D(INIT)),
                       S.TWO_STEP, size, limits.max_leverage, limits.max_open, **kw)
@@ -151,11 +151,42 @@ def test_trades_opened_before_the_start_are_not_copied():
 
 def test_main_book_applies_the_swarms_own_limits():
     same = [trade(0, 101.0, symbol=f"C{k}", hold_h=5) for k in range(8)]
-    assert len(S.main_book(same, S.BookLimits())) == 6  # at most six one way
+    no_gap = S.BookLimits(same_side_gap_s=0)
+    assert len(S.main_book(same, no_gap)) == 6  # at most six one way
     shorts = [trade(0, 99.0, symbol=f"S{k}", side=-1, stop=102.0) for k in range(3)]
-    assert len(S.main_book(same + shorts, S.BookLimits())) == 8  # and eight in all
+    assert len(S.main_book(same + shorts, no_gap)) == 8  # and eight in all
+    # entries on one side are an hour apart, the other side is free
+    hours = [trade(0, 101.0, symbol=f"H{h}", hour=h, hold_h=5) for h in (1, 2, 3)]
+    assert len(S.main_book(same + shorts, S.BookLimits())) == 2 and len(S.main_book(hours, S.BookLimits())) == 3
     twice = [trade(0, 101.0, code="ag_breakout"), trade(0, 101.0, code="js_dual_thrust")]
     assert [t.code for t in S.main_book(twice, S.BookLimits())] == ["js_dual_thrust"]  # one position per coin
+
+
+def test_random_orders_of_simultaneous_signals():
+    # three signals on one candle, one free place: by coin name the first always wins, a random order picks others too
+    tr = [trade(0, 101.0, symbol=s) for s in ("BTCUSDT", "ETHUSDT", "SOLUSDT")]
+    one = S.BookLimits(max_open=1)
+    assert [t.symbol for t in S.main_book(tr, one)] == ["BTCUSDT"]
+    picks = [S.main_book(tr, one, k)[0].symbol for k in range(12)]
+    assert picks == [S.main_book(tr, one, k)[0].symbol for k in range(12)] and len(set(picks)) == 3
+    # a Lab strategy still goes before the agents' setups
+    both = [trade(0, 101.0, code="ag_breakout"), trade(0, 101.0, code="js_dual_thrust")]
+    assert {S.main_book(both, one, k)[0].code for k in range(12)} == {"js_dual_thrust"}
+
+
+def test_report_averages_the_orders_and_gives_their_spread():
+    # BTC always wins, ETH always loses, both signal at the same hour: the order decides
+    tr = [trade(d, x, symbol=s) for d in range(70) for s, x in (("BTCUSDT", 106.0), ("ETHUSDT", 98.0))]
+    r = S.report(tr, frames(70), make_rules("two_step", D(INIT)), T0, ts(70), sizes=(1.0,), orders=5,
+                 book=S.BookLimits(max_open=1))
+    v = r["variants"][0]
+    days = 70 - v["horizon"] + 1
+    assert r["orders"] == 5 and r["trades"] == 70 and sum(r["trades_by_strategy"].values()) == 70
+    assert v["starts"] == 5 * days == v["passed"] + v["failed"] + v["unfinished"]
+    assert len(v["spread"]) == 5 and v["spread"] == sorted(v["spread"])
+    assert sum(v["spread"]) / 5 == pytest.approx(v["passed"] / v["starts"])
+    assert sum(m[k] for m in r["months"] for k in ("passed", "failed", "slow", "open")) == 5 * 70
+    assert tr[0].slot == -1  # the trades themselves are left as they were
 
 
 def test_exit_time_inside_a_long_candle():

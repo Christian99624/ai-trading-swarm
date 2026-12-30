@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
+from swarm_core import stall
 from swarm_core.accounts import keybox
 from swarm_core.accounts.hl_limits import LIMITS as HL_LIMITS
 from swarm_core.accounts.hl_limits import parse_limits
@@ -52,7 +53,7 @@ from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
-from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api
+from services.gateway import accounts_api, agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api, whatif_api
 from services.gateway.deps import Session, _d, api, bus, cfg, default_account
 
 log = structlog.get_logger("gateway")
@@ -61,14 +62,17 @@ log = structlog.get_logger("gateway")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging("gateway")
-    yield
+    async with stall.watched():
+        yield
     await bus.close()
 
 
 app = FastAPI(title="AI Trading Swarm Gateway", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods=["*"], allow_headers=["*"])
+app.include_router(accounts_api.router)
 app.include_router(agents_api.router)
 app.include_router(analytics_api.router)
+app.include_router(whatif_api.router)
 app.include_router(lab_api.router)
 app.include_router(builder_api.router)
 app.include_router(notify_api.router)

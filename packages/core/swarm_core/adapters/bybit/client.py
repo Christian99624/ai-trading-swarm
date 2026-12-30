@@ -147,6 +147,15 @@ class BybitLinear(MarketDataAdapter):
                         "ls_account": (buy / sell).quantize(Decimal("1E-8")) if sell > 0 else None})
         return sorted(out, key=lambda r: r["ts"])
 
+    async def funding_history(self, symbol: str, end: datetime | None = None, limit: int = 200
+                              ) -> list[tuple[datetime, float]]:
+        """Settled funding rates, the newest first, up to and including `end`."""
+        q: dict = {"category": "linear", "symbol": symbol, "limit": limit}
+        if end is not None:
+            q["endTime"] = int(end.timestamp() * 1000)
+        return [(parse.ms(r["fundingRateTimestamp"]), float(r["fundingRate"]))
+                for r in await self._get("/v5/market/funding/history", q)]
+
     async def aclose(self) -> None:
         await self.http.aclose()
 

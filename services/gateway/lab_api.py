@@ -15,6 +15,7 @@ from swarm_core.config.settings import get_settings
 from swarm_core.db.models import AuditLogRow, DecisionRow, PositionRow
 from swarm_core.lab import live_set
 from swarm_core.lab import run_state as lab_run
+from swarm_core.lab import search as lab_search
 from swarm_core.lab.runner import TEST_TFS, results_path
 from swarm_core.lab.strategies import REGISTRY
 
@@ -84,7 +85,8 @@ async def results(tf: str | None = None) -> dict[str, Any]:
         "strategies": list(live), "symbols": cfg.lab_symbols, "mode": cfg.lab_mode, "auto_add": auto,
         "per_strategy": {c: e["symbols"] for c, e in live.items()}, "entries": live,
         "blocked": {c: why for c in codes
-                    if (why := live_set.blocker(REGISTRY[c], tf) if c in REGISTRY else "стратегия удалена из кода")},
+                    if (why := live_set.add_blocker(REGISTRY[c], tf) if c in REGISTRY
+                        else "стратегия удалена из кода")},
         "suggested": {x["code"]: live_set.lab_symbols(x, cfg.lab_symbols) for x in doc["strategies"]}}}
 
 
@@ -99,6 +101,10 @@ class LiveAdd(BaseModel):
 
 class LivePatch(BaseModel):
     symbols: list[str]
+
+
+class LiveRisk(BaseModel):
+    full: bool
 
 
 class LabSettings(BaseModel):
@@ -127,19 +133,23 @@ async def live_list() -> dict[str, Any]:
 
 @router.post("/live", status_code=201)
 async def live_add(body: LiveAdd) -> dict[str, Any]:
-    """Put a lab strategy into trading; the agents pick it up at their next decision."""
-    res = result_of(body.code, body.timeframe)
+    """Put a lab strategy into trading, whatever its verdict (a REJECT one too: the dashboard warns, the user decides);
+    the agents pick it up at their next decision. A strategy without a stop trades as its `_stop` variant."""
+    code = live_set.stop_twin(body.code)
+    res = result_of(code, body.timeframe)
     if res is None:
         raise HTTPException(404, "стратегии нет в отчёте лаборатории")
     try:
         async with Session() as s:
-            e = await live_set.add(s, get_settings(), body.code, res, timeframe=body.timeframe, actor="user",
+            if code.startswith(lab_search.PREFIX):
+                await lab_search.sync(s)
+            e = await live_set.add(s, get_settings(), code, res, timeframe=body.timeframe, actor="user",
                                    symbols=body.symbols)
             await s.commit()
     except live_set.LiveSetError as err:
         raise HTTPException(409, str(err)) from None
-    await _announce("added", body.code, e)
-    return e
+    await _announce("added", code, e)
+    return e | ({"instead_of": body.code} if code != body.code else {})
 
 
 @router.patch("/live/{code}")
@@ -152,6 +162,19 @@ async def live_patch(code: str, body: LivePatch) -> dict[str, Any]:
         raise HTTPException(409, str(err)) from None
     await _announce("symbols", code, {"symbols": body.symbols})
     return {"code": code, "symbols": body.symbols}
+
+
+@router.put("/live/{code}/risk")
+async def live_risk(code: str, body: LiveRisk) -> dict[str, Any]:
+    """The strategy's full risk now, or the automatic share: trial and test quality (lab/quality.py)."""
+    try:
+        async with Session() as s:
+            await live_set.set_full_risk(s, get_settings(), code, body.full, actor="user")
+            await s.commit()
+    except live_set.LiveSetError as err:
+        raise HTTPException(409, str(err)) from None
+    await _announce("risk", code, {"full": body.full})
+    return {"code": code, "full": body.full}
 
 
 @router.delete("/live/{code}")
@@ -215,3 +238,41 @@ async def run_start() -> dict[str, Any]:
         s.add(AuditLogRow(actor="user", action="lab_run", target="lab", before={}, after={}))
         await s.commit()
     return {"requested": True}
+
+
+# ---- night search and the data collected for future strategies --------------------------------------------
+
+
+def _report(name: str) -> dict[str, Any] | None:
+    p = Path(results_path(None)).parent / name
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+@router.get("/search")
+async def search() -> dict[str, Any]:
+    """The night search (services/lab/search_job.py): what was tried, what held, and whether it runs now."""
+    st = await bus.get_json(lab_run.SEARCH_STATUS) or {"state": "never"}
+    async with Session() as s:
+        live = [c for c in await live_set.entries(s, get_settings()) if c.startswith(lab_search.PREFIX)]
+    return {"run": {k: st.get(k) for k in ("state", "progress", "step", "error", "finished_at")} | {
+                "available": bool(await bus.r.exists(lab_run.ALIVE)),
+                "requested": bool(await bus.r.exists(lab_run.SEARCH_REQUEST))},
+            "report": _report("search.json"), "live": live}
+
+
+@router.post("/search/run", status_code=202)
+async def search_run() -> dict[str, Any]:
+    if not await bus.r.exists(lab_run.ALIVE):
+        raise HTTPException(503, "сервис лаборатории не запущен")
+    st = await bus.get_json(lab_run.SEARCH_STATUS) or {}
+    # the lab does one job at a time: during the nightly run the request waits for its end
+    if st.get("state") == "running" or not await bus.r.set(lab_run.SEARCH_REQUEST, "user", nx=True, ex=43_200):
+        raise HTTPException(409, "поиск уже идёт")
+    return {"requested": True}
+
+
+@router.get("/market-history")
+async def market_history() -> dict[str, Any]:
+    """Funding and liquidations collected so far (services/lab/history_job.py)."""
+    st = await bus.get_json(lab_run.HISTORY_STATUS) or {"state": "never"}
+    return {"run": {k: st.get(k) for k in ("state", "error", "finished_at")}, "report": _report("market-history.json")}
