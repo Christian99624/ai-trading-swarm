@@ -219,7 +219,7 @@ def main() -> None:
     book = S.BookLimits(max_open=live["max_open"], max_leverage=live["max_leverage"])
     doc = S.report(trades, frames, rules, R.OOS_START, end, book=book, current=float(cfg.hyro_size_mult), ch=ch,
                    lots=lots,
-                   say=lambda k, n: say(65 + 34 * k / n, f"старты челленджа: вариант {k} из {n}"))
+                   say=lambda k, n: say(65 + 34 * k / n, f"старты челленджа: расчёт {k} из {n}"))
     for u in used:
         u["trades"] = doc["trades_by_strategy"].get(u["code"], 0)
     doc |= {

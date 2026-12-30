@@ -78,6 +78,7 @@ async def test_request_runs_the_simulator_and_the_report_is_served(lab):
     assert [v["size"] for v in rep["variants"]] == [0.5, 1.0, 1.5, 2.0]
     v = rep["variants"][1]
     assert v["passed"] + v["failed"] + v["unfinished"] == v["starts"] > 0
+    assert rep["orders"] == len(v["spread"]) == 9
     used = {s["code"]: s for s in rep["strategies"]}
     assert {"js_donchian_stop", "js_dual_thrust", "ag_breakout"} <= set(used)
     assert used["ag_breakout"]["risk"] == pytest.approx(0.001) and used["ag_breakout"]["trades"] <= 1

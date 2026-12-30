@@ -6,6 +6,10 @@ own limits (open positions, one position per coin, positions on one side), as li
 (`swarm_core.prop.hyro`): safety margin above the floor, risk cap per trade, volume caps, closing everything near a
 floor. All starts are stepped together over 15-minute bars, open positions valued at the worst price of each bar.
 
+Signals often come at the same moment and the account has room for only some of them. Which ones it takes changes the
+result a lot (from 7% to 42% passed on the history of 2024-2026), so the replay is repeated over several random orders:
+the report gives the average and the lowest and highest order.
+
 Two-Step rules (hyrotrader.com FAQ, checked 22.12.2026):
 
 * Targets: +10%, then +5% on a fresh balance. Profit counts when the trade is closed.
@@ -20,8 +24,9 @@ What it cannot show: slippage worse than the cost model, HyroTrader's manual rev
 from __future__ import annotations
 
 import heapq
+import random
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -34,6 +39,7 @@ from swarm_core.prop.hyro import GUARD_STEPS, ROUND_TRIP_FEE, Rules
 BAR = pd.Timedelta(minutes=15)
 BARS_PER_DAY = 96
 DAY = pd.Timedelta(days=1)
+ORDERS = 9  # random orders of simultaneous signals
 COSTS = Costs(taker=0.00055, maker=0.0002, slippage=0.0002)  # Bybit USDT perpetuals, no VIP level
 MIN_ORDER_USDT = 5.0  # Bybit's smallest order value
 HORIZONS = (30, 60, 90, 180, 365)
@@ -114,15 +120,20 @@ def to_sim(t: TradeRec, code: str, tf: str, frame: pd.DataFrame, risk: float) ->
                     t.fee_rate_in, t.fee_rate_out, risk)
 
 
-def main_book(trades: list[SimTrade], limits: BookLimits) -> list[SimTrade]:
-    """The trades the swarm's one account would have taken, each with the position slot it holds."""
+def main_book(trades: list[SimTrade], limits: BookLimits, order: int | None = None) -> list[SimTrade]:
+    """The trades the swarm's one account would have taken, each with the position slot it holds. `order`: seed of a
+    random order of simultaneous signals; None: by coin name."""
+    def tie(t: SimTrade) -> tuple[float, str, str]:
+        return (0.0 if order is None else random.Random(f"{order}|{t.symbol}|{t.code}|{t.entry_time}").random(),
+                t.symbol, t.code)
+
     taken: list[SimTrade] = []
     open_: list[tuple[pd.Timestamp, int, SimTrade]] = []
     free = list(range(limits.max_open))
     last: dict[int, pd.Timestamp] = {}
     gap = pd.Timedelta(seconds=limits.same_side_gap_s)
     # on the same candle a Lab strategy goes before the agents' own setups, as in the live pipeline
-    for n, t in enumerate(sorted(trades, key=lambda t: (t.entry_time, t.code.startswith("ag_"), t.symbol, t.code))):
+    for n, t in enumerate(sorted(trades, key=lambda t: (t.entry_time, t.code.startswith("ag_"), *tie(t)))):
         while open_ and open_[0][0] <= t.entry_time:
             heapq.heappush(free, heapq.heappop(open_)[2].slot)
         held = [x[2] for x in open_]
@@ -131,7 +142,7 @@ def main_book(trades: list[SimTrade], limits: BookLimits) -> list[SimTrade]:
                 or (t.side in last and t.entry_time - last[t.side] < gap)):
             continue
         last[t.side] = t.entry_time
-        t.slot = heapq.heappop(free)
+        t = replace(t, slot=heapq.heappop(free))  # a copy: every order has its own slots
         heapq.heappush(open_, (t.exit_time, n, t))
         taken.append(t)
     return taken
@@ -272,7 +283,10 @@ def simulate(trades: list[SimTrade], mk: Market, rules: Rules, ch: Challenge = T
         """Our guard closes everything `flatten` above a floor; a gap through the floor is a failed challenge."""
         daily = day_ref - daily_lim
         floor = np.maximum(daily, max_floor)
-        hit = on & (worst <= floor + flat) & (qty.sum(axis=1) > 0)
+        hit = on & (worst <= floor + flat)
+        if not hit.any():
+            return
+        hit &= qty.sum(axis=1) > 0
         if not hit.any():
             return
         value = qty @ entry
@@ -393,6 +407,18 @@ def simulate(trades: list[SimTrade], mk: Market, rules: Rules, ch: Challenge = T
 # ---- report ------------------------------------------------------------------------------------------
 
 
+def pool(runs: list[Result]) -> Result:
+    """Several replays of the same days as one result, so that every share becomes the average over them."""
+    return Result(runs[0].starts.append([r.starts for r in runs[1:]]),
+                  *(np.concatenate([getattr(r, k) for r in runs]) for k in ("outcome", "days", "phase", "phase1_days")),
+                  np.concatenate([r.curve for r in runs], axis=1))
+
+
+def _full(res: Result, horizon: int) -> np.ndarray:
+    """Starts with `horizon` days of history after them."""
+    return np.asarray(res.starts + horizon * DAY <= res.starts.max() + DAY)
+
+
 def _pct(x: np.ndarray, q: float) -> int | None:
     return int(np.percentile(x, q)) if len(x) else None
 
@@ -400,8 +426,7 @@ def _pct(x: np.ndarray, q: float) -> int | None:
 def summarize(res: Result, horizon: int = HORIZONS[-1]) -> dict[str, Any]:
     """Shares over the starts that had `horizon` days of history after them, so that recent starts, which had no
     time to finish, do not distort the figures."""
-    nd = len(res.starts)
-    full = np.arange(nd) + horizon <= nd
+    full = _full(res, horizon)
     out, days = res.outcome[full], res.days[full]
     done = days <= horizon
     passed = (out == PASSED) & done
@@ -424,36 +449,44 @@ def by_month(res: Result, horizon: int = HORIZONS[-1]) -> list[dict[str, Any]]:
     """Outcomes by the month the challenge was started in. A start without a full horizon and without an outcome is
     `open`: it is still running at the end of the history."""
     rows: dict[str, dict[str, Any]] = {}
-    nd = len(res.starts)
-    for k, (d, o, n) in enumerate(zip(res.starts, res.outcome, res.days, strict=True)):
+    for d, o, n, full in zip(res.starts, res.outcome, res.days, _full(res, horizon), strict=True):
         r = rows.setdefault(f"{d:%Y-%m}", {"month": f"{d:%Y-%m}", "passed": 0, "failed": 0, "slow": 0, "open": 0})
         if o != RUNNING and n <= horizon:
             r["passed" if o == PASSED else "failed"] += 1
         else:
-            r["slow" if k + horizon <= nd else "open"] += 1
+            r["slow" if full else "open"] += 1
     return list(rows.values())
 
 
 def report(trades: list[SimTrade], frames: dict[str, pd.DataFrame], rules: Rules, start: pd.Timestamp,
            end: pd.Timestamp, *, book: BookLimits | None = None, current: float = 1.0, ch: Challenge = TWO_STEP,
            sizes: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0), lots: dict[str, float] | None = None,
-           say: Callable[[int, int], None] | None = None) -> dict[str, Any]:
-    """`current`: the size multiplier the prop service runs with now; the monthly figures are for it."""
+           orders: int = ORDERS, say: Callable[[int, int], None] | None = None) -> dict[str, Any]:
+    """`current`: the size multiplier the prop service runs with now; the monthly figures are for it. Counts add up all
+    `orders`; `spread` of a variant is the share of starts passed in each order, from the lowest to the highest."""
     sizes = tuple(sorted({*sizes, current}))
     book = book or BookLimits()
-    taken = main_book([t for t in trades if start <= t.entry_time < end], book)
+    trades = [t for t in trades if start <= t.entry_time < end]
+    books = [main_book(trades, book, k) for k in range(orders)]
     mk = market(frames, start, end)
     horizon = max((h for h in HORIZONS if h <= mk.n // BARS_PER_DAY // 2), default=HORIZONS[0])
     variants, months = [], []
     for k, size in enumerate(sizes):
-        res = simulate(taken, mk, rules, ch, size, book.max_leverage, book.max_open, lots)
-        variants.append({"size": size, **summarize(res, horizon)})
+        runs = []
+        for j, taken in enumerate(books):
+            runs.append(simulate(taken, mk, rules, ch, size, book.max_leverage, book.max_open, lots))
+            if say:
+                say(k * orders + j + 1, len(sizes) * orders)
+        each = [summarize(r, horizon) for r in runs]
+        res = pool(runs)
+        variants.append({"size": size, **summarize(res, horizon),
+                         "spread": sorted(e["passed"] / e["starts"] if e["starts"] else 0.0 for e in each)})
         if size == current:
             months = by_month(res, horizon)
-        if say:
-            say(k + 1, len(sizes))
     per: dict[str, int] = {}
-    for t in taken:
+    for t in (t for taken in books for t in taken):
         per[t.code] = per.get(t.code, 0) + 1
-    return {"start": start.isoformat(), "end": end.isoformat(), "trades": len(taken), "trades_by_strategy": per,
+    return {"start": start.isoformat(), "end": end.isoformat(), "orders": orders,
+            "trades": round(sum(map(len, books)) / orders),
+            "trades_by_strategy": {c: round(n / orders) for c, n in per.items()},
             "variants": variants, "months": months}

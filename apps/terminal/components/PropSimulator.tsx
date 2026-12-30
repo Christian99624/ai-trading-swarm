@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Tile } from "@/components/DemoVsTest";
 import { api } from "@/lib/api";
 import { num } from "@/lib/format";
-import { currentVariant, daysText, plural, share } from "@/lib/propSim";
+import { currentVariant, daysText, plural, share, spreadText } from "@/lib/propSim";
 import type { PropMonth, PropReport, PropSimulator, PropVariant } from "@/lib/types";
 
 const pct = (v: number, d = 0) => `${(v * 100).toFixed(d)}%`;
@@ -52,7 +52,7 @@ function RunBar({ data: { run, report }, busy, onStart }: { data: PropSimulator;
   return (
     <div className="panel px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5">
       <button className="btn bg-accent text-white" disabled={busy || !run.available} onClick={onStart}
-        title={run.available ? "Займёт несколько минут, торговле не мешает" : "Сервис лаборатории не запущен"}>
+        title={run.available ? "Займёт около 15 минут, торговле не мешает" : "Сервис лаборатории не запущен"}>
         {busy ? "Считаю…" : "▶ Посчитать"}</button>
       {run.state === "running" ? (
         <span className="flex items-center gap-2" role="status">
@@ -72,11 +72,13 @@ function Report({ r }: { r: PropReport }) {
   const v = currentVariant(r);
   if (!v || !v.starts) return <div className="panel px-4 py-4 text-dim">Истории мало: нужен хотя бы месяц свечей.</div>;
   const rules = r.rules;
+  const orders = r.orders ?? 1; // counts add up all the replays, so shares are averages over them
+  const starts = v.starts / orders;
   const fails = REASONS.filter(([k]) => v.reasons[k] > 0);
   return (
     <>
       <div className="grid grid-cols-4 gap-4 max-xl:grid-cols-2 max-md:gap-2">
-        <Tile label="Прошёл обе фазы" value={share(v.passed, v.starts)} sub={`${v.passed} из ${v.starts} стартов`} />
+        <Tile label="Прошёл обе фазы" value={share(v.passed, v.starts)} sub={v.spread ? `в среднем, разброс от ${spreadText(v.spread)}` : `${v.passed} из ${starts} стартов`} />
         <Tile label="Обычно за" value={daysText(v.days.median)}
           sub={v.days.p25 != null ? `половина за ${v.days.p25}–${v.days.p75} · фаза 1 за ${v.phase1_median}` : "не прошёл ни разу"} />
         <Tile label="Не прошёл" value={share(v.failed, v.starts)} sub={`из них ${share(v.failed_phase1, v.failed)} в фазе 1`} />
@@ -102,19 +104,26 @@ function Report({ r }: { r: PropReport }) {
         </Section>
         <Section title="Если менять размер сделок" hint={`риск сделки всегда не больше ${pct(rules.risk_cap, 1)}`}>
           <table className="grid-table">
-            <thead><tr><th>Размер</th><th>Прошёл</th><th>Не прошёл</th><th>Не успел</th><th>Обычно за</th></tr></thead>
+            <thead><tr><th>Размер</th><th>Прошёл</th><th>Не прошёл</th><th className="max-md:hidden">Не успел</th><th className="max-md:hidden">Обычно за</th>
+              {v.spread && <th className="w-[30%]">Прошёл в каждом из {orders} расчётов</th>}</tr></thead>
             <tbody>{r.variants.map((x) => (
               <tr key={x.size} className="tabular-nums">
                 <td className="font-semibold">×{x.size}{x === v && <span className="chip ml-2">сейчас</span>}</td>
                 <td className="font-semibold">{share(x.passed, x.starts)}</td><td>{share(x.failed, x.starts)}</td>
-                <td>{share(x.unfinished, x.starts)}</td><td>{daysText(x.days.median)}</td>
+                <td className="max-md:hidden">{share(x.unfinished, x.starts)}</td><td className="max-md:hidden">{daysText(x.days.median)}</td>
+                {x.spread && <td><Spread each={x.spread} mean={x.passed / x.starts} /></td>}
               </tr>))}
             </tbody>
           </table>
+          {v.spread && <div className="px-4 py-3 text-muted leading-relaxed">
+            Сигналы часто приходят одновременно, а места на счёте хватает не всем. Какие сделки возьмёт рой, решает порядок, поэтому
+            история прогнана {orders} раз со случайным порядком. Каждая точка на шкале от 0 до 100% показывает один расчёт, черта показывает среднее. Чем шире точки разошлись, тем больше
+            решает везение.
+          </div>}
         </Section>
       </div>
 
-      <Section title="Исход по месяцу старта" hint="сколько стартов этого месяца чем закончились">
+      <Section title="Исход по месяцу старта" hint="доля стартов этого месяца">
         <Months rows={r.months} />
       </Section>
 
@@ -132,7 +141,7 @@ function Report({ r }: { r: PropReport }) {
             цели {rules.target_guard ? "включена" : "выключена"}: берётся из настроек профиля.
           </div>
         </Section>
-        <Section title="Что торговало" hint={`${r.trades} ${plural(r.trades, "сделка", "сделки", "сделок")} с ${r.start.slice(0, 10)} по ${r.end.slice(0, 10)}`}>
+        <Section title="Что торговало" hint={`${orders > 1 ? "в среднем " : ""}${r.trades} ${plural(r.trades, "сделка", "сделки", "сделок")} с ${r.start.slice(0, 10)} по ${r.end.slice(0, 10)}`}>
           <table className="grid-table">
             <thead><tr><th>Стратегия</th><th>TF</th><th>Риск</th><th className="!text-right">Сделок</th></tr></thead>
             <tbody>{r.strategies.map((s) => (
@@ -149,12 +158,26 @@ function Report({ r }: { r: PropReport }) {
 
       <div className="panel px-4 py-3 text-muted leading-relaxed">
         <b className="text-text">Это оценка, а не обещание.</b> Стратегии отбирали по этим же годам, поэтому в жизни результат, скорее всего, будет хуже.
-        Соседние старты видят почти один и тот же рынок: {v.starts} стартов не равны {v.starts} независимым попыткам.
+        Соседние старты видят почти один и тот же рынок: {starts} {plural(starts, "старт", "старта", "стартов")} не равны {starts} независимым попыткам.
         Дни проверки между фазами не посчитаны.
         {r.source !== "bybit" && <span className="text-warn"> Расчёт сделан не на свечах Bybit, а на {r.source}.</span>}
         {!r.lots && <span className="text-warn"> Шаг объёма Bybit получить не удалось: мелкие сделки посчитаны без округления.</span>}
       </div>
     </>
+  );
+}
+
+/** Share passed in every replay on a 0-100% scale, with the average marked. */
+function Spread({ each, mean }: { each: number[]; mean: number }) {
+  return (
+    <div className="flex items-center gap-3">
+      <div className="relative flex-1 min-w-[90px] max-md:min-w-[56px] h-4" aria-hidden>
+        <div className="absolute inset-x-0 top-1/2 h-px bg-line" />
+        {each.map((x, i) => <span key={i} className="absolute top-1/2 w-2 h-2 -mt-1 -ml-1 rounded-full bg-accent opacity-55" style={{ left: `${x * 100}%` }} />)}
+        <span className="absolute inset-y-0 w-0.5 -ml-px bg-text" style={{ left: `${mean * 100}%` }} />
+      </div>
+      <span className="w-[62px] text-right font-semibold whitespace-nowrap">{spreadText(each, "–")}</span>
+    </div>
   );
 }
 
@@ -174,6 +197,7 @@ function Months({ rows }: { rows: PropMonth[] }) {
   const [at, setAt] = useState<number | null>(null);
   const used = KINDS.filter(([k]) => rows.some((r) => r[k] > 0));
   const h = at != null ? rows[at] : null;
+  const say = (r: PropMonth) => used.filter(([k]) => r[k]).map(([k, name]) => `${name} ${share(r[k], r.passed + r.failed + r.slow + r.open)}`).join(", ");
   return (
     <div className="px-4 pb-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-2 text-[11.5px] font-semibold min-h-[34px]">
@@ -181,14 +205,14 @@ function Months({ rows }: { rows: PropMonth[] }) {
           <span key={k} className="flex items-center gap-1.5"><span className="inline-block w-2.5 h-2.5 rounded-[3px]" style={{ background: color }} />{name}</span>
         ))}
         <span className="ml-auto text-muted max-md:ml-0" aria-live="polite">
-          {h ? `${monthName(h.month)}: ${used.filter(([k]) => h[k]).map(([k, name]) => `${name} ${h[k]}`).join(", ")}` : ""}</span>
+          {h ? `${monthName(h.month)}: ${say(h)}` : ""}</span>
       </div>
       <div className="flex items-stretch gap-[3px] h-[150px]" onPointerLeave={() => setAt(null)}>
         {rows.map((r, i) => {
           const all = r.passed + r.failed + r.slow + r.open;
           return (
             <button key={r.month} type="button" onPointerEnter={() => setAt(i)} onFocus={() => setAt(i)} onClick={() => setAt(i)}
-              aria-label={`${monthName(r.month)}: ${used.map(([k, name]) => `${name} ${r[k]}`).join(", ")}`}
+              aria-label={`${monthName(r.month)}: ${say(r)}`}
               className={`flex-1 min-w-0 flex flex-col-reverse gap-[2px] rounded-[4px] overflow-hidden ${at != null && at !== i ? "opacity-60" : ""}`}>
               {used.map(([k, , color]) => r[k] > 0 && <span key={k} className="block w-full" style={{ height: `${(r[k] / all) * 100}%`, background: color }} />)}
             </button>
