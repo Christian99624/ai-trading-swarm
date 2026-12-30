@@ -27,6 +27,7 @@ KLINE_LIMIT = 1000
 SYMBOLS_PER_WS = 5
 BOOK_EMIT_S = 0.25  # Bybit pushes orderbook.50 every 20 ms; the platform needs a fresh book, not every delta
 TICKER_EMIT_S = 1.0
+SLICE_S = 0.02  # messages that already arrived are read without a pause: longer than this in a row, others get a turn
 
 
 class BybitLinear(MarketDataAdapter):
@@ -116,8 +117,10 @@ class BybitLinear(MarketDataAdapter):
             for i in range(0, len(args), 10):
                 await ws.send(orjson.dumps({"op": "subscribe", "args": args[i : i + 10]}).decode())
             pinger = asyncio.create_task(_ping(ws))
+            turn = Turn()
             try:
                 async for raw in ws:
+                    await turn.share()
                     msg = orjson.loads(raw)
                     topic = msg.get("topic")
                     if not topic:
@@ -193,6 +196,21 @@ class EventQueue:
 
     def qsize(self) -> int:
         return len(self._order)
+
+
+class Turn:
+    """Gives the event loop to the others once a run of work has lasted SLICE_S.
+
+    Awaiting something that is already there never leaves the task. After a short hold-up one socket read brings
+    thousands of messages, and working through them in one go stopped the service for 2 to 5 s (30.12.2026)."""
+
+    def __init__(self) -> None:
+        self.began = time.monotonic()
+
+    async def share(self) -> None:
+        if time.monotonic() - self.began >= SLICE_S:
+            await asyncio.sleep(0)
+            self.began = time.monotonic()
 
 
 class _Resync(Exception):

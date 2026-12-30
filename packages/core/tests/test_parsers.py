@@ -133,7 +133,8 @@ async def test_market_data_streams_while_backfilling(monkeypatch):
         seen.append(ev)
 
     svc = M.MarketDataService.__new__(M.MarketDataService)
-    svc.cfg = type("C", (), {"symbols": ["BTCUSDT"], "timeframes": ["1m"]})()
+    svc.cfg = type("C", (), {"timeframes": ["1m"]})()
+    svc.symbols = ["BTCUSDT"]
 
     svc.out = M.Outbox(None)
     monkeypatch.setitem(M.ADAPTERS, "fake", Fake)

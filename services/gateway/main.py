@@ -315,9 +315,9 @@ async def candles(venue: Venue, symbol: str, tf: str = "1m", limit: int = Query(
     if tf not in TIMEFRAMES:
         raise HTTPException(400, "unsupported timeframe")
     async with Session() as s:
-        rows = (await s.scalars(select(CandleRow).where(
-            CandleRow.venue == venue.value, CandleRow.symbol == symbol, CandleRow.timeframe == tf)
-            .order_by(desc(CandleRow.ts)).limit(limit))).all()
+        c = CandleRow
+        rows = (await s.execute(select(c.ts, c.open, c.high, c.low, c.close, c.volume, c.buy_volume).where(
+            c.venue == venue.value, c.symbol == symbol, c.timeframe == tf).order_by(desc(c.ts)).limit(limit))).all()
     return [{"time": int(r.ts.timestamp()), "open": float(r.open), "high": float(r.high), "low": float(r.low),
              "close": float(r.close), "volume": float(r.volume),
              "buy_volume": float(r.buy_volume) if r.buy_volume is not None else None} for r in reversed(rows)]

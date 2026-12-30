@@ -3,11 +3,11 @@ trades of the lab strategies that run live."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+import orjson
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from swarm_core.bus import streams as S
@@ -16,6 +16,7 @@ from swarm_core.db.models import AuditLogRow, DecisionRow, PositionRow
 from swarm_core.lab import live_set
 from swarm_core.lab import run_state as lab_run
 from swarm_core.lab import search as lab_search
+from swarm_core.lab.results import read_doc
 from swarm_core.lab.runner import TEST_TFS, results_path
 from swarm_core.lab.strategies import REGISTRY
 
@@ -23,7 +24,6 @@ from services.gateway import builder_api
 from services.gateway.deps import Session, api, bus
 
 router = APIRouter(prefix=f"{api}/lab")
-_cache: dict[str, Any] = {}
 
 
 def _results(tf: str | None = None) -> dict[str, Any]:
@@ -33,11 +33,7 @@ def _results(tf: str | None = None) -> dict[str, Any]:
     if not p.exists():
         cmd = "uv run python -m swarm_core.lab backtest" + (f" --tf {tf}" if tf else "")
         raise HTTPException(404, f"нет результатов: запустите `{cmd}`")
-    mtime = p.stat().st_mtime
-    key = tf or "native"
-    if _cache.get(key, (None,))[0] != mtime:
-        _cache[key] = (mtime, json.loads(p.read_text()))
-    return _cache[key][1]
+    return read_doc(p)
 
 
 @router.get("/timeframes")
@@ -69,7 +65,7 @@ def matrix() -> dict[str, Any]:
 
 
 @router.get("/results")
-async def results(tf: str | None = None) -> dict[str, Any]:
+async def results(tf: str | None = None) -> Response:
     """Every strategy with in-sample / out-of-sample metrics, verdict, equity curve and the portfolios.
     `tf`: the timeframe test (every strategy re-run on that timeframe) instead of native timeframes."""
     cfg = get_settings()
@@ -81,13 +77,14 @@ async def results(tf: str | None = None) -> dict[str, Any]:
     if gone:  # deleted builder strategies that no longer trade
         doc = doc | {"strategies": [x for x in doc["strategies"] if x["code"] not in gone]}
     codes = [x["code"] for x in doc["strategies"]]
-    return doc | {"live": {
+    # written out by orjson at once: FastAPI's own way walks megabytes of dicts in Python first
+    return Response(media_type="application/json", content=orjson.dumps(doc | {"live": {
         "strategies": list(live), "symbols": cfg.lab_symbols, "mode": cfg.lab_mode, "auto_add": auto,
         "per_strategy": {c: e["symbols"] for c, e in live.items()}, "entries": live,
         "blocked": {c: why for c in codes
                     if (why := live_set.add_blocker(REGISTRY[c], tf) if c in REGISTRY
                         else "стратегия удалена из кода")},
-        "suggested": {x["code"]: live_set.lab_symbols(x, cfg.lab_symbols) for x in doc["strategies"]}}}
+        "suggested": {x["code"]: live_set.lab_symbols(x, cfg.lab_symbols) for x in doc["strategies"]}}}, default=str))
 
 
 # ---- live set: which lab strategies trade -----------------------------------------------
@@ -245,7 +242,7 @@ async def run_start() -> dict[str, Any]:
 
 def _report(name: str) -> dict[str, Any] | None:
     p = Path(results_path(None)).parent / name
-    return json.loads(p.read_text()) if p.exists() else None
+    return read_doc(p) if p.exists() else None
 
 
 @router.get("/search")

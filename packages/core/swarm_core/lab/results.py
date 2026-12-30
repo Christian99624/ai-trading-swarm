@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+from typing import Any
+
+import orjson
 
 RESULTS_PATH = Path(__file__).with_name("results.json")  # shipped with the package, served by the gateway
 
@@ -16,3 +20,20 @@ def results_path(tf: str | None = None) -> Path:
     if fresh and (Path(fresh) / name).exists():
         return Path(fresh) / name
     return RESULTS_PATH.with_name(name)
+
+
+_docs: dict[Path, tuple[float, dict[str, Any]]] = {}  # path -> (mtime, content)
+
+
+def read_doc(p: Path) -> dict[str, Any]:
+    """A result file, parsed again only when the lab wrote a new one: it is megabytes, and parsing holds up every
+    other request (18 s in the gateway on 30.12.2026). Everyone gets the same object, so don't change it."""
+    mtime = p.stat().st_mtime
+    if p not in _docs or _docs[p][0] != mtime:
+        raw = p.read_bytes()
+        try:
+            doc = orjson.loads(raw)
+        except orjson.JSONDecodeError:  # json.dumps writes NaN and Infinity, which orjson refuses
+            doc = json.loads(raw)
+        _docs[p] = (mtime, doc)
+    return _docs[p][1]

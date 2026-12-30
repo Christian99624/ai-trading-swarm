@@ -5,7 +5,8 @@ exchange. A small thread looks at a heartbeat of the loop: past ``LIMIT_S`` it t
 turns again it logs ``loop_stalled`` with figures that tell the causes apart:
 
 * ``watcher_gap_s`` close to ``stalled_s``: the whole process stood still (machine, swap, C code with the GIL);
-* ``cpu_s`` close to ``stalled_s``: our own code was computing;
+* ``cpu_s`` close to ``stalled_s``: our own code was computing; ``sys_s`` is the part of it spent in the kernel (memory
+  being reclaimed, page faults);
 * neither: the loop waited inside one blocking call, which ``stack`` shows. ``major_faults`` counts reads from disk
   for memory that was swapped out or dropped from the page cache.
 """
@@ -28,17 +29,19 @@ log = structlog.get_logger("stall")
 
 LIMIT_S = 2.0
 BEAT_S = 0.25
+Sample = tuple[float, float, int, float]
 
 
 class StallWatch:
     def __init__(self, limit: float = LIMIT_S, beat: float = BEAT_S) -> None:
         self.limit, self.beat = limit, beat
-        self.last: tuple[float, float, int] = (0.0, 0.0, 0)  # of one beat: time, CPU used, major page faults
+        self.last: Sample = (0.0, 0.0, 0, 0.0)  # of one beat: time, CPU used, major page faults, CPU in the kernel
         self.stop = threading.Event()
 
     @staticmethod
-    def sample() -> tuple[float, float, int]:
-        return time.monotonic(), time.process_time(), resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    def sample() -> Sample:
+        used = resource.getrusage(resource.RUSAGE_SELF)
+        return time.monotonic(), time.process_time(), used.ru_majflt, used.ru_stime
 
     async def pulse(self) -> None:
         while True:
@@ -46,7 +49,7 @@ class StallWatch:
             await asyncio.sleep(self.beat)
 
     def watch(self, loop_thread: int) -> None:
-        began: tuple[float, float, int] | None = None
+        began: Sample | None = None
         stack, gap, woke = "", 0.0, time.monotonic()
         while not self.stop.wait(self.beat):
             now = time.monotonic()
@@ -63,7 +66,8 @@ class StallWatch:
                 gap = max(gap, late)
             else:
                 log.warning("loop_stalled", stalled_s=round(last[0] - began[0], 2), watcher_gap_s=round(gap, 2),
-                            cpu_s=round(last[1] - began[1], 2), major_faults=last[2] - began[2], stack=stack)
+                            cpu_s=round(last[1] - began[1], 2), sys_s=round(last[3] - began[3], 2),
+                            major_faults=last[2] - began[2], stack=stack)
                 began, gap = None, 0.0
 
 
