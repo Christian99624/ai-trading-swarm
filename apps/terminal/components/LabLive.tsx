@@ -32,9 +32,9 @@ export function useSave(onDone: () => void, onClose: () => void) {
 }
 
 /** Confirm adding a lab strategy to trading, or change the coins of one that already trades. */
-export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, initial, risk, perSymbol, editing, noStop,
+export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, initial, risk, perSymbol, editing, noStop, note,
   onSave, onDone, onClose }: {
-  code: string; name: string; verdict: LabStrategy["verdict"] | null; reasons: string[]; timeframe: string; noStop?: boolean;
+  code: string; name: string; verdict: LabStrategy["verdict"] | null; reasons: string[]; timeframe: string; noStop?: boolean; note?: string;
   all: string[]; initial: string[]; risk?: number; perSymbol?: LabStrategy["per_symbol"]; editing?: boolean;
   onSave: (symbols: string[]) => Promise<unknown>; onDone: () => void; onClose: () => void;
 }) {
@@ -47,6 +47,7 @@ export function LabLiveDialog({ code, name, verdict, reasons, timeframe, all, in
         {code} · {timeframe}{verdict && <> · вердикт <span className={cls}>{verdict}</span></>}
         {risk != null && <> · риск {(risk * 100).toFixed(0)}% счёта на сделку</>}
       </div>
+      {note && !editing && <div className="border border-accent/40 bg-tint2 rounded p-2">{note}</div>}
       {verdict === "REJECT" && !editing && (
         <div className="border border-down/50 bg-down/10 text-down rounded p-2">
           Стратегия не прошла отбор лаборатории{reasons.length ? `: ${reasons.join("; ")}` : ""}. Высок риск, что она будет терять

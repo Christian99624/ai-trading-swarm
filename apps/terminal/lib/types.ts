@@ -279,10 +279,14 @@ export interface PropVariant {
   reasons: { daily: number; max: number; stopped: number; inactive: number }; failed_phase1: number;
   days: { p25: number | null; median: number | null; p75: number | null }; phase1_median: number | null;
   by_day: { days: number; passed: number; failed: number }[];
+  /** share of starts passed in each order of simultaneous signals, lowest first; absent in reports before 23.12.2026 */
+  spread?: number[];
 }
 export interface PropMonth { month: string; passed: number; failed: number; slow: number; open: number }
 export interface PropReport {
   generated_at: string; start: string; end: string; source: string; trades: number; lots: boolean; size_mult: number;
+  /** replays the counts below are summed over; absent = 1 */
+  orders?: number;
   rules: { initial: number; daily_pct: number; max_pct: number; daily_mode: string; targets: number[]; min_days: number;
     day_cap: number; risk_cap: number; target_guard: boolean; own_risk: number | null };
   variants: PropVariant[]; months: PropMonth[];
@@ -422,4 +426,44 @@ export interface HandsOffSide {
 export interface HandsOff {
   days: number; rows: HandsOffRow[]; done: HandsOffSide; running: HandsOffSide; few: boolean; enough: number;
   together: { trades: number; side: "buy" | "sell"; from: string; to: string } | null; reopened_net: number;
+}
+
+/** /lab/search: the night search (swarm_core.lab.search). */
+export interface SearchRow {
+  id: string; code: string; name: string; family: string; timeframe: string; level: "passed" | "candidate" | "failed";
+  reasons: string[]; found_at: string; summary: string;
+  train: { trades: number; profit_factor: number | null; net_pnl: number; sharpe: number | null; max_drawdown: number };
+  exam: { trades: number; win_rate: number | null; profit_factor: number | null; avg_r: number | null; return_pct: number;
+    max_drawdown: number; sharpe: number | null };
+  neighbours: number; breadth: { coins_positive: number; top_coin: number }; dsr: number | null; bar_sharpe: number;
+  wf_positive: number | null; fresh: { since: string; trades: number; net_r: number; wins: number } | null;
+  twin: { code: string; name: string; corr: number } | null; ever_found: boolean; equity: [string, number][];
+  per_symbol: Record<string, number>;
+}
+export interface SearchCell {
+  family: string; title: string; timeframe: string; variants: number; tried: boolean; profitable: number | null;
+  qualified: number | null; exams: number; found: number;
+}
+export interface SearchReport {
+  generated_at: string; symbols: string[]; train_from: string; exam_from: string; end: string; total: number; tried: number;
+  qualified: number; exams: number; lab_trials: number; min_dsr: number; finished: boolean;
+  nights: { day: string; tried: number; exams: number; found: number }[]; cells: SearchCell[]; rows: SearchRow[];
+}
+export interface LabSearch {
+  run: { state: "never" | "running" | "ok" | "error"; available: boolean; requested: boolean; progress?: number | null;
+    step?: string | null; error?: string | null; finished_at?: string | null };
+  report: SearchReport | null; live: string[];
+}
+
+/** /lab/market-history: funding and liquidations collected for future strategies. */
+export interface MarketHistoryCoin {
+  symbol: string;
+  funding: { from: string; n: number; last: number; last_at: string; interval_h: number; year: number | null } | null;
+  liquidations: { from: string; days: number; missing: number; long_24h: number; short_24h: number; long_7d: number;
+    short_7d: number; events_7d: number; max_7d: number } | null;
+}
+export interface MarketHistory {
+  run: { state: "never" | "running" | "ok" | "error"; error?: string | null; finished_at?: string | null };
+  report: { generated_at: string; coins: MarketHistoryCoin[]; errors: Record<string, string>; liq_days: number;
+    liq_goal_days: number; hours: [string, number, number, boolean][] } | null;
 }
