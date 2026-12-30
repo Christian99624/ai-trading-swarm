@@ -53,7 +53,7 @@ from swarm_core.risk.engine import limits_from
 from swarm_core.risk.monitor import gauges
 from swarm_core.risk.state import get_kill_switch, set_kill_switch
 
-from services.gateway import agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api, whatif_api
+from services.gateway import accounts_api, agents_api, analytics_api, builder_api, lab_api, notify_api, trades_api, whatif_api
 from services.gateway.deps import Session, _d, api, bus, cfg, default_account
 
 log = structlog.get_logger("gateway")
@@ -69,6 +69,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Trading Swarm Gateway", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=cfg.cors_origins, allow_methods=["*"], allow_headers=["*"])
+app.include_router(accounts_api.router)
 app.include_router(agents_api.router)
 app.include_router(analytics_api.router)
 app.include_router(whatif_api.router)

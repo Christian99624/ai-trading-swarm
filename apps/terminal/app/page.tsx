@@ -4,6 +4,7 @@ import { useDeferredValue, useEffect } from "react";
 import { Header } from "@/components/Header";
 import { PageHero } from "@/components/Brand";
 import { AnalysisPage } from "@/components/AnalysisPage";
+import { AccountsPage } from "@/components/AccountsPage";
 import { HomePage } from "@/components/HomePage";
 import { initTheme } from "@/lib/theme";
 import { LabPage, SimulatorPage } from "@/components/LabPage";
@@ -68,10 +69,11 @@ export default function Terminal() {
     <div className="h-dvh flex max-md:h-auto max-md:min-h-dvh">
       <SideNav {...nav} />
       <div className="flex-1 min-w-0 flex flex-col">
-      <Header />
+      <Header openAccounts={() => nav.setView("accounts")} />
       {error && <div className="bg-down/20 text-down text-[11px] px-3 py-1">Gateway: {error}</div>}
       <TopNav {...nav} />
       {page === "home" && <div className="page-in flex-1 min-h-0 overflow-auto"><HomePage /></div>}
+      {page === "accounts" && <div className="page-in flex-1 min-h-0 overflow-auto"><AccountsPage openHome={() => nav.setView("home")} /></div>}
       {page === "news" && <div className="page-in flex-1 min-h-0 overflow-auto"><NewsPage /></div>}
       {page === "settings" && <div className="page-in flex-1 min-h-0 overflow-auto"><SettingsPage open={nav.setView} /></div>}
       {page === "terminal" && (

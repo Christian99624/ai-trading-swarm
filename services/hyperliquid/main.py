@@ -9,6 +9,8 @@
   opened are touched. It follows partial and full closes and stop / take moves, but not adds.
 * Every position must have its stop on the exchange: a missing one is placed again on each pass, and if that fails the
   position is closed.
+* A take order that would be under the exchange minimum (a take far below a short's entry) is not sent: the trade opens
+  with its stop only, and this service closes it when the price gets to the take or the main trade ends.
 * Daily loss limit: no new trades until 00:00 UTC. Total loss limit: everything closed, trading stops for good
   (until ``hl:halt`` is deleted).
 
@@ -56,6 +58,7 @@ SINCE = "hl:since"
 TRADES = "hl:open_trades"  # hash symbol -> JSON of the trade this service opened (written before the order is sent)
 CLOSED = "hl:closed"  # list, newest first
 ACTIONS = "hl:actions"  # list, newest first
+SKIPS = "hl:skips"  # list, newest first: main trades not copied here and why, for «Счета»
 SEEN = "hl:seen"  # hash symbol -> main position already handled, so it is opened or skipped once
 DAY = "hl:day"  # JSON {"day", "start"}
 BASE = "hl:base"  # equity the total loss limit counts from (first seen)
@@ -100,8 +103,13 @@ def safe_leverage(stop_distance: Decimal, top: int, coin_max: int) -> int:
     return 1
 
 
-def entry_size(equity: Decimal, risk_pct: Decimal, price: Decimal, stop: Decimal | None, take: Decimal | None,
-               room: Decimal, sz_decimals: int) -> tuple[Decimal, str]:
+def take_fits(size: Decimal, take: Decimal) -> bool:
+    """A resting take is an order of its own and needs the exchange minimum at its price."""
+    return abs(size) * take >= MIN_NOTIONAL
+
+
+def entry_size(equity: Decimal, risk_pct: Decimal, price: Decimal, stop: Decimal | None, room: Decimal,
+               sz_decimals: int) -> tuple[Decimal, str]:
     """Size that loses ``risk_pct`` % of equity at the stop, costs included, within ``room`` of notional.
 
     -> (size, reason it is zero)."""
@@ -110,10 +118,11 @@ def entry_size(equity: Decimal, risk_pct: Decimal, price: Decimal, stop: Decimal
     qty = equity * risk_pct / 100 / (abs(price - stop) + price * ROUND_TRIP_COST)
     capped = qty * price > room
     qty = round_size(min(qty, max(room, D0) / price), sz_decimals)
-    lowest = min(x for x in (price, stop, take) if x)  # stop and take are orders too and need the same minimum
-    if qty * lowest < MIN_NOTIONAL:
+    # the stop is an order too and must always stand on the exchange; a take under the minimum does not (take_fits)
+    if qty * min(price, stop) < MIN_NOTIONAL:
         why = "нет свободного объёма" if capped else "меньше минимума биржи 10 USDC"
-        return D0, f"{why}: вышло {qty * price:.2f} USDC"
+        at_stop = f", по цене стопа {qty * stop:.2f}" if qty * price >= MIN_NOTIONAL else ""
+        return D0, f"{why}: вышло {qty * price:.2f} USDC{at_stop}"
     return qty, ""
 
 
@@ -132,6 +141,7 @@ class HyperliquidFollower:
         self.account_at = -1e9
         self.leverage: dict[str, int] = {}  # coin -> leverage set on the exchange
         self.backoff: dict[str, float] = {}
+        self.told: dict[str, tuple[str, str]] = {}  # symbol -> (main position, reason) of the last skip written down
         self.last_error: str | None = None
         self.stop_seen: datetime | None = None
         self.assets_at = -1e9
@@ -209,6 +219,15 @@ class HyperliquidFollower:
         await self.bus.r.lpush(ACTIONS, S.dumps(e))
         await self.bus.r.ltrim(ACTIONS, 0, 99)
         (log.info if ok else log.warning)("hl_action", **e)
+
+    async def skip(self, sym: str, row: PositionRow, why: str) -> None:
+        """Why a main trade has no copy here, kept by its id: written once while the reason stays the same."""
+        if self.told.get(sym) == (str(row.id), why):
+            return
+        self.told[sym] = (str(row.id), why)
+        await self.bus.r.lpush(SKIPS, S.dumps({"main_id": str(row.id), "symbol": sym, "reason": why[:200],
+                                               "ts": datetime.now(UTC).isoformat()}))
+        await self.bus.r.ltrim(SKIPS, 0, 299)
 
     # ---- inputs ----------------------------------------------------------------------
 
@@ -313,9 +332,11 @@ class HyperliquidFollower:
 
         kill = (await get_kill_switch(self.bus))["on"]
         paused = await self.bus.r.get(PAUSED) == b"1"
-        blocked = kill or paused or lim["halt"] or lim["day_hit"] or equity <= 0
+        blocked = "включён «Стоп всё»" if kill else "новые сделки на Hyperliquid были выключены вами" if paused \
+            else lim["halt"]["reason"] if lim["halt"] else "достигнут дневной лимит убытка" if lim["day_hit"] \
+            else "на счёте не было USDC для фьючерсов" if equity <= 0 else ""
         for sym in sorted(set(net) & set(c.symbols)):
-            if blocked or net[sym] == 0 or sym in trades or self.backoff.get(sym, 0) > loop_t:
+            if net[sym] == 0 or sym in trades or self.backoff.get(sym, 0) > loop_t:
                 continue
             row = self._row(sym, rows)
             if row is None or (row.side == "buy") != (net[sym] > 0) \
@@ -323,6 +344,9 @@ class HyperliquidFollower:
                 continue
             seen = await self.bus.r.hget(SEEN, sym)
             if seen and seen.decode() == str(row.id):
+                continue
+            if blocked:  # tried again on the next pass, while the trade is still fresh
+                await self.skip(sym, row, blocked)
                 continue
             try:
                 await self.open(sym, net[sym], row, acc, mids)
@@ -375,15 +399,18 @@ class HyperliquidFollower:
                 lev = safe_leverage(abs(mid - stop) / mid, c.hl_leverage, int(asset["maxLeverage"]))
             room = min(equity * c.hl_max_notional - gross, acc["available"] * MARGIN_USE * lev)
             risk = c.hl_risk_pct * await self.risk_share(row)
-            qty, why = entry_size(equity, risk, mid, stop, take, room, asset["szDecimals"])
+            qty, why = entry_size(equity, risk, mid, stop, room, asset["szDecimals"])
         await self.bus.r.hset(SEEN, sym, str(row.id))  # one attempt per main trade
         if qty <= 0:
             await self.record("skip", sym, side, D0, True, why)
+            await self.skip(sym, row, why)
             return
         assert mid is not None
         if not self.live:
             await self.record("open", sym, side, qty, True, f"проверка без ордеров: {qty * mid:.2f} USDC")
+            await self.skip(sym, row, "реальные ордера были выключены")
             return
+        held = bool(take) and not take_fits(qty, take)
         t = {"symbol": sym, "side": "buy" if buy else "sell", "qty": str(qty), "entry": str(mid),
              "main_id": str(row.id), "ratio": str(qty / abs(net)), "stop": str(stop), "take": str(take or ""),
              "venue": row.venue, "opened_at": datetime.now(UTC).isoformat(),
@@ -393,15 +420,17 @@ class HyperliquidFollower:
             self.leverage[coin] = lev
         await self.bus.r.hset(TRADES, sym, S.dumps(t))  # before the order: a lost reply must not orphan a position
         try:
-            filled, px = await self.client.market(coin, buy, qty, mid, stop=stop, take=take)
+            filled, px = await self.client.market(coin, buy, qty, mid, stop=stop, take=None if held else take)
         except Exception as e:
             await self.record("open", sym, side, qty, False, str(e))
+            await self.skip(sym, row, f"биржа не приняла ордер: {e}")
             if isinstance(e, HyperliquidError):  # the exchange answered: nothing was opened
                 await self.bus.r.hdel(TRADES, sym)
             raise
         t |= {"qty": str(filled), "entry": str(px), "ratio": str(filled / abs(net))}
         await self.bus.r.hset(TRADES, sym, S.dumps(t))
-        await self.record("open", sym, side, filled, True, f"{filled * px:.2f} USDC по {px}")
+        await self.record("open", sym, side, filled, True, f"{filled * px:.2f} USDC по {px}"
+                          + (", тейк слишком мал для биржи: закроет рой" if held else ""))
         pos[coin] = {"coin": coin, "szi": str(filled if buy else -filled), "positionValue": str(filled * px)}
         acc["available"] -= filled * px / lev
         await self.protect(sym, coin, filled if buy else -filled, row, (await self.client.triggers()).get(coin, []), px)
@@ -438,7 +467,8 @@ class HyperliquidFollower:
             await self.bus.r.hset(TRADES, sym, S.dumps(t))
             await self.record("manual", sym, "", abs(size), True, "демо закрыли вручную: дальше сделка живёт отдельно")
         if t.get("manual"):
-            await self.protect(sym, coin, size, self._own_levels(t), trig, mid)
+            if not await self.take_reached(sym, coin, size, self._own_levels(t).take_profit, trig, mid):
+                await self.protect(sym, coin, size, self._own_levels(t), trig, mid)
             return
         if row is None or str(row.id) != t["main_id"] or net == 0:
             await self.close(sym, coin, size, mid, abs(size), "основная сделка закрыта")
@@ -448,6 +478,8 @@ class HyperliquidFollower:
         if any(t.get(k) != v for k, v in now_levels.items()):
             t |= now_levels
             await self.bus.r.hset(TRADES, sym, S.dumps(t))
+        if await self.take_reached(sym, coin, size, row.take_profit, trig, mid):
+            return
         dec = self.client.assets[coin]["szDecimals"]
         cut = round_size(abs(size) - abs(net) * _d(t["ratio"]), dec)
         left = abs(size) - cut
@@ -477,9 +509,18 @@ class HyperliquidFollower:
             raise
         await self.record(kind, sym, side, filled, True, f"по {px}: {why}")
 
+    async def take_reached(self, sym: str, coin: str, size: Decimal, take: Decimal | None, trig: list[dict],
+                           mid: Decimal) -> bool:
+        """Close a trade whose take is not on the exchange once the price is there."""
+        if not take or any(o["kind"] == "tp" for o in trig) or (mid < take if size > 0 else mid > take):
+            return False
+        await self.close(sym, coin, size, mid, abs(size), "дошла до тейка")
+        return True
+
     async def protect(self, sym: str, coin: str, size: Decimal, row: PositionRow | SimpleNamespace,
                       trig: list[dict], mid: Decimal) -> None:
-        """Keep exactly one stop and one take for the whole position at the levels of ``row``."""
+        """Keep exactly one stop and one take for the whole position at the levels of ``row``; a take too small for an
+        order is left to ``take_reached``."""
         assert self.client
         dec, buy = self.client.assets[coin]["szDecimals"], size < 0
         for kind, want in (("sl", row.stop_loss), ("tp", row.take_profit)):
@@ -491,7 +532,7 @@ class HyperliquidFollower:
                 continue
             px = round_price(want, dec)
             good = [o for o in have if o["px"] == px and o["size"] >= abs(size) and (o["side"] == "B") == buy]
-            if not good:
+            if not good and not (kind == "tp" and not take_fits(size, px)):
                 try:
                     await self.client.place_trigger(coin, buy, abs(size), px, kind)
                 except HyperliquidError as e:
@@ -528,11 +569,18 @@ class HyperliquidFollower:
             return next((str(o["px"]) for o in triggers.get(coin, []) if o["kind"] == kind), None)
 
         mine = {coin_of(k.decode()): S.loads(v) for k, v in (await self.bus.r.hgetall(TRADES)).items()}
+
+        def held(coin: str) -> str | None:
+            """The take of a swarm trade that is not on the exchange."""
+            take = _d(mine.get(coin, {}).get("take"))
+            return None if not take or level(coin, "tp") else format(take.normalize(), "f")
+
         positions = [{"symbol": mine[k]["symbol"] if k in mine else k, "side": "Buy" if _d(p["szi"]) > 0 else "Sell",
                       "size": str(abs(_d(p["szi"]))), "avg_price": p.get("entryPx"), "value": p.get("positionValue"),
                       "unrealized_pnl": p.get("unrealizedPnl"), "managed": k in mine,
                       "manual": bool(mine.get(k, {}).get("manual")), "mark": str(mids[k]) if k in mids else None,
-                      "stop_loss": level(k, "sl"), "take_profit": level(k, "tp")}
+                      "stop_loss": level(k, "sl"), "take_profit": level(k, "tp") or held(k),
+                      "take_held": bool(held(k))}
                      for k, p in acc["positions"].items()]
         await self.status(
             ok=True, error=self.last_error, equity=str(acc["equity"]), available=str(acc["available"]),
@@ -603,9 +651,12 @@ class HyperliquidFollower:
             await self.protect(sym, coin, size, self._own_levels(t), trig, mid)
             have = {(o["kind"], o["px"]) for o in (await self.client.triggers()).get(coin, [])}
             for k, kind in (("stop", "sl"), ("take", "tp")):
-                if t.get(k) and (kind, round_price(Decimal(t[k]), dec)) not in have:
+                px = round_price(Decimal(t[k]), dec) if t.get(k) else None
+                if px and (kind, px) not in have and (kind == "sl" or take_fits(size, px)):
                     return no("биржа не приняла уровень, прежний стоп и тейк остались")
             detail = f"вручную: стоп {t.get('stop') or '—'}, тейк {t.get('take') or '—'}"
+            if t.get("take") and not any(kind == "tp" for kind, _ in have):
+                detail += " (слишком мал для биржи: закроет рой)"
             await self.record("manual", sym, "", abs(size), True, detail)
         elif op == "close":
             fraction = Decimal(str(cmd.get("fraction") or "1"))

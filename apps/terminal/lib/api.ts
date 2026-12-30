@@ -1,8 +1,9 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, HandsOff, TradeNote, TradeReplay, PropSimulator,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, CopiedTrade, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, HandsOff, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
+import type { LabSearch, MarketHistory } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -62,6 +63,7 @@ export const api = {
   hyroOrder: (o: { symbol: string; side: string; qty: string; stop_loss: string; take_profit?: string }) =>
     req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
       "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
+  copies: (hours = 24) => req<{ trades: CopiedTrade[] }>(`/accounts/copies?hours=${hours}`),
   hyperliquid: () => req<HlStatus>("/hyperliquid"),
   hyperliquidTrades: (limit = 200) => req<{ open: FollowerTrade[]; closed: FollowerTrade[] }>(`/hyperliquid/trades?limit=${limit}`),
   hyperliquidConnect: (address: string, key: string) =>
@@ -124,6 +126,9 @@ export const api = {
     req<{ auto_add: boolean }>("/lab/settings", { method: "PUT", body: JSON.stringify({ auto_add }) }),
   labRun: () => req<LabRun>("/lab/run"),
   labStart: () => req<unknown>("/lab/run", { method: "POST" }),
+  labSearch: () => req<LabSearch>("/lab/search"),
+  labSearchRun: () => req<unknown>("/lab/search/run", { method: "POST" }),
+  marketHistory: () => req<MarketHistory>("/lab/market-history"),
   labPaper: () => req<LabPaperTrade[]>("/lab/paper"),
   analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   liveVsLab: (days: number) => req<LiveVsLab>(`/analytics/live-vs-lab?days=${days}`),
