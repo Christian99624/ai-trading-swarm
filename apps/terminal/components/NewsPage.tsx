@@ -6,6 +6,7 @@ import { PageHero } from "@/components/Brand";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import type { NewsFeed } from "@/lib/types";
+import { slide } from "@/lib/motion";
 
 /** Words in a headline that point to a coin we trade (base symbol → lower-case keywords). */
 const COIN_WORDS: Record<string, string[]> = {
@@ -77,7 +78,7 @@ export function NewsPage() {
             <div className="flex bg-soft rounded-[9px] p-[3px] text-[12px] font-semibold overflow-x-auto max-w-full">
               {["all", ...sources].map((s) => (
                 <button key={s} onClick={() => setSource(s)}
-                  className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${s === source ? "seg-on" : "text-muted hover:text-text"}`}>
+                  ref={s === source ? slide : undefined} className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${s === source ? "seg-on" : "text-muted hover:text-text"}`}>
                   {s === "all" ? `Все ${items.length}` : s}
                 </button>
               ))}

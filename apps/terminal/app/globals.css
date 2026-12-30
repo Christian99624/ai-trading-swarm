@@ -73,14 +73,19 @@ body { font-family: var(--font-sans); font-size: 12.5px; font-weight: 500; -webk
   color: var(--color-text); width: 100%; outline: none;
 }
 .input:focus { border-color: color-mix(in srgb, var(--color-accent) 50%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent); }
-.btn { border-radius: 9px; padding: 6px 12px; font-weight: 700; transition: filter .15s, background .15s; }
+.btn { border-radius: 9px; padding: 6px 12px; font-weight: 700; transition: filter .16s, background-color .16s, border-color .16s, color .16s, opacity .16s, scale .16s; }
 .btn:hover { filter: brightness(0.97); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
-.tab { padding: 8px 12px; color: var(--color-dim); font-weight: 600; border-bottom: 2px solid transparent; }
+.tab { position: relative; padding: 8px 12px; color: var(--color-dim); font-weight: 600; border-bottom: 2px solid transparent; }
 .tab:hover { color: var(--color-text); }
-.tab[data-active="true"] { color: var(--color-accent); border-color: var(--color-accent); }
+.tab[data-active="true"] { color: var(--color-accent); }
+/* The line under the chosen tab is a pseudo-element, so it can slide from tab to tab (lib/motion.ts, slide). */
+.tab[data-active="true"]::after, .topnav-tab[data-active="true"]::after { content: ""; position: absolute; inset: auto 0 -2px; height: 2px;
+  background: var(--color-accent); transform-origin: 0 0; }
 /* Segmented control: the chosen item is a white chip on the grey track. */
-.seg-on { background: var(--color-chip); color: var(--color-text); font-weight: 700; border-radius: 7px; box-shadow: 0 1px 3px #0f172918; }
+.seg-on { position: relative; isolation: isolate; color: var(--color-text); font-weight: 700; border-radius: 7px; }
+.seg-on::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--color-chip);
+  box-shadow: 0 1px 3px #0f172918; transform-origin: 0 0; }
 table.grid-table { width: 100%; border-collapse: collapse; }
 table.grid-table th { text-align: left; font-weight: 600; color: var(--color-dim); font-size: 11.5px;
   padding: 9px 10px; background: var(--color-th); border-bottom: 1px solid var(--color-line); }
@@ -99,10 +104,12 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
   border: 1px solid var(--color-edge); background: var(--color-panel); color: var(--color-text); font-weight: 600; }
 
 /* Side navigation. */
-.nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 9px; color: var(--color-ink2);
+.nav-item { position: relative; isolation: isolate; display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 9px; color: var(--color-ink2);
   font-weight: 600; font-size: 13px; text-align: left; }
 .nav-item:hover { background: var(--color-soft); }
-.nav-item[data-active="true"] { background: var(--color-tint); color: var(--color-accent); font-weight: 700; }
+.nav-item[data-active="true"] { background: none; color: var(--color-accent); font-weight: 700; }
+.nav-item[data-active="true"]::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
+  background: var(--color-tint); transform-origin: 0 0; }
 .nav-item .ic { width: 16px; text-align: center; color: var(--color-dim); }
 .nav-item[data-active="true"] .ic { color: var(--color-accent); }
 .nav-mini .nav-item { justify-content: center; gap: 0; padding: 9px 0; }
@@ -113,10 +120,10 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
 .live-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: var(--color-edge); border-radius: 3px; }
-.topnav-tab { padding: 0 2px; margin: 0 10px; color: var(--color-dim); border-bottom: 2px solid transparent; white-space: nowrap;
+.topnav-tab { position: relative; padding: 0 2px; margin: 0 10px; color: var(--color-dim); border-bottom: 2px solid transparent; white-space: nowrap;
   font-weight: 600; font-size: 12.5px; }
 .topnav-tab:hover { color: var(--color-text); }
-.topnav-tab[data-active="true"] { color: var(--color-accent); border-color: var(--color-accent); }
+.topnav-tab[data-active="true"] { color: var(--color-accent); }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 /* Dotted connector used by the decision path. */
@@ -141,3 +148,58 @@ table.grid-table tbody tr:hover td { background: var(--color-hover); }
 
 /* A panel shown inside another card (terminal side rail): no second frame. */
 .embed > .panel, .embed .panel { border: none; box-shadow: none; border-radius: 0; background: transparent; }
+
+/* ---- Motion: only opacity and transform move wherever possible, so live charts do not make it stutter. ---- */
+@theme { --ease-soft: cubic-bezier(.3, .7, .2, 1); }
+@layer base {
+  button, a, summary, input, select, textarea { transition: color .16s, background-color .16s, border-color .16s, box-shadow .16s, opacity .16s, scale .16s; }
+  button:active:not(:disabled) { scale: .98; }
+}
+table.grid-table tbody td { transition: background-color .12s; }
+
+@keyframes fade-in { from { opacity: 0 } }
+@keyframes fade-out { to { opacity: 0 } }
+@keyframes page-in { from { opacity: 0; transform: translateY(8px) } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(.98) } }
+@keyframes dialog-out { to { opacity: 0; transform: translateY(6px) scale(.985) } }
+@keyframes side-in { from { transform: translateX(100%) } }
+@keyframes side-out { to { transform: translateX(100%) } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-6px) scale(.98) } }
+@keyframes pop-out { to { opacity: 0; transform: translateY(-4px) scale(.985) } }
+/* two names for one fade: folding and unfolding the menu each start it again */
+@keyframes nav-mini-in { from { opacity: 0 } }
+@keyframes nav-full-in { from { opacity: 0 } }
+
+.fade-in, .panel { animation: fade-in .22s var(--ease-soft); }
+.page-in { animation: page-in .28s var(--ease-soft); }
+.nav-mini > * { animation: nav-mini-in .25s var(--ease-soft); }
+.nav-full > * { animation: nav-full-in .25s var(--ease-soft); }
+.embed .panel { animation: none; }
+
+/* Windows over a dimmed page, the side drawer and drop-downs. The copy left behind by a closed one is `.leaving`. */
+.overlay { animation: fade-in .18s ease-out; }
+.overlay > * { animation: dialog-in .24s var(--ease-soft); }
+.overlay-side > * { animation: side-in .28s var(--ease-soft); }
+.pop { animation: pop-in .18s var(--ease-soft); }
+.leaving, .leaving * { animation: none; pointer-events: none; }
+.leaving.overlay { animation: fade-out .16s ease-in forwards; }
+.leaving.overlay > * { animation: dialog-out .16s ease-in forwards; }
+.leaving.overlay-side > * { animation: side-out .16s ease-in forwards; }
+.leaving.pop { animation: pop-out .13s ease-in forwards; }
+
+/* Filling bars and the order book depth glide to a new value. */
+.bar { transition: width .45s var(--ease-soft), background-color .3s; }
+.book-bar { transform-origin: 100% 0; transition: transform .16s ease-out; }
+
+/* «Подробнее» blocks open smoothly where the browser can animate to an automatic height. */
+@supports (interpolate-size: allow-keywords) {
+  details { interpolate-size: allow-keywords; }
+  details::details-content { height: 0; overflow: clip; transition: height .24s var(--ease-soft), content-visibility .24s allow-discrete; }
+  details[open]::details-content { height: auto; }
+}
+
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .24s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

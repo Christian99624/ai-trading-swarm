@@ -1,7 +1,9 @@
 "use client";
 
 import { ColorType } from "lightweight-charts";
+import { flushSync } from "react-dom";
 import { create } from "zustand";
+import { crossfade } from "./motion";
 
 /**
  * Colours that canvas charts and SVGs need as literals. CSS uses the same values through variables
@@ -54,13 +56,13 @@ interface ThemeState { theme: Theme; setTheme: (t: Theme) => void; toggle: () =>
 
 export const useTheme = create<ThemeState>((set, get) => ({
   theme: "light",
-  setTheme: (theme) => {
+  setTheme: (theme) => crossfade(() => {
     C = theme === "dark" ? DARK : LIGHT;
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
     try { localStorage.setItem(THEME_KEY, theme); } catch { /* private mode */ }
-    set({ theme });
-  },
+    flushSync(() => set({ theme }));
+  }),
   toggle: () => get().setTheme(get().theme === "dark" ? "light" : "dark"),
 }));
 

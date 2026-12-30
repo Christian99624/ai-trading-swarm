@@ -2,10 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { useAccount } from "@/lib/account";
+import { noLink, useAccount } from "@/lib/account";
 import { num } from "@/lib/format";
 import type { HyroConfig } from "@/lib/types";
 import { ChallengeProgress } from "./Hyro";
+import { slide } from "@/lib/motion";
 
 /** HyroTrader programs as sold (shares of the initial balance); the form fills these in, every figure can be edited. */
 const PROGRAMS: Record<string, { name: string; daily: number; max: number; days: number; targets: Partial<Record<HyroConfig["phase"], number>> }> = {
@@ -77,8 +78,8 @@ export function PropSettings() {
     <section className="panel p-5">
       <div className="flex items-center justify-between mb-2 gap-2">
         <h2 className="font-extrabold text-[15px]">Проп-челлендж HyroTrader</h2>
-        <span className={`text-[11.5px] font-semibold ${hyro?.enabled ? "text-up" : "text-dim"}`}>
-          {hyro?.enabled ? (hyro.dry_run ? "подключён · проверка без ордеров" : "подключён · торгует") : "ключи не введены"}</span>
+        <span className={`text-[11.5px] font-semibold ${noLink("hyro", hyro) ? "text-warn" : hyro?.enabled ? "text-up" : "text-dim"}`}>
+          {hyro?.enabled ? noLink("hyro", hyro) ?? (hyro.dry_run ? "подключён · проверка без ордеров" : "подключён · торгует") : "ключи не введены"}</span>
       </div>
       {hyro?.enabled && hyro.progress && <div className="rounded-[10px] bg-soft p-3 mb-3"><ChallengeProgress st={hyro} /></div>}
 
@@ -91,7 +92,7 @@ export function PropSettings() {
         <div className="flex bg-soft rounded-[9px] p-[3px] text-[11.5px] font-bold" role="group" aria-label="Этап">
           {PHASES.filter((x) => x.v !== "2" || "2" in p.targets).map((x) => (
             <button key={x.v} aria-pressed={f.phase === x.v} onClick={() => set(presets(f, f.program, x.v))}
-              className={`px-3 py-1 rounded-[7px] ${f.phase === x.v ? "seg-on" : "text-muted hover:text-text"}`}>{x.l}</button>
+              ref={f.phase === x.v ? slide : undefined} className={`px-3 py-1 rounded-[7px] ${f.phase === x.v ? "seg-on" : "text-muted hover:text-text"}`}>{x.l}</button>
           ))}
         </div>
       </Row>
@@ -108,7 +109,7 @@ export function PropSettings() {
         <div className="flex bg-soft rounded-[9px] p-[3px] text-[11.5px] font-bold" role="group" aria-label="Как считается дневной лимит">
           {([["trailing", "от максимума дня"], ["swing", "от начала дня"]] as const).map(([v, l]) => (
             <button key={v} aria-pressed={f.mode === v} onClick={() => set({ mode: v })}
-              className={`px-2.5 py-1 rounded-[7px] ${f.mode === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
+              ref={f.mode === v ? slide : undefined} className={`px-2.5 py-1 rounded-[7px] ${f.mode === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
           ))}
         </div>
       </Row>
@@ -124,7 +125,7 @@ export function PropSettings() {
         <div className="flex bg-soft rounded-[9px] p-[3px] text-[11.5px] font-bold" role="group" aria-label="Риск на сделку">
           {RISKS.map(([v, l]) => (
             <button key={v || "main"} aria-pressed={f.risk === v} onClick={() => set({ risk: v })}
-              className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${f.risk === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
+              ref={f.risk === v ? slide : undefined} className={`px-2.5 py-1 rounded-[7px] whitespace-nowrap ${f.risk === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
           ))}
         </div>
       </Row>

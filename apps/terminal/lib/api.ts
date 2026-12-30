@@ -1,8 +1,9 @@
 import type {
   AgentInfo, AgentMarker, AgentSettings, Book, Candle, DecisionDetail, DecisionSummary, Instrument, KillSwitch, LabLive, LabMatrix, LabRun, LabPaperTrade, LabResults, LabTimeframe,
-  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, TradeNote, TradeReplay, PropSimulator,
+  AgentStat, AnalyticsSummary, DailyReport, LiveVsLab, BybitDemoStatus, CopiedTrade, HlLimits, HlStatus, HyroConfig, HyroStatus, FollowerTrade, EquityPoint, GroupStat, HourStat, NewsFeed, Order, RiskOverview, OrderEvent, Portfolio, Position, Proposal, Side, StrategyInfo, Venue, VenueStatus, WeeklyReport, HandsOff, TradeNote, TradeReplay, PropSimulator,
 } from "./types";
 import type { MarketPulse } from "./types";
+import type { LabSearch, MarketHistory } from "./types";
 
 const DIRECT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -62,6 +63,7 @@ export const api = {
   hyroOrder: (o: { symbol: string; side: string; qty: string; stop_loss: string; take_profit?: string }) =>
     req<{ ok: boolean; status: string; filled_qty: string; avg_price: string; reduced: string | null }>(
       "/prop/hyro/orders", { method: "POST", body: JSON.stringify(o) }),
+  copies: (hours = 24) => req<{ trades: CopiedTrade[] }>(`/accounts/copies?hours=${hours}`),
   hyperliquid: () => req<HlStatus>("/hyperliquid"),
   hyperliquidTrades: (limit = 200) => req<{ open: FollowerTrade[]; closed: FollowerTrade[] }>(`/hyperliquid/trades?limit=${limit}`),
   hyperliquidConnect: (address: string, key: string) =>
@@ -117,17 +119,23 @@ export const api = {
     req<LabLive>("/lab/live", { method: "POST", body: JSON.stringify({ code, timeframe: timeframe ?? null, symbols }) }),
   labSymbols: (code: string, symbols: string[]) =>
     req<unknown>(`/lab/live/${code}`, { method: "PATCH", body: JSON.stringify({ symbols }) }),
+  labRisk: (code: string, full: boolean) =>
+    req<unknown>(`/lab/live/${code}/risk`, { method: "PUT", body: JSON.stringify({ full }) }),
   labRemove: (code: string) => req<unknown>(`/lab/live/${code}`, { method: "DELETE" }),
   labAutoAdd: (auto_add: boolean) =>
     req<{ auto_add: boolean }>("/lab/settings", { method: "PUT", body: JSON.stringify({ auto_add }) }),
   labRun: () => req<LabRun>("/lab/run"),
   labStart: () => req<unknown>("/lab/run", { method: "POST" }),
+  labSearch: () => req<LabSearch>("/lab/search"),
+  labSearchRun: () => req<unknown>("/lab/search/run", { method: "POST" }),
+  marketHistory: () => req<MarketHistory>("/lab/market-history"),
   labPaper: () => req<LabPaperTrade[]>("/lab/paper"),
   analyticsAgents: (days: number) => req<AgentStat[]>(`/analytics/by-agent?days=${days}`),
   liveVsLab: (days: number) => req<LiveVsLab>(`/analytics/live-vs-lab?days=${days}`),
   analyticsDaily: (days: number, tz: string) =>
     req<DailyReport>(`/analytics/daily?days=${days}&tz=${encodeURIComponent(tz)}`),
   analyticsWeekly: (week: string | null) => req<WeeklyReport>(`/analytics/weekly${week ? `?week=${week}` : ""}`),
+  handsOff: (days: number) => req<HandsOff>(`/analytics/hands-off?days=${days}`),
   limits: () => req<Record<string, string>>("/risk/limits"),
   putLimits: (l: Record<string, string>) => req<Record<string, string>>("/risk/limits", {
     method: "PUT", body: JSON.stringify(l) }),

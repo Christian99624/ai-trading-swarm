@@ -8,6 +8,7 @@ import { type Demo, type RatedStrategy, type Rating, site, SiteError, type Tradi
 import { initTheme } from "@/lib/theme";
 import { Message, useAction } from "./Form";
 import { Footer, Logo } from "./Shell";
+import { slide } from "@/lib/motion";
 
 const num = (v: number, signed = false) => v.toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: signed ? "exceptZero" : "auto" });
 const tone = (v: number) => (v > 0 ? "text-up" : v < 0 ? "text-down" : "");
@@ -60,7 +61,7 @@ export function RatingPage() {
               <div role="group" aria-label="Порядок" className="flex bg-soft rounded-[9px] p-[3px] text-[13.5px] font-bold">
                 {SORTS.map(([v, label]) => (
                   <button key={v} aria-pressed={v === by} onClick={() => setBy(v)}
-                    className={`px-3.5 py-2 rounded-[7px] cursor-pointer ${v === by ? "seg-on" : "text-muted hover:text-text"}`}>{label}</button>
+                    ref={v === by ? slide : undefined} className={`px-3.5 py-2 rounded-[7px] cursor-pointer ${v === by ? "seg-on" : "text-muted hover:text-text"}`}>{label}</button>
                 ))}
               </div>
             </div>

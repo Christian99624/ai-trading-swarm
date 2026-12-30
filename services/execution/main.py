@@ -23,6 +23,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select, update
+from swarm_core import stall
 from swarm_core.bus import streams as S
 from swarm_core.bus.streams import Bus
 from swarm_core.config.settings import get_settings
@@ -55,6 +56,7 @@ from swarm_core.paper.matching import (
     vwap,
 )
 from swarm_core.risk.engine import verify_token
+from swarm_core.risk.manual_pause import MAIN, closed_by_hand, start_pause
 from swarm_core.risk.state import get_kill_switch
 
 log = structlog.get_logger("execution")
@@ -269,6 +271,12 @@ class ExecutionService:
                 self.consecutive_losses = self.consecutive_losses + 1 if net < 0 else 0
                 if net < 0:
                     self.last_loss_at = f.ts
+                if open_row.decision_id is not None and closed_by_hand(row.source):
+                    try:
+                        until = await start_pause(self.bus, MAIN, row.symbol)
+                        log.info("manual_pause", symbol=row.symbol, until=until.isoformat())
+                    except Exception as e:  # the close itself must be booked whatever happens to the pause
+                        log.error("manual_pause_failed", symbol=row.symbol, error=str(e))
                 open_row = None
             else:
                 open_row.qty, open_row.avg_entry = abs(pos.qty), pos.avg_entry
@@ -532,9 +540,9 @@ def main() -> None:
     if mode == "bybit_demo":
         from services.execution.exchange import ExchangeExecutionService
 
-        asyncio.run(ExchangeExecutionService().run())
+        stall.run(ExchangeExecutionService().run())
     elif mode == "paper":
-        asyncio.run(ExecutionService().run())
+        stall.run(ExecutionService().run())
     else:
         raise SystemExit(f"unknown EXECUTION_MODE={mode!r} (paper | bybit_demo)")
 

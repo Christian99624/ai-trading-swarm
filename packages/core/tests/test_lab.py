@@ -350,7 +350,8 @@ def test_live_blockers_and_symbols():
     from swarm_core.lab import live_set
 
     ok = {c for c, k in REGISTRY.items() if live_set.blocker(k) is None}
-    assert {"ft_binhv45", "js_dual_thrust", "js_donchian_stop", "js_turtle_trend", "ft_adxsma"} <= ok
+    assert {"ft_binhv45", "js_dual_thrust", "js_donchian_stop", "js_turtle_trend", "ft_adxsma",
+            "ft_volatility_stop_trend"} <= ok
     assert "js_donchian_stop" in live_set.blocker(REGISTRY["js_donchian"])
     assert live_set.blocker(REGISTRY["ft_binhv45"], "3m")
     assert live_set.history_days(REGISTRY["js_dual_thrust"], "4h", 150) == 150

@@ -3,7 +3,7 @@
 The real `EntryAgent` code is called bar by bar on closed 5m candles with the same inputs the live service builds:
 5m bars for the setup, market states (regime, swing levels) and the 4h/daily trend. Setups that need data the
 archives do not have (liquidations, funding) are left out. Exits in the backtest are the agent's stop and target only;
-for range, breakout and VWAP setups the live Exit Agent can also close earlier, so their live results can differ.
+for range and VWAP setups the live Exit Agent can also close earlier, so their live results can differ.
 """
 
 from __future__ import annotations
@@ -144,7 +144,7 @@ AgTrendPullback = _make("ag_trend_pullback", "trend_pullback", "Агенты: о
 AgRangeReversion = _make("ag_range_reversion", "range_reversion", "Агенты: отбой во флэте",
                          "Флэт на 1h, свеча-отбой от уровня с 2+ касаниями.")
 AgBreakout = _make("ag_breakout", "breakout", "Агенты: пробой уровня",
-                   "Закрытие за уровнем с объёмом выше 1.5x среднего.")
+                   "Закрытие за уровнем с объёмом выше 1.5x среднего, стоп ≥ 2 ATR часа, цель 5R.")
 AgSessionBreakout = _make("ag_session_breakout", "session_breakout", "Агенты: открытие сессии",
                           "Пробой 30-минутного диапазона открытия сессии по тренду 15m–1d, стоп ≥ 2 ATR часа, цель 5R.")
 AgVwapReversion = _make("ag_vwap_reversion", "vwap_reversion", "Агенты: возврат к VWAP",
