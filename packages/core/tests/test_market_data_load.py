@@ -1,17 +1,20 @@
 """Quotes stay fresh when the consumer or the database is slow."""
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import orjson
 import pytest
+from swarm_core.adapters.bybit import client
 from swarm_core.adapters.bybit.client import EventQueue
 from swarm_core.bus import streams as S
 from swarm_core.domain.models import BookLevel, Candle, OrderBook, Side, Trade, Venue
 
-from services.market_data.main import MarketDataService
+from services.market_data.main import MarketDataService, shares
 
 T0 = datetime(2026, 12, 22, 10, tzinfo=UTC)
 
@@ -221,3 +224,41 @@ async def test_quotes_do_not_wait_for_the_database(monkeypatch):
     await m.out.flush()
     writer.cancel()
     assert [(p["closed"], p["close"]) for s, p in r.sent if s == S.MD_CANDLES] == [(True, "3"), (False, "5")]
+
+
+async def test_reading_a_backlog_leaves_turns_for_the_others(monkeypatch):
+    """Messages that already arrived never make the reader wait, so it has to step aside by itself."""
+    class Socket:
+        async def send(self, _):
+            pass
+
+        def __aiter__(self):
+            return self.messages()
+
+        async def messages(self):
+            for u in range(1, 4000):
+                yield orjson.dumps({"topic": "orderbook.50.BTCUSDT", "type": "delta" if u > 1 else "snapshot", "ts": u,
+                                    "data": {"s": "BTCUSDT", "u": u, "b": [[str(100 + u % 50), "1"]] * 50,
+                                             "a": [[str(200 + u % 50), "1"]] * 50}})
+            done.set()
+            await asyncio.sleep(60)
+
+    async def sockets(*_, **__):
+        yield Socket()
+
+    done, longest = asyncio.Event(), 0.0
+    monkeypatch.setattr(client, "reconnecting", sockets)
+    task = asyncio.create_task(client.BybitLinear()._ws(["BTCUSDT"], [], EventQueue(), 0))
+    last, turns = time.monotonic(), 0
+    while not done.is_set():
+        await asyncio.sleep(0)
+        turns, now = turns + 1, time.monotonic()
+        longest, last = max(longest, now - last), now
+    task.cancel()
+    assert turns > 3 and longest < 0.5
+
+
+def test_every_coin_goes_to_exactly_one_process():
+    coins = [f"C{i}" for i in range(5)]
+    assert shares(coins, 2) == [["C0", "C2", "C4"], ["C1", "C3"]]
+    assert shares(coins, 1) == [coins] and shares(coins[:1], 2) == [["C0"]]

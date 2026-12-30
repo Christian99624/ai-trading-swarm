@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     )
     timeframes: list[str] = Field(default=["1m", "5m", "15m", "1h", "4h"])
     backfill_days: int = 7
+    market_data_processes: int = 2  # per venue: the coins are dealt out over them
     book_snapshot_interval_s: float = 1.0
 
     # paper account

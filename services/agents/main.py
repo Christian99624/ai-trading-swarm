@@ -77,6 +77,7 @@ from swarm_core.risk.state import get_kill_switch
 log = structlog.get_logger("agents")
 GROUP = "agents"
 CONTEXT_BARS = 300
+POSITIONING_KEEP_S = 60
 LAB_RETRY_S = 60
 LIMIT_MAX_DISTANCE = 0.009  # lab limit orders farther from the price are not sent (risk engine: 1% of mid)
 RECONCILE_EVERY = 40  # housekeeping rounds of 15 s: every 10 minutes
@@ -144,6 +145,7 @@ class AgentsService:
         self._lab_5m: dict[str, Any] = {}
         self._lab_failed: dict[str, datetime] = {}  # last failed history request per symbol
         self._lab_known: set[str] | None = None  # live lab set of the previous decision, to log changes
+        self._positioning: dict[str, tuple[int, datetime, dict[str, Any] | None]] = {}
         self._lab_beat: dict[str, int] = {}  # what every lab strategy did since the last heartbeat
         self._lab_beat_at: datetime | None = None
         self._lab_round: dict[str, int] | None = None  # what the lab did inside the current decision, for the journal
@@ -188,9 +190,9 @@ class AgentsService:
     # ---- context ----------------------------------------------------------------------
 
     async def bars(self, s, symbol: str, tf: str, n: int = CONTEXT_BARS) -> list[Bar]:
-        rows = (await s.scalars(select(CandleRow).where(
-            CandleRow.venue == self.venue, CandleRow.symbol == symbol, CandleRow.timeframe == tf)
-            .order_by(desc(CandleRow.ts)).limit(n))).all()
+        c = CandleRow
+        rows = (await s.execute(select(c.ts, c.open, c.high, c.low, c.close, c.volume, c.buy_volume).where(
+            c.venue == self.venue, c.symbol == symbol, c.timeframe == tf).order_by(desc(c.ts)).limit(n))).all()
         return [Bar(ts=int(r.ts.timestamp()), open=float(r.open), high=float(r.high), low=float(r.low),
                     close=float(r.close), volume=float(r.volume),
                     buy_volume=float(r.buy_volume) if r.buy_volume is not None else None) for r in reversed(rows)]
@@ -331,6 +333,15 @@ class AgentsService:
         )
 
     async def positioning(self, s, symbol: str, now: datetime) -> dict[str, Any] | None:
+        """Three days of rows for a value that changes every 15 minutes: open positions ask for it every 15 s, so an
+        answer is kept for POSITIONING_KEEP_S, but never into the next period."""
+        slot = int(now.timestamp()) // 900
+        kept = self._positioning.get(symbol)
+        if kept is None or kept[0] != slot or not 0 <= (now - kept[1]).total_seconds() < POSITIONING_KEEP_S:
+            kept = self._positioning[symbol] = (slot, now, await self.read_positioning(s, symbol, now))
+        return kept[2]
+
+    async def read_positioning(self, s, symbol: str, now: datetime) -> dict[str, Any] | None:
         """Latest crowd / top-trader / open-interest z-scores on 15m periods, from the trading venue's rows (the
         history check ran on the same venue's data; Bybit publishes no top-trader ratio, so that one stays empty)."""
         import pandas as pd
@@ -384,16 +395,11 @@ class AgentsService:
     async def memory_cases(self, s, limit: int = 1000) -> list[tuple[dict[str, Any], float]]:
         """Feature snapshots of closed agent trades with their R, newest first."""
         rows = (await s.execute(
-            select(DecisionStepRow.output, DecisionRow.r_multiple)
+            select(DecisionStepRow.output["data"]["features"], DecisionRow.r_multiple)
             .join(DecisionRow, DecisionRow.id == DecisionStepRow.decision_id)
             .where(DecisionStepRow.agent_code == "strategy", DecisionRow.r_multiple.is_not(None))
             .order_by(desc(DecisionRow.closed_at)).limit(limit))).all()
-        out = []
-        for output, r in rows:
-            f = ((output or {}).get("data") or {}).get("features")
-            if f:
-                out.append((f, float(r)))
-        return out
+        return [(f, float(r)) for f, r in rows if f]
 
     # ---- strategy lab -----------------------------------------------------------------
 

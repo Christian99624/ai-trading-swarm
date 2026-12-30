@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import desc, select
+from sqlalchemy.orm import defer
 from swarm_core.agents.engine import PIPELINE
 from swarm_core.agents.llm import spend_key
 from swarm_core.bus import streams as S
@@ -150,7 +151,7 @@ def _proposal(p: TradeProposalRow) -> dict[str, Any]:
 @router.get("/decisions")
 async def decisions(symbol: str | None = None, status: str | None = None, trades_only: bool = False,
                     limit: int = Query(100, le=1000)) -> list[dict[str, Any]]:
-    q = select(DecisionRow).order_by(desc(DecisionRow.ts)).limit(limit)
+    q = select(DecisionRow).options(defer(DecisionRow.trigger_payload)).order_by(desc(DecisionRow.ts)).limit(limit)
     if symbol:
         q = q.where(DecisionRow.symbol == symbol)
     if status:
@@ -159,10 +160,11 @@ async def decisions(symbol: str | None = None, status: str | None = None, trades
         q = q.where(DecisionRow.status != "no_trade")
     async with Session() as s:
         rows = (await s.scalars(q)).all()
-        steps = (await s.scalars(select(DecisionStepRow).where(
-            DecisionStepRow.decision_id.in_([r.id for r in rows])))).all() if rows else []
+        st_ = DecisionStepRow  # not the whole rows: each step's `output` is a large JSON the list does not show
+        steps = (await s.execute(select(st_.decision_id, st_.agent_code, st_.stance, st_.confidence).where(
+            st_.decision_id.in_([r.id for r in rows])).order_by(st_.step_order))).all() if rows else []
     by: dict[UUID, list[dict[str, Any]]] = {}
-    for st in sorted(steps, key=lambda x: x.step_order):
+    for st in steps:
         by.setdefault(st.decision_id, []).append(
             {"agent": st.agent_code, "stance": st.stance, "confidence": float(st.confidence)})
     return [_decision(r) | {"steps": by.get(r.id, [])} for r in rows]
@@ -270,7 +272,8 @@ def setup_share(code: str) -> dict[str, Any]:
 async def strategies() -> list[dict[str, Any]]:
     async with Session() as s:
         rows = (await s.scalars(select(StrategyRow).order_by(StrategyRow.code))).all()
-        done = (await s.scalars(select(DecisionRow).where(DecisionRow.r_multiple.is_not(None)))).all()
+        done = (await s.execute(select(DecisionRow.strategy_code, DecisionRow.r_multiple, DecisionRow.realized_pnl)
+                                .where(DecisionRow.r_multiple.is_not(None)))).all()
         live = await live_set.entries(s, cfg)
         shares = await quality.shares(s, cfg)
         raw = await bus.r.get(S.DEFAULT_ACCOUNT)

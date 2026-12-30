@@ -7,7 +7,6 @@ restart is needed. LAB_STRATEGIES only seeds it on the first start. A removed st
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from swarm_core.config.settings import Settings
 from swarm_core.db.models import AuditLogRow, StrategyRow, SystemState
 from swarm_core.lab.base import LabStrategy
+from swarm_core.lab.results import read_doc
 from swarm_core.lab.runner import TEST_TFS, results_path
 from swarm_core.lab.strategies import REGISTRY
 
@@ -87,7 +87,7 @@ def history_days(cls: type[LabStrategy], timeframe: str, default: int) -> int:
 
 def load_results(tf: str | None) -> dict[str, Any] | None:
     p = results_path(tf)
-    return json.loads(p.read_text()) if p.exists() else None
+    return read_doc(p) if p.exists() else None
 
 
 def lab_symbols(result: dict[str, Any], allowed: list[str]) -> list[str]:

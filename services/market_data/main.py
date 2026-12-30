@@ -63,8 +63,9 @@ Write = partial[Awaitable[None]]  # one database write, ready to run
 
 
 class MarketDataService:
-    def __init__(self) -> None:
+    def __init__(self, symbols: list[str] | None = None) -> None:
         self.cfg = get_settings()
+        self.symbols = symbols or self.cfg.symbols  # this process's share of the coins
         self.bus = Bus(self.cfg.redis_url)
         self.engine = make_engine(self.cfg.database_url)
         self.Session = make_sessionmaker(self.engine)
@@ -99,7 +100,7 @@ class MarketDataService:
             await s.commit()
 
     async def bootstrap(self, name: str, adapter: MarketDataAdapter, backfill: bool = True) -> None:
-        insts = await adapter.instruments(self.cfg.symbols)
+        insts = await adapter.instruments(self.symbols)
         async with self.Session() as s:
             for i in insts:
                 stmt = insert(InstrumentRow).values(
@@ -270,8 +271,8 @@ class MarketDataService:
     async def _run_venue_once(self, name: str) -> None:
         adapter = ADAPTERS[name]()
         await self.bootstrap(name, adapter, backfill=False)
-        filler = asyncio.create_task(self.backfill(name, adapter, self.cfg.symbols))
-        poller = asyncio.create_task(self.poll_positioning(name, adapter, self.cfg.symbols))
+        filler = asyncio.create_task(self.backfill(name, adapter, self.symbols))
+        poller = asyncio.create_task(self.poll_positioning(name, adapter, self.symbols))
         try:
             await self._stream(name, adapter)
         finally:
@@ -280,7 +281,7 @@ class MarketDataService:
 
     async def _stream(self, name: str, adapter: MarketDataAdapter) -> None:
         last_hb, n = 0.0, 0
-        async for ev in adapter.stream(self.cfg.symbols, self.cfg.timeframes):
+        async for ev in adapter.stream(self.symbols, self.cfg.timeframes):
             try:
                 self.on_event(ev)
             except Exception as e:
@@ -298,25 +299,33 @@ class MarketDataService:
                              *(self.run_venue(v) for v in venues or self.cfg.venues))
 
 
-def run_venues(venues: list[str]) -> None:
+def run_venue(venue: str, symbols: list[str]) -> None:
     setup_logging("market_data")
-    stall.run(MarketDataService().run(venues))
+    stall.run(MarketDataService(symbols).run([venue]))
+
+
+def shares(symbols: list[str], n: int) -> list[list[str]]:
+    """The coins dealt out over n processes in turn, so that the busy ones at the front of the list are spread."""
+    return [part for i in range(max(n, 1)) if (part := symbols[i::max(n, 1)])]
 
 
 def main() -> None:
-    """One process per venue: each venue's feed gets its own CPU core and event loop."""
-    venues = get_settings().venues
-    if len(venues) == 1:
-        run_venues(venues)
+    """Several processes per venue, each with its own coins, CPU core and event loop: on a lively evening one process
+    used a whole core and could not keep up with 26 coins."""
+    cfg = get_settings()
+    jobs = {f"md-{v}-{i}": (v, part) for v in cfg.venues
+            for i, part in enumerate(shares(cfg.symbols, cfg.market_data_processes))}
+    if len(jobs) == 1:
+        run_venue(*next(iter(jobs.values())))
         return
-    procs = {v: multiprocessing.Process(target=run_venues, args=([v],), name=f"md-{v}", daemon=True) for v in venues}
+    procs = {k: multiprocessing.Process(target=run_venue, args=a, name=k, daemon=True) for k, a in jobs.items()}
     for p in procs.values():
         p.start()
-    while True:  # a dead venue process takes the container down; Docker restarts it
+    while True:  # a dead process takes the container down; Docker restarts it
         time.sleep(5)
-        for v, p in procs.items():
+        for k, p in procs.items():
             if not p.is_alive():
-                raise SystemExit(f"market data process for {v} exited with {p.exitcode}")
+                raise SystemExit(f"market data process {k} exited with {p.exitcode}")
 
 
 if __name__ == "__main__":
