@@ -120,7 +120,13 @@ export interface DecisionDetail extends Omit<DecisionSummary, "steps"> {
   order: { status: string; avg_price: string | null; filled_qty: string | null; reason: string | null } | null;
 }
 
+/** Share of the account's risk per trade a strategy may use, and why (lab/quality.py). */
+export interface RiskShare {
+  share: number; base: number; status: "full" | "trial" | "failed" | "weak" | "owner" | "setup"; reason: string;
+  n: number; need: number; avg_r: number | null; pass_r: number; test_r: number | null; account_pct: number;
+}
 export interface StrategyInfo {
+  risk: RiskShare;
   source: "lab" | "agents"; symbols: string[] | null; timeframe: string | null; added_by: string | null;
   verdict: "PASS" | "WATCH" | "REJECT" | null;
   code: string; name: string; enabled: boolean; disabled_reason: string | null; trades: number;

@@ -43,7 +43,7 @@ export function LabRunBar({ onDone }: { onDone: () => void }) {
       {busy ? (
         <span className="flex items-center gap-2" role="status">
           <span className="inline-block w-48 h-2 bg-soft rounded-full overflow-hidden">
-            <span className="block h-full bg-accent" style={{ width: `${run.state === "running" ? run.progress ?? 0 : 0}%` }} />
+            <span className="bar block h-full bg-accent" style={{ width: `${run.state === "running" ? run.progress ?? 0 : 0}%` }} />
           </span>
           {run.state === "running" ? `${run.progress ?? 0}% · ${run.step ?? ""} · с ${when(run.started_at)}` : "в очереди"}
         </span>

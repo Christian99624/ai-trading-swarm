@@ -117,6 +117,8 @@ export const api = {
     req<LabLive>("/lab/live", { method: "POST", body: JSON.stringify({ code, timeframe: timeframe ?? null, symbols }) }),
   labSymbols: (code: string, symbols: string[]) =>
     req<unknown>(`/lab/live/${code}`, { method: "PATCH", body: JSON.stringify({ symbols }) }),
+  labRisk: (code: string, full: boolean) =>
+    req<unknown>(`/lab/live/${code}/risk`, { method: "PUT", body: JSON.stringify({ full }) }),
   labRemove: (code: string) => req<unknown>(`/lab/live/${code}`, { method: "DELETE" }),
   labAutoAdd: (auto_add: boolean) =>
     req<{ auto_add: boolean }>("/lab/settings", { method: "PUT", body: JSON.stringify({ auto_add }) }),

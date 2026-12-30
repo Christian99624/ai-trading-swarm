@@ -78,6 +78,8 @@ class AgentContext:
     liquidations: dict[str, Decimal] = field(default_factory=dict)  # notional liquidated per side, last 15m
     equity: Decimal = Decimal(0)
     positions: list[dict[str, Any]] = field(default_factory=list)  # open positions from the portfolio
+    # seconds since the swarm last opened a position per side ("long" / "short"), closed ones included
+    last_entry_s: dict[str, float] = field(default_factory=dict)
     peer_closes: dict[str, list[float]] = field(default_factory=dict)  # 1h closes for symbols held
     news: list[NewsItem] = field(default_factory=list)
     risk_per_trade: Decimal = Decimal("0.01")
@@ -90,6 +92,7 @@ class AgentContext:
     # latest positioning z-scores (Positioning Agent): crowd_z, top_z, oi_z, taker_1h, rows
     positioning: dict[str, Any] | None = None
     strategy_stats: dict[str, dict[str, Any]] = field(default_factory=dict)  # per strategy code
+    risk_shares: dict[str, dict[str, Any]] = field(default_factory=dict)  # lab strategies: lab/quality.py, by code
     managed: dict[str, Any] | None = None  # agent-opened position metadata (Exit Agent)
     memory: list[tuple[dict[str, Any], float]] = field(default_factory=list)  # (features, R) of past trades
     # losing stops of the last hours, newest first: {"symbol", "side" (long|short), "age_s"}

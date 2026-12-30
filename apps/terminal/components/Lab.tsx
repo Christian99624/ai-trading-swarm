@@ -9,6 +9,7 @@ import { LabRunBar } from "@/components/LabRunBar";
 import { pnlClass, signed } from "@/lib/format";
 import type { LabPaperTrade, LabResults, LabStats, LabStrategy } from "@/lib/types";
 import { C, useTheme } from "@/lib/theme";
+import { leaving, slide } from "@/lib/motion";
 
 const VERDICTS = [["all", "все"], ["PASS", "PASS"], ["WATCH", "WATCH"], ["REJECT", "REJECT"]] as const;
 const SOURCES = [["all", "все"], ["freqtrade", "freqtrade"], ["jesse", "jesse"], ["spagnola", "intraday"],
@@ -173,7 +174,7 @@ export function LabPanel({ tf, onFresh }: { tf?: string; onFresh?: () => void } 
         </div>
       </div>
 
-      {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict}
+      {adding && <LabLiveDialog code={adding.code} name={adding.name} verdict={adding.verdict} noStop={adding.sizing !== "risk"}
         reasons={adding.verdict_reasons} timeframe={tf ?? adding.timeframe} all={Object.keys(adding.per_symbol)}
         initial={doc.live.suggested[adding.code] ?? []} risk={doc.risk_per_trade}
         perSymbol={adding.per_symbol} onClose={() => setAdding(null)}
@@ -382,7 +383,7 @@ export function Seg({ items, value, onChange }: {
     <div className="flex bg-soft rounded-[9px] p-[3px] font-semibold">
       {items.map(([v, label]) => (
         <button key={v} onClick={() => onChange(v)}
-          className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-muted hover:text-text"}`}>
+          ref={v === value ? slide : undefined} className={`px-2.5 py-1 rounded-[7px] ${v === value ? "seg-on" : "text-muted hover:text-text"}`}>
           {label}
         </button>
       ))}
@@ -411,7 +412,7 @@ function Drawer({ onClose, children }: { onClose: () => void; children: React.Re
     return () => window.removeEventListener("keydown", esc);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-40 bg-[#0f172930] flex justify-end" onClick={onClose}>
+    <div ref={leaving} className="overlay overlay-side fixed inset-0 z-40 bg-[#0f172930] flex justify-end" onClick={onClose}>
       <div className="w-[640px] max-w-full h-screen bg-panel shadow-2xl overflow-y-auto overflow-x-hidden p-5 [&_table]:block [&_table]:overflow-x-auto [&_table]:max-w-full" onClick={(e) => e.stopPropagation()}>
         <button className="float-right text-dim hover:text-text text-[18px] leading-none" aria-label="Закрыть" onClick={onClose}>×</button>
         {children}

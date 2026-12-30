@@ -15,6 +15,7 @@ import { num } from "@/lib/format";
 import { useLayout } from "@/lib/layout";
 import { useMe } from "@/lib/me";
 import { useStore } from "@/lib/store";
+import { slide } from "@/lib/motion";
 
 const TABS = [["settings", "Настройки"], ["guide", "Как пользоваться"]] as const;
 
@@ -34,12 +35,12 @@ export function SettingsPage({ open }: { open: (v: View) => void }) {
         <div className="flex bg-soft rounded-[9px] p-[3px] text-[12.5px] font-bold" role="group" aria-label="Раздел профиля">
           {TABS.map(([k, l]) => (
             <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}
-              className={`px-3 py-1 rounded-[7px] ${tab === k ? "seg-on text-accent" : "text-muted hover:text-text"}`}>{l}</button>
+              ref={tab === k ? slide : undefined} className={`px-3 py-1 rounded-[7px] ${tab === k ? "seg-on text-accent" : "text-muted hover:text-text"}`}>{l}</button>
           ))}
         </div>
       </PageHero>
-      {tab === "guide" && <div className="px-6 pb-6 max-md:px-2 pt-3 max-w-[1180px]"><OwnerGuide open={open} /></div>}
-      {tab === "settings" && <div className="px-6 pb-6 max-md:px-2 pt-3 max-w-[1180px] grid gap-4">
+      {tab === "guide" && <div className="page-in px-6 pb-6 max-md:px-2 pt-3 max-w-[1180px]"><OwnerGuide open={open} /></div>}
+      {tab === "settings" && <div className="page-in px-6 pb-6 max-md:px-2 pt-3 max-w-[1180px] grid gap-4">
       <DayCard />
       <div className="grid grid-cols-2 max-lg:grid-cols-1 gap-4 items-start">
         <div className="grid gap-4">
@@ -62,7 +63,7 @@ export function SettingsPage({ open }: { open: (v: View) => void }) {
               <div className="w-[190px] flex bg-soft rounded-[9px] p-[3px] text-[11.5px] font-bold" role="group" aria-label="Левое меню">
                 {([[false, "Полное"], [true, "Значки"]] as const).map(([v, l]) => (
                   <button key={l} aria-pressed={mini === v} onClick={() => setMini(v)}
-                    className={`flex-1 py-1 rounded-[7px] ${mini === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
+                    ref={mini === v ? slide : undefined} className={`flex-1 py-1 rounded-[7px] ${mini === v ? "seg-on" : "text-muted hover:text-text"}`}>{l}</button>
                 ))}
               </div>
             </Line></div>

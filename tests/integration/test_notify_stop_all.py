@@ -32,7 +32,7 @@ async def test_stop_all_closes_positions_and_cancels_limits(stack):
     lim = await order(client, type="limit", price="99800", qty="0.001", stop_loss="98800")
     assert lim["status"] in ("new", "accepted"), lim
     pre = (await client.get("/api/v1/system/stop-all")).json()
-    assert (pre["positions"], pre["orders"], pre["hyperliquid"], pre["prop_manual"]) == (1, 1, 0, 0)
+    assert (pre["positions"], pre["orders"], pre["hyperliquid"], pre["prop"]) == (1, 1, 0, 0)
 
     assert (await client.post("/api/v1/system/stop-all", json={"confirm": "no"})).status_code == 400
     r = (await client.post("/api/v1/system/stop-all", json={"confirm": "STOP"})).json()
@@ -46,26 +46,30 @@ async def test_stop_all_closes_positions_and_cancels_limits(stack):
     assert blocked["status"] == "rejected"  # no new entries until resume
 
 
-async def test_stop_all_waits_for_hyperliquid(stack, monkeypatch):
+async def test_stop_all_waits_for_prop_and_hyperliquid(stack, monkeypatch):
     """Counts only the swarm's trades there and says when they are not closed yet."""
     bus, client, exe = stack
     st = {"ok": True, "positions": [{"symbol": "AVAXUSDT", "managed": True, "manual": True}, {"managed": False}]}
     await bus.set_json("hl:status", st)
-    await bus.r.hset("hyro:manual", "FILUSDT", "{}")
+    hyro = {"positions": [{"managed": True, "manual": False}, {"managed": False, "manual": True}, {"managed": False}]}
+    await bus.set_json("hyro:status", hyro)
     pre = (await client.get("/api/v1/system/stop-all")).json()
-    assert (pre["hyperliquid"], pre["prop_manual"]) == (1, 1)
+    assert (pre["hyperliquid"], pre["prop"]) == (1, 2)
     sleeps = []
 
     async def sleep(s):  # the service answers on the third look
         sleeps.append(s)
         if len(sleeps) == 3:
             await bus.set_json("hl:status", st | {"positions": []})
+        if len(sleeps) == 5:
+            await bus.set_json("hyro:status", {"positions": []})
 
     from services.gateway import notify_api
 
     monkeypatch.setattr(notify_api, "asyncio", SimpleNamespace(sleep=sleep))
     r = (await client.post("/api/v1/system/stop-all", json={"confirm": "STOP"})).json()
-    assert (r["hyperliquid_before"], r["hyperliquid_left"], len(sleeps)) == (1, 0, 3)
+    assert (r["hyperliquid_before"], r["hyperliquid_left"], len(sleeps)) == (1, 0, 5)
+    assert (r["prop_before"], r["prop_left"]) == (2, 0)
 
 
 async def test_notifications_entry_exit_and_summary(stack, monkeypatch):

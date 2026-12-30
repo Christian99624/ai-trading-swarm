@@ -31,7 +31,7 @@ from swarm_core.ml import dataset as DS
 # live strategies (code, timeframe as traded) and the agents' own setups that still trade
 STRATEGIES: tuple[tuple[str, str], ...] = (
     ("sa_msb_ob_cf", "5m"), ("ft_binhv45", "5m"), ("js_dual_thrust", "4h"), ("js_donchian_stop", "6h"),
-    ("js_donchian_stop_trend", "6h"), ("ft_adxsma_trend", "4h"),
+    ("js_donchian_stop_trend", "6h"), ("ft_adxsma", "4h"),
     ("ag_breakout", "5m"), ("ag_trend_pullback", "5m"), ("ag_session_breakout", "5m"),
 )
 OOS_START = pd.Timestamp("2024-01-01", tz="UTC")
@@ -151,6 +151,11 @@ def btc_rule(df: pd.DataFrame) -> pd.Series:
     return against & (df["symbol"] != BTC)
 
 
+def btc_day_rule(df: pd.DataFrame) -> pd.Series:
+    """Any trade, BTC included, against Bitcoin's daily trend."""
+    return df["side"] * df["btc_day"] < 0
+
+
 def weekend_rule(df: pd.DataFrame) -> pd.Series:
     return df["weekend"].astype(bool)
 
@@ -173,7 +178,8 @@ def bad_blocks(df: pd.DataFrame) -> list[int]:
 
 
 RULES = {"positioning.crowd": crowd_rule, "positioning.top_traders": top_rule, "positioning.oi_spike": oi_rule,
-         "portfolio.btc_against": btc_rule, "session.weekend": weekend_rule}
+         "portfolio.btc_against": btc_rule, "portfolio.btc_day": btc_day_rule,
+         "session.weekend": weekend_rule}
 
 
 def pf(r: pd.Series) -> float | None:

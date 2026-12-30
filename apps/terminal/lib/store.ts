@@ -102,7 +102,8 @@ export const useStore = create<State>((set, get) => ({
       pushLog({ kind: "bot", tone: "dim", text: heartbeatText(d.counts ?? {}) });
     } else if (kind === "lab_set") {
       const what = d.action === "added" ? `добавлена в торговлю${d.auto ? " автоматически (PASS)" : ""}`
-        : d.action === "removed" ? "убрана из торговли" : "изменены монеты";
+        : d.action === "removed" ? "убрана из торговли"
+        : d.action === "risk" ? (d.full ? "включён полный риск" : "риск снова автоматический") : "изменены монеты";
       pushLog({ kind: "agent", tone: d.action === "added" ? "up" : "warn", text: `ЛАБОРАТОРИЯ ${d.code}: ${what}` });
     } else if (kind === "lab_monitor") {
       if (d.action === "paused") pushLog({ kind: "agent", tone: "warn",

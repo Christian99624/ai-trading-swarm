@@ -13,6 +13,8 @@ from decimal import Decimal as D
 import pytest
 from swarm_core.agents.base import AgentContext, AgentOpinion, BaseAgent, Levels, Stance
 from swarm_core.bus import streams as S
+from swarm_core.domain.models import OrderRequest, Side
+from swarm_core.risk.manual_pause import MAIN, pause_key, pause_reason
 
 pytestmark = pytest.mark.integration
 
@@ -92,6 +94,50 @@ async def test_semi_auto_proposal_confirm_and_close(agents_svc):
     assert strat["breakout"]["trades"] == 1
     marks = (await client.get("/api/v1/agents/markers", params={"venue": "binance", "symbol": "BTCUSDT"})).json()
     assert [m["kind"] for m in marks] == ["entry", "exit"]
+
+
+async def test_coin_closed_by_hand_waits_4h(agents_svc):
+    svc, bus, client = agents_svc
+    await client.put("/api/v1/agents/settings", json={"approval": "auto"})
+    svc.agents = stubs()
+    key = S.managed_key("binance", "BTCUSDT")
+
+    async def open_trade():
+        await svc.decide("BTCUSDT", {})
+        assert await wait_for(lambda: bus.get_json(key))
+
+    # the swarm's own exit starts no pause
+    await open_trade()
+    pos = (await client.get("/api/v1/positions")).json()[0]
+    await bus.publish(S.ORDER_REQUESTS, OrderRequest(
+        account_id=(await bus.r.get(S.DEFAULT_ACCOUNT)).decode(), venue="binance", symbol="BTCUSDT", side=Side.SELL,
+        qty=D(pos["qty"]), reduce_only=True, source="agent:exit"), kind="order")
+
+    async def flat():
+        return (await client.get("/api/v1/positions")).json() == []
+    assert await wait_for(flat)
+    await svc.manage_positions()
+    assert await pause_reason(bus, MAIN, "BTCUSDT") is None
+
+    # closed by hand: no new trade, and the journal says why
+    await open_trade()
+    assert (await client.post("/api/v1/positions/binance/BTCUSDT/close")).json()["status"] == "filled"
+    await svc.manage_positions()
+    await svc.decide("BTCUSDT", {})
+    d = (await client.get("/api/v1/decisions")).json()[0]
+    assert d["status"] == "no_trade" and "закрыли вручную" in d["summary"]
+    assert await bus.r.ttl(pause_key(MAIN, "BTCUSDT")) > 4 * 3600 - 60
+
+    # the person's own order goes through, and closing it does not start the pause again
+    ttl = await bus.r.ttl(pause_key(MAIN, "BTCUSDT"))
+    own = await client.post("/api/v1/orders", json={"venue": "binance", "symbol": "BTCUSDT", "side": "buy",
+                                                     "qty": "0.01", "stop_loss": "98010"})
+    assert own.json()["status"] == "filled", own.text
+    await client.post("/api/v1/positions/binance/BTCUSDT/close")
+    assert await bus.r.ttl(pause_key(MAIN, "BTCUSDT")) <= ttl
+
+    await bus.r.delete(pause_key(MAIN, "BTCUSDT"))  # 4 h later
+    await open_trade()
 
 
 async def test_veto_and_reject(agents_svc):

@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from swarm_core.analytics.metrics import Trade, summarize
-from swarm_core.lab import monitor
+from swarm_core.lab import monitor, quality
 
 LAB_PREFIX = "lab:"
 OOS_KEYS = ("trades", "win_rate", "profit_factor", "avg_r", "net_pnl", "max_drawdown", "trades_per_month",
@@ -76,9 +76,10 @@ def live_vs_lab(trades: Sequence[Trade], strategies: Iterable[str], timeframes: 
         lab_code, tf = lab_ref(code, timeframes, native_tf)
         if tf not in docs:
             docs[tf] = load(tf)
-        lab = lab_side(find_lab(lab_code, docs[tf]), tf)
+        report = find_lab(lab_code, docs[tf])
+        lab, test = lab_side(report, tf), quality.test_stats(report) or {}
         rs = [t.r for t in ts if t.r is not None]
-        v = monitor.verdict(rs, (lab or {}).get("avg_r"))
+        v = monitor.verdict(rs, test.get("avg_r"), test.get("r_sd"))  # as the auto-pause sees it
         out.append({"strategy": code, "name": code.removeprefix(LAB_PREFIX),
                     "kind": "lab" if code.startswith(LAB_PREFIX) else "agents",
                     "live": live, "lab": lab, "gap": gaps(live, lab),

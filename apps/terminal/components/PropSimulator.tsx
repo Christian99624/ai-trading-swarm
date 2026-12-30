@@ -57,7 +57,7 @@ function RunBar({ data: { run, report }, busy, onStart }: { data: PropSimulator;
       {run.state === "running" ? (
         <span className="flex items-center gap-2" role="status">
           <span className="inline-block w-40 h-2 bg-soft rounded-full overflow-hidden">
-            <span className="block h-full bg-accent" style={{ width: `${run.progress ?? 0}%` }} /></span>
+            <span className="bar block h-full bg-accent" style={{ width: `${run.progress ?? 0}%` }} /></span>
           {run.progress ?? 0}% · {run.step}
         </span>
       ) : run.requested ? <span role="status">в очереди: начнётся, когда лаборатория освободится</span>

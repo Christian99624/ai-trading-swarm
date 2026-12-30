@@ -6,6 +6,7 @@ import {
   type Category, type NotifyConfig, type NotifyItem, type Summary,
 } from "@/lib/notify";
 import { useStore } from "@/lib/store";
+import { leaving, slide } from "@/lib/motion";
 
 const SEEN_KEY = "notify:seen";
 const CAT_ICON: Record<string, string> = { entries: "↗", exits: "↘", pauses: "⏸", failures: "!", summary: "☀", weekly: "7", test: "✓" };
@@ -69,15 +70,15 @@ export function NotifyBell() {
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-11 z-40 panel w-[380px] shadow-xl overflow-hidden
+          <div ref={leaving} className="pop absolute right-0 top-11 z-40 panel w-[380px] shadow-xl overflow-hidden
             max-md:fixed max-md:left-2 max-md:right-2 max-md:top-14 max-md:w-auto">
             <div className="flex items-center border-b border-line px-2">
-              <button className="tab" data-active={tab === "feed"} onClick={() => setTab("feed")}>Лента</button>
-              <button className="tab" data-active={tab === "settings"} onClick={() => setTab("settings")}>Настройки</button>
+              <button ref={tab === "feed" ? slide : undefined} className="tab" data-active={tab === "feed"} onClick={() => setTab("feed")}>Лента</button>
+              <button ref={tab === "settings" ? slide : undefined} className="tab" data-active={tab === "settings"} onClick={() => setTab("settings")}>Настройки</button>
               <button className="ml-auto btn text-accent text-[12px]" onClick={() => { useStore.getState().setWeekFocus("last"); setOpen(false); }}>Неделя</button>
               <button className="btn text-accent text-[12px]" onClick={() => { setSummaryOpen(true); setOpen(false); }}>☀ Сводка</button>
             </div>
-            {tab === "feed" ? <Feed items={items} /> : <div className="max-h-[70vh] overflow-auto"><NotifySettings /></div>}
+            {tab === "feed" ? <Feed items={items} /> : <div className="fade-in max-h-[70vh] overflow-auto"><NotifySettings /></div>}
           </div>
         </>
       )}
@@ -214,7 +215,7 @@ function SummaryModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 max-md:p-0 max-md:items-stretch" onClick={onClose}>
+    <div ref={leaving} className="overlay fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 max-md:p-0 max-md:items-stretch" onClick={onClose}>
       <div className="panel w-[560px] max-w-full max-h-[90vh] overflow-auto p-5 space-y-4 shadow-2xl max-md:max-h-full max-md:rounded-none"
         onClick={(e) => e.stopPropagation()} role="dialog" aria-modal>
         <div className="flex items-start gap-3">

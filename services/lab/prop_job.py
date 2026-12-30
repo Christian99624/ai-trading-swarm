@@ -31,6 +31,7 @@ from swarm_core.lab import live_set
 from swarm_core.lab import runner as R
 from swarm_core.lab.base import Data
 from swarm_core.lab.engine import TradeRec, simulate
+from swarm_core.lab.indicators import TF_SECONDS
 from swarm_core.lab.strategies import REGISTRY
 from swarm_core.ml import agent_filters as AF
 from swarm_core.ml import live_filter
@@ -112,27 +113,23 @@ async def lot_sizes(symbols: list[str]) -> dict[str, float]:
 def lab_trades(e: dict[str, Any], frames: dict[str, pd.DataFrame], risk: float) -> list[S.SimTrade]:
     strat = REGISTRY[e["code"]]()
     strat.timeframe = e["timeframe"]
-    out = []
+    recs: list[TradeRec] = []
     for sym in e["symbols"]:
         if sym not in frames:
             continue
         data = Data(frames[sym], "5m")
-        recs = simulate(strat.frame(data), strat.plan(data), strat.exits, strat.timeframe, sym, S.COSTS,
-                        start=R.OOS_START)
-        out += [t for r in recs if (t := S.to_sim(r, e["code"], strat.timeframe, frames[sym], risk))]
-    return out
+        recs += simulate(strat.frame(data), strat.plan(data), strat.exits, strat.timeframe, sym, S.COSTS,
+                         start=R.OOS_START)
+    mult = filter_mult(e["code"], recs, strat.timeframe, frames)
+    return [t for r, m in zip(recs, mult, strict=True) if m > 0
+            and (t := S.to_sim(r, e["code"], strat.timeframe, frames[r.symbol], risk * m))]
 
 
-def setup_trades(code: str, recs: list[TradeRec], frames: dict[str, pd.DataFrame], risk: float,
-                 max_cost: float | None) -> list[S.SimTrade]:
-    """Trades of an agents' setup that the live filters (Session, Portfolio, cost cap) would have let through."""
-    recs = [t for t in recs if t.stop is not None and t.entry_time >= R.OOS_START and t.symbol in frames]
-    if max_cost is not None:
-        fee = 2 * (S.COSTS.taker + float(SLIPPAGE))
-        recs = [t for t in recs if t.risk_per_unit and fee * t.entry / t.risk_per_unit <= max_cost]
+def filter_mult(code: str, recs: list[TradeRec], tf: str, frames: dict[str, pd.DataFrame]) -> list[float]:
+    """Size of each trade after the live Session and Portfolio filters (1 = full, 0 = skipped)."""
     if not recs:
         return []
-    dt = pd.Timedelta(minutes=5)
+    dt = pd.Timedelta(seconds=TF_SECONDS[tf])
     btc = AF.btc_trend_frame(D.resample(frames[AF.BTC], "1h")) if AF.BTC in frames else None
     df = AF.annotate([AF.Trade(code, t.symbol, t.side, t.signal_time + dt, t.entry_time, 0.0) for t in recs], {},
                      btc if btc is not None else pd.DataFrame(index=pd.DatetimeIndex([], tz="UTC")))
@@ -143,14 +140,27 @@ def setup_trades(code: str, recs: list[TradeRec], frames: dict[str, pd.DataFrame
         if act:
             mult[flag.fillna(False).astype(bool)] = mult.clip(upper=F.SIZE[act])
 
-    setup = code.removeprefix("ag_")
-    apply(AF.weekend_rule(df), F.action("session.weekend", setup))
+    def act(rule: str) -> str | None:
+        return (doc.get("rules", {}).get(rule) or {}).get(code)
+
+    apply(AF.weekend_rule(df), act("session.weekend"))
     if "btc_h4" in df:
-        apply(AF.btc_rule(df), F.action("portfolio.btc_against", setup))
+        apply(AF.btc_rule(df), act("portfolio.btc_against"))
+        apply(AF.btc_day_rule(df), act("portfolio.btc_day"))
     bad = (doc.get("session_blocks") or {}).get(code)
     if bad:
         apply((df["hour"] // int(doc.get("block_hours", 4))).isin(bad["blocks"]), bad["action"])
-    return [t for r, m in zip(recs, mult, strict=True) if m > 0
+    return mult.tolist()
+
+
+def setup_trades(code: str, recs: list[TradeRec], frames: dict[str, pd.DataFrame], risk: float,
+                 max_cost: float | None) -> list[S.SimTrade]:
+    """Trades of an agents' setup that the live filters (Session, Portfolio, cost cap) would have let through."""
+    recs = [t for t in recs if t.stop is not None and t.entry_time >= R.OOS_START and t.symbol in frames]
+    if max_cost is not None:
+        fee = 2 * (S.COSTS.taker + float(SLIPPAGE))
+        recs = [t for t in recs if t.risk_per_unit and fee * t.entry / t.risk_per_unit <= max_cost]
+    return [t for r, m in zip(recs, filter_mult(code, recs, "5m", frames), strict=True) if m > 0
             and (t := S.to_sim(r, code, "5m", frames[r.symbol], risk * m))]
 
 

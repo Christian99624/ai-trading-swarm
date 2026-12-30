@@ -29,9 +29,9 @@ export interface Summary {
   trade_list: { symbol: string; side: string; strategy: string; net: number; r: number | null; reason: string; closed_at: string }[];
 }
 export interface StopAllResult { positions_before: number; orders_before: number; positions_left: number; orders_left: number;
-  hyperliquid_before: number; hyperliquid_left: number }
-/** What «Стоп всё» would close; prop_manual: prop trades changed by hand, which it leaves open. */
-export interface StopPreview { positions: number; orders: number; hyperliquid: number; prop_manual: number }
+  prop_before: number; prop_left: number; hyperliquid_before: number; hyperliquid_left: number }
+/** What «Стоп всё» would close. */
+export interface StopPreview { positions: number; orders: number; hyperliquid: number; prop: number }
 
 export const notifyApi = {
   config: () => call<NotifyConfig>("/notify/config"),

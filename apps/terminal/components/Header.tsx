@@ -11,6 +11,7 @@ import type { RiskOverview } from "@/lib/types";
 import { BybitDemoBadge } from "./BybitDemo";
 import { AccountSwitch } from "./Hyro";
 import { hlFigures, hyroFigures, useAccount, useShown } from "@/lib/account";
+import { leaving } from "@/lib/motion";
 
 
 function usePf() {
@@ -60,7 +61,7 @@ function ConnChip({ compact = false }: { compact?: boolean }) {
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-11 z-40 panel p-3 w-56 shadow-xl text-[12px] space-y-2">
+          <div ref={leaving} className="pop absolute right-0 top-11 z-40 panel p-3 w-56 shadow-xl text-[12px] space-y-2">
             {venues.map((v) => (
               <div key={v.venue} className="flex items-center gap-2">
                 <StatusDot ok={v.connected} /><span className="font-semibold">{v.venue.toUpperCase()}</span>
@@ -111,7 +112,7 @@ function Meter({ label, value, limit, compact = false, goal = false }: { label: 
         <span className="text-dim">{label}</span>
         <span className="tabular-nums text-ink2">{(value * 100).toFixed(1)}% <span className="text-dim">из {limit ? `${(limit * 100).toFixed(0)}%` : "—"}</span></span>
       </div>
-      <div className="h-1.5 rounded-full bg-soft overflow-hidden"><div className={`h-full ${col} rounded-full`} style={{ width: `${Math.max(3, u * 100)}%` }} /></div>
+      <div className="h-1.5 rounded-full bg-soft overflow-hidden"><div className={`bar h-full ${col} rounded-full`} style={{ width: `${Math.max(3, u * 100)}%` }} /></div>
     </div>
   );
 }

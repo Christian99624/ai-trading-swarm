@@ -11,6 +11,7 @@ import { DemoAccount } from "./DemoAccount";
 import { Message, PasswordField, useAction } from "./Form";
 import { Logo } from "./Shell";
 import { UserGuide } from "./UserGuide";
+import { slide } from "@/lib/motion";
 
 export function Profile() {
   const user = useMe((s) => s.me);
@@ -46,7 +47,7 @@ export function Profile() {
           <div className="flex bg-soft rounded-[9px] p-[3px] text-[13.5px] font-bold" role="group" aria-label="Раздел профиля">
             {([[false, "Счёт"], [true, "Как пользоваться"]] as const).map(([v, l]) => (
               <button key={l} aria-pressed={guide === v} onClick={() => setGuide(v)}
-                className={`px-3.5 py-1.5 rounded-[7px] cursor-pointer ${guide === v ? "seg-on text-accent" : "text-muted hover:text-text"}`}>{l}</button>
+                ref={guide === v ? slide : undefined} className={`px-3.5 py-1.5 rounded-[7px] cursor-pointer ${guide === v ? "seg-on text-accent" : "text-muted hover:text-text"}`}>{l}</button>
             ))}
           </div>
         </div>

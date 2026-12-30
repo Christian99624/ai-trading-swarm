@@ -7,6 +7,7 @@ import type { BybitDemoPosition, HyroStatus, Portfolio, Position } from "@/lib/t
 import { followerPosition, useAccount, useAccountPoll, useShown } from "@/lib/account";
 import { useStore } from "@/lib/store";
 import { HlDetails, hlState } from "./Hyperliquid";
+import { leaving } from "@/lib/motion";
 
 const PROGRAM: Record<string, string> = { two_step: "Two-Step", one_step: "One-Step", core: "Core", instant: "Instant" };
 const GUARD: Record<string, string> = { ok: "торгует", block: "новые сделки на паузе", flatten: "всё закрыто" };
@@ -19,7 +20,7 @@ function Gauge({ label, equity, floor, span }: { label: string; equity: number; 
     <div>
       <div className="flex justify-between text-dim"><span>{label}</span>
         <span className="tabular-nums">до лимита {num(equity - floor)} USDT</span></div>
-      <div className="h-1.5 rounded bg-line overflow-hidden"><div className={`h-full ${tone}`} style={{ width: `${used * 100}%` }} /></div>
+      <div className="h-1.5 rounded bg-line overflow-hidden"><div className={`bar h-full ${tone}`} style={{ width: `${used * 100}%` }} /></div>
     </div>
   );
 }
@@ -42,7 +43,7 @@ export function ChallengeProgress({ st, compact = false }: { st: HyroStatus; com
       </div>
       {target > 0 && <>
         <div className="h-2 rounded-full bg-soft overflow-hidden">
-          <div className={`h-full rounded-full ${p.passed ? "bg-up" : "bg-accent"}`} style={{ width: `${Math.max(2, (done ?? 0) * 100)}%` }} />
+          <div className={`bar h-full rounded-full ${p.passed ? "bg-up" : "bg-accent"}`} style={{ width: `${Math.max(2, (done ?? 0) * 100)}%` }} />
         </div>
         <div className="flex justify-between text-dim tabular-nums">
           <span>прибыль {signed(counted)} из {num(target, 0)} USDT</span>
@@ -178,7 +179,7 @@ export function AccountSwitch({ pf, short = false }: { pf: Portfolio | null; sho
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-9 z-40 panel p-2 w-[400px] max-md:fixed max-md:left-3 max-md:right-3 max-md:top-[calc(env(safe-area-inset-top)+52px)] max-md:w-auto max-md:max-h-[80dvh] max-md:overflow-auto shadow-xl space-y-1">
+          <div ref={leaving} className="pop absolute left-0 top-9 z-40 panel p-2 w-[400px] max-md:fixed max-md:left-3 max-md:right-3 max-md:top-[calc(env(safe-area-inset-top)+52px)] max-md:w-auto max-md:max-h-[80dvh] max-md:overflow-auto shadow-xl space-y-1">
             <div className="px-2 pt-1 pb-1.5 text-[10.5px] text-dim font-semibold uppercase tracking-wider">Счёт</div>
             <Row active={shown === "main"} title={mainLabel} sub="основной счёт роя: все сделки агентов и стратегий"
               value={pf ? num(pf.equity) : "—"} onClick={() => { setView("main"); setOpen(false); }} />

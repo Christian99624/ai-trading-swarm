@@ -13,6 +13,7 @@ import { useNotes } from "@/lib/notes";
 import { useStore } from "@/lib/store";
 import { NoteCell } from "./TradeNote";
 import type { FollowerTrade, Order, Position, RiskOverview } from "@/lib/types";
+import { slide } from "@/lib/motion";
 
 const TABS = ["Позиции", "Ордера", "История сделок", "Решения AI", "Стратегии", "Новости", "Риск"] as const;
 
@@ -31,12 +32,12 @@ export function BottomTabs({ sized = false }: { sized?: boolean }) {
     <div className={`panel flex flex-col min-h-0 h-full ${sized ? "" : "max-md:h-auto max-md:min-h-[180px] max-md:max-h-[70dvh]"}`}>
       <div className="flex border-b border-line px-2 overflow-x-auto no-scrollbar shrink-0 whitespace-nowrap">
         {TABS.map((t) => (
-          <button key={t} className="tab flex items-center gap-1.5" data-active={tab === t} onClick={() => setTab(t)}>
+          <button key={t} ref={tab === t ? slide : undefined} className="tab flex items-center gap-1.5" data-active={tab === t} onClick={() => setTab(t)}>
             {t}{count[t] ? <span className={`text-[10.5px] rounded-full px-1.5 ${tab === t ? "bg-tint text-accent" : "bg-soft text-dim"}`}>{count[t]}</span> : null}
           </button>
         ))}
       </div>
-      <div className="overflow-auto flex-1 min-h-0">
+      <div key={tab} className="fade-in overflow-auto flex-1 min-h-0">
         {tab === "Позиции" && own && shown !== "main" && <>
           <div className="px-2 pt-2 pb-1 text-[11px] text-dim">{shown === "hl" ? "Счёт Hyperliquid, реальные деньги · новые сделки роя повторяются сюда со своим риском."
             : "Счёт HyroTrader · сделки роя повторяются сюда с лимитами просадки."}
@@ -305,7 +306,7 @@ function RiskGauges() {
                 <span className="text-dim">{GAUGE_LABELS[g.name] ?? g.name}{g.kills && <span title="при достижении включается Kill Switch"> ⏻</span>}</span>
                 <span className="tabular-nums">{fmt(g.value, g.name)} / {fmt(g.limit, g.name)}</span>
               </div>
-              <div className="h-1.5 bg-panel2 rounded"><div className={`h-1.5 rounded ${color}`} style={{ width: `${u * 100}%` }} /></div>
+              <div className="h-1.5 bg-panel2 rounded"><div className={`bar h-1.5 rounded ${color}`} style={{ width: `${u * 100}%` }} /></div>
             </div>
           );
         })}
