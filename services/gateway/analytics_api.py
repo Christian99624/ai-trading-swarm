@@ -10,13 +10,23 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import Integer, cast, desc, func, literal_column, select
-from swarm_core.analytics import compare, weekly
+from swarm_core.analytics import compare, costs, weekly
 from swarm_core.analytics.metrics import Trade, agent_attribution, by_hour, equity_stats, group, summarize
-from swarm_core.db.models import Account, BalanceSnapshotRow, DecisionRow, DecisionStepRow, PositionRow, StrategyRow
+from swarm_core.bus import streams as S
+from swarm_core.db.models import (
+    Account,
+    BalanceSnapshotRow,
+    DecisionRow,
+    DecisionStepRow,
+    FillRow,
+    OrderRow,
+    PositionRow,
+    StrategyRow,
+)
 from swarm_core.lab import live_set
 from swarm_core.notify import store as notify_store
 
-from services.gateway.deps import Session, api, cfg, default_account
+from services.gateway.deps import Session, api, bus, cfg, default_account
 
 router = APIRouter(prefix=f"{api}/analytics")
 Source = Literal["all", "agents", "manual"]
@@ -228,3 +238,50 @@ async def weekly_report(week: date | None = None) -> dict[str, Any]:
     if first > now.astimezone(zone).date():
         raise HTTPException(400, "эта неделя ещё не началась")
     return {"tz": tz, **await weekly.report(Session, await default_account(), first, zone, now)}
+
+
+COPIES = {"prop": "hyro:closed", "hyperliquid": "hl:closed"}  # journals of services/prop_hyro and services/hyperliquid
+
+
+@router.get("/costs")
+async def trading_costs(days: int = Query(30, ge=0, le=3650)) -> dict[str, Any]:
+    """«Издержки»: fees per account and strategy over the closed trades, with slippage at the lab's assumption."""
+    acc, since = await default_account(), _since(days)
+    journals = {k: [t for t in map(S.loads, await bus.r.lrange(key, 0, -1))
+                    if since is None or datetime.fromisoformat(t["closed_at"]) >= since] for k, key in COPIES.items()}
+    copied = {UUID(t["decision_id"]) for ts in journals.values() for t in ts if t.get("decision_id")}
+    async with Session() as s:
+        q = select(PositionRow).where(PositionRow.account_id == acc, PositionRow.closed_at.is_not(None))
+        rows = (await s.scalars(q.where(PositionRow.closed_at >= since) if since else q)).all()
+        ids = copied | {p.decision_id for p in rows if p.decision_id}
+        known = {d: (code, stop) for d, code, stop in (await s.execute(
+            select(DecisionRow.id, DecisionRow.strategy_code, OrderRow.stop_loss)
+            .outerjoin(OrderRow, OrderRow.client_order_id == DecisionRow.client_order_id)
+            .where(DecisionRow.id.in_(ids)))).all()}
+        fills: dict[tuple[str, str], list[Any]] = {}
+        if rows:
+            for f in (await s.execute(
+                    select(OrderRow.venue, OrderRow.symbol, OrderRow.side, OrderRow.type, FillRow.ts, FillRow.price,
+                           FillRow.qty).join(OrderRow, OrderRow.id == FillRow.order_id)
+                    .where(OrderRow.account_id == acc, FillRow.ts >= min(p.opened_at for p in rows)))).all():
+                fills.setdefault((f.venue, f.symbol), []).append(f)
+
+    def info(did: UUID | str | None) -> tuple[str, float | None]:
+        code, stop = known.get(UUID(str(did)), (None, None)) if did else (None, None)
+        return (code or "manual").removeprefix(compare.LAB_PREFIX), float(stop) if stop is not None else None
+
+    main = []
+    for p in rows:
+        code, stop = info(p.decision_id)
+        own = [f for f in fills.get((p.venue, p.symbol), []) if p.opened_at <= f.ts <= p.closed_at]
+        size = float(sum(f.qty for f in own if f.side == p.side))
+        main.append(costs.CostTrade(
+            strategy=code, gross=float(p.realized_pnl), fees=float(p.fees),
+            turnover=float(sum(f.price * f.qty for f in own)),
+            taken=float(sum(f.price * f.qty for f in own if f.type != "limit")),
+            risk=abs(float(p.avg_entry) - stop) * size or None if stop else None))
+    out = {"demo": costs.report(main)}
+    for k, ts in journals.items():
+        got = [costs.from_copy(k, t, *info(t.get("decision_id"))) for t in ts]
+        out[k] = costs.report(t for t in got if t) | {"no_result": sum(t is None for t in got)}
+    return {"days": days, "slippage_pct": costs.SLIPPAGE * 100, "accounts": out}

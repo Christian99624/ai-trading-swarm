@@ -467,3 +467,11 @@ export interface MarketHistory {
   report: { generated_at: string; coins: MarketHistoryCoin[]; errors: Record<string, string>; liq_days: number;
     liq_goal_days: number; hours: [string, number, number, boolean][] } | null;
 }
+
+/** «Издержки» (GET /analytics/costs). */
+export interface CostTotals {
+  trades: number; gross: number; fees: number; net: number; turnover: number; slippage_est: number;
+  fee_pct: number | null; fee_r: number | null;
+}
+export interface CostAccount extends CostTotals { strategies: (CostTotals & { strategy: string; heavy: boolean })[]; no_result?: number }
+export interface TradingCosts { days: number; slippage_pct: number; accounts: Record<"demo" | "prop" | "hyperliquid", CostAccount> }
