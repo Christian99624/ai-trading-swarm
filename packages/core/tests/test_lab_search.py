@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from swarm_core.lab import funding as F
 from swarm_core.lab import live_set
 from swarm_core.lab import runner as R
 from swarm_core.lab import search as Q
@@ -21,7 +22,7 @@ def candles(days: int = 500, seed: int = 1, start: str = "2023-03-01") -> pd.Dat
                         index=pd.date_range(start, periods=n, freq="30min", tz="UTC"))
 
 
-def test_grid_is_stable_and_every_variant_can_trade():
+def test_grid_is_stable_and_only_funding_variants_cannot_trade_yet():
     cells = Q.cells()
     assert list(cells) == list(Q.cells())  # the search goes on where it stopped
     cs = [c for v in cells.values() for c in v]
@@ -30,7 +31,9 @@ def test_grid_is_stable_and_every_variant_can_trade():
         assert Q.Candidate.from_dict(c.as_dict()) == c
     for v in cells.values():
         cls = Q.compile_candidate(v[-1])
-        assert cls.code == v[-1].code and live_set.blocker(cls) is None, v[-1]
+        assert cls.code == v[-1].code, v[-1]
+        why = live_set.blocker(cls)  # the agents have no funding history yet
+        assert ("фандинга" in (why or "")) if v[-1].family in F.FAMILIES else why is None, v[-1]
 
 
 def test_neighbours_differ_by_one_step():
@@ -116,3 +119,43 @@ def test_exam_row_and_fresh_trades(monkeypatch):
     Q.judge(r, 1, 1)
     same = {"code": "x", "name": "X", "equity": r["equity"]}
     assert Q.twin(r, [same])["corr"] == pytest.approx(1.0)
+
+
+def rates(days: int = 500, seed: int = 5, start: str = "2023-03-01") -> pd.Series:
+    n = days * 3
+    x = np.convolve(np.random.default_rng(seed).normal(0, 1e-4, n + 20), np.ones(21) / 4, "valid")
+    return pd.Series(1e-4 + x, index=pd.date_range(start, periods=n, freq="8h", tz="UTC"))
+
+
+@pytest.mark.parametrize("family", list(F.FAMILIES))
+def test_funding_rules_do_not_see_the_future(family):
+    cut = pd.Timestamp("2024-01-01", tz="UTC")
+    full = {"X": Q.coin_data(candles(), funding=rates())}
+    part = {"X": Q.upto(full["X"], cut)}
+    assert part["X"].funding.index[-1] < cut
+    cls = Q.compile_candidate(Q.cells()[f"{family}:4h"][0])
+    a, b = ([t for t in Q.trades_of(cls, d) if t.exit_time < cut - pd.Timedelta(days=1)] for d in (full, part))
+    assert a and a == b
+
+
+def test_a_rate_counts_only_after_the_lag_and_not_when_stale():
+    t = pd.date_range("2024-01-01", periods=12, freq="4h", tz="UTC")
+    z = F.on_bars(pd.Series([7.0], index=[t[1]]), pd.DataFrame(index=t), "4h")  # settled at 04:00, known from 06:00
+    assert np.isnan(z[0]) and z[1] == 7.0  # the bar 00:00-04:00 closes at the settlement and must not know it
+    assert z[7] == 7.0 and np.isnan(z[8:]).all()  # 26 h after 06:00 the next rates still did not arrive
+
+
+def test_four_hour_settlements_weigh_the_same_as_eight_hour_ones():
+    r8 = rates(200)
+    r4 = pd.Series(np.repeat(r8.to_numpy() / 2, 2),
+                   index=pd.date_range(r8.index[0] - pd.Timedelta(hours=4), periods=2 * len(r8), freq="4h"))
+    a, b = F.crowding(r8, 3).dropna(), F.crowding(r4, 3)
+    assert len(a) and np.corrcoef(a, b.reindex(a.index))[0, 1] > 0.99
+
+
+@pytest.mark.parametrize("funding", [None, rates().iloc[:0]])
+def test_without_rates_there_are_no_orders(funding):
+    for family in F.FAMILIES:
+        cls = Q.compile_candidate(Q.cells()[f"{family}:4h"][0])
+        d = Q.coin_data(candles(), funding=funding)
+        assert cls().plan(d).orders == []
